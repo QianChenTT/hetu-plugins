@@ -21,6 +21,21 @@ export type Step = { readonly pending: Pending, readonly commits: readonly Commi
 
 export const none: Pending = new Map()
 
+// Refusals a commit meets again however often it is tried: a path history takes from no one, a grant gone or switched
+// off, a guard's no or a question for the human. failed is lasting only for a note or a call over its cap. Any other
+// refusal or error may pass later
+const LASTING: ReadonlySet<string> = new Set(['invalid', 'not-granted', 'switched-off', 'guard-refused', 'needs-confirm'])
+
+export function lasting(refused: { readonly code: string, readonly reason?: string }): boolean {
+  return LASTING.has(refused.code) || (refused.code === 'failed' && refused.reason === 'too-large')
+}
+
+// A commit of two paths or more cut in two, so a refusal that lasts is narrowed to the path behind it
+export function halves(commit: Commit): Commit[] {
+  const middle = Math.ceil(commit.paths.length / 2)
+  return [commit.paths.slice(0, middle), commit.paths.slice(middle)].map(paths => ({ paths, cause: commit.cause }))
+}
+
 // The paths in name order, cut into commits of at most MAX_COMMIT_PATHS
 function batches(paths: Iterable<string>, cause: Cause): Commit[] {
   const sorted = [...new Set(paths)].sort()

@@ -1,5 +1,7 @@
 import type { BusEvent, PluginContext } from '@hetu/sdk'
-import { type Cause, type Commit, changed, dropped, due, type Held, none, outside, type Pending, start, type Step, stop, wake } from './batch.ts'
+import {
+  type Cause, type Commit, changed, dropped, due, halves, type Held, lasting, none, outside, type Pending, start, type Step, stop, wake,
+} from './batch.ts'
 
 // The key the notes that wait are kept under in the plugin's storage
 const PENDING = 'pending'
@@ -36,7 +38,8 @@ export class Committer {
   private readonly clock: Clock
   private readonly held: Held
   private pending: Pending = none
-  // Every note heard of in this run or kept from the last, which events.dropped commits
+  // Every note heard of in this run or kept from the last, which events.dropped commits. A note history refuses for good
+  // stays here alone until its next change
   private readonly known = new Set<string>()
   // Commits queued or in flight. Their paths are saved with what waits, so a crash before history answers loses none
   private readonly outstanding = new Set<Commit>()
@@ -81,12 +84,14 @@ export class Committer {
   // A step made from the set as it is now replaces it before any await, so no change heard meanwhile is lost
   private apply(step: Step): void {
     this.pending = step.pending
-    for (const commit of step.commits) {
-      this.outstanding.add(commit)
-      this.committing = this.committing.then(() => this.commit(commit))
-    }
+    for (const commit of step.commits) this.queue(commit)
     this.arm()
     this.save()
+  }
+
+  private queue(commit: Commit): void {
+    this.outstanding.add(commit)
+    this.committing = this.committing.then(() => this.commit(commit))
   }
 
   // One timer, for the note due first. None once stopping, when what is left waits for the next start
@@ -101,11 +106,14 @@ export class Committer {
     })
   }
 
-  // A failed commit's paths wait again, QUIET_MS from now, but one a change heard since already put back
+  // A failed commit's paths wait again, QUIET_MS from now, but one a change heard since already put back. A refusal that
+  // lasts is cut in halves down to the one path behind it, which waits no more and leaves storage until its next change
   private async commit(commit: Commit): Promise<void> {
     const made = await this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
     this.outstanding.delete(commit)
-    if (made?.ok !== true) {
+    if (made !== null && !made.ok && lasting(made.refused)) {
+      if (commit.paths.length > 1) for (const half of halves(commit)) this.queue(half)
+    } else if (made?.ok !== true) {
       for (const path of commit.paths) if (!this.pending.has(path)) this.pending = changed(this.pending, path, this.clock.now())
       this.arm()
     }

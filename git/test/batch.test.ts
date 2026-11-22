@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  changed, type Commit, dropped, due, MAX_COMMIT_PATHS, none, outside, type Pending, QUIET_MS, restored, saved, start, stop,
-  wake,
+  changed, type Commit, dropped, due, halves, lasting, MAX_COMMIT_PATHS, none, outside, type Pending, QUIET_MS, restored, saved,
+  start, stop, wake,
 } from '../src/batch.ts'
 import { MAX_COMMIT_PATHS as hetuPaths } from '../../hetu/core/api/exec.ts'
 
@@ -139,5 +139,18 @@ describe('what the git view commits and when', () => {
     stop(pending, 0, free)
     changed(pending, 'b.md', 0)
     expect([...pending.entries()]).toEqual([['a.md', QUIET_MS]])
+  })
+  it('tells a refusal that lasts from one that may pass later', () => {
+    for (const code of ['invalid', 'not-granted', 'switched-off', 'guard-refused', 'needs-confirm']) expect(lasting({ code })).toBe(true)
+    expect(lasting({ code: 'failed', reason: 'too-large' })).toBe(true)
+    for (const code of ['timeout', 'unavailable', 'stale', 'throttled', 'starting', 'stopped', 'crashed', 'failed', 'policy-down', 'guard-down', 'not-found']) {
+      expect(lasting({ code })).toBe(false)
+    }
+    expect(lasting({ code: 'failed', reason: 'quota' })).toBe(false)
+  })
+
+  it('cuts a commit in halves, the first the larger', () => {
+    expect(halves({ paths: ['a', 'b', 'c'], cause: 'quiet' })).toEqual([{ paths: ['a', 'b'], cause: 'quiet' }, { paths: ['c'], cause: 'quiet' }])
+    expect(halves({ paths: ['a', 'b'], cause: 'stop' })).toEqual([{ paths: ['a'], cause: 'stop' }, { paths: ['b'], cause: 'stop' }])
   })
 })

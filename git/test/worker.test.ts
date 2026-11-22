@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { definePlugin, type PluginContext } from '@hetu/sdk'
+import { definePlugin, type PluginContext, Refused } from '@hetu/sdk'
 import { type FakeCore, fakeCore, type FakeCoreOptions } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
@@ -43,6 +43,8 @@ function core(options: Omit<FakeCoreOptions, 'manifest'> = {}): FakeCore {
   cores.push(fake)
   return fake
 }
+
+const MiB = 1024 * 1024
 
 const tick = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -228,5 +230,70 @@ describe('the git worker', () => {
     await Promise.all(notes.map(note => fake.luoshu.write(note, 'two')))
     await until(async () => (await log(fake)).some(commit => commit.message === MESSAGES.dropped))
     for (const note of notes) expect(await textAt(fake, note, (await log(fake, note))[0]!.commit)).toBe('two')
+  })
+  it('commits the rest of a batch past a note over the cap and leaves that note until it changes', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    let tries = 0
+    const { spec, made } = plugin({ clock, commit: real => async (args, options) => { tries++; return real(args, options) } })
+    await fake.start(spec)
+    await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
+    const small = ['n/a.md', 'n/b.md', 'n/c.md', 'n/d.md']
+    for (const note of small) await fake.luoshu.write(note, note)
+    await heard(made, 'n/d.md')
+    clock.advance(QUIET_MS)
+    await until(() => made.committer!.waiting().length === 0 && JSON.stringify(fake.stored('storage', 'pending')) === '[]')
+    await until(async () => (await log(fake, 'n/d.md')).length === 1)
+    for (const note of small) expect(await textAt(fake, note, (await log(fake, note))[0]!.commit)).toBe(note)
+    expect(await log(fake, 'n/big.md')).toEqual([])
+    // Never tried again on its own
+    const tried = tries
+    for (let round = 0; round < 3; round++) {
+      clock.advance(QUIET_MS)
+      await tick(30)
+    }
+    expect(tries).toBe(tried)
+    await fake.luoshu.write('n/big.md', 'small now')
+    await heard(made, 'n/big.md')
+    clock.advance(QUIET_MS)
+    await until(async () => (await log(fake, 'n/big.md')).length === 1)
+    expect(made.committer!.waiting()).toEqual([])
+  })
+
+  it('splits a commit over the call\'s total cap until each part fits', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    const { spec, made } = plugin({ clock })
+    await fake.start(spec)
+    // Each under the 16 MiB a note may hold, together over the 64 MiB a commit may
+    const notes = ['n/a.md', 'n/b.md', 'n/c.md', 'n/d.md', 'n/e.md']
+    for (const note of notes) await fake.luoshu.write(note, 'x'.repeat(15 * MiB))
+    await heard(made, 'n/e.md')
+    clock.advance(QUIET_MS)
+    await until(async () => (await Promise.all(notes.map(note => log(fake, note)))).every(commits => commits.length === 1))
+    await until(() => JSON.stringify(fake.stored('storage', 'pending')) === '[]')
+    expect(made.committer!.waiting()).toEqual([])
+  })
+
+  it('tries a whole batch again after a refusal that may pass later', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    const sent: string[][] = []
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        sent.push([...args.paths])
+        if (sent.length === 1) throw new Refused('timeout', 'history.commit')
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    for (const note of ['n/a.md', 'n/b.md', 'n/c.md']) await fake.luoshu.write(note, 'one')
+    await heard(made, 'n/c.md')
+    clock.advance(QUIET_MS)
+    await until(() => sent.length === 1 && made.committer!.waiting().length === 3)
+    clock.advance(QUIET_MS)
+    await until(async () => (await log(fake)).length === 1)
+    expect(sent).toEqual([['n/a.md', 'n/b.md', 'n/c.md'], ['n/a.md', 'n/b.md', 'n/c.md']])
   })
 })
