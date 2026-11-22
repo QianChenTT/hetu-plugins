@@ -15,8 +15,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Only a tag on a commit main holds releases. GitHub's compare of main with the tag's commit says behind or identical
+  # for such a commit, ahead or diverged for one main never took
+  on-main:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # compare the tag's commit with main
+    steps:
+      - name: check the tag's commit is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          if [ "$status" != "behind" ] && [ "$status" != "identical" ]; then
+            echo "::error::$GITHUB_SHA is not on main (compare says $status)"
+            exit 1
+          fi
+
   # The zip built with a token that can only read. Nothing is published here
   build:
+    needs: on-main
     runs-on: ubuntu-24.04
     permissions:
       contents: read # the checkout
