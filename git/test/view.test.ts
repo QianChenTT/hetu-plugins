@@ -208,6 +208,17 @@ describe('the git view', () => {
     clock.advance(QUIET_MS)
     await until(() => find(drawer, 'parked') === undefined && rows(drawer).length === 1)
   })
+
+  it('still shows a note history never took after a restart', async () => {
+    const { fake, drawer } = core()
+    await fake.start(git())
+    drawer.openNote('n/big.md', 'big')
+    await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
+    await tick(50)
+    await fake.stop()
+    await fake.start(git())
+    await until(() => textOf(find(drawer, 'parked')) === 'Not in history: too large')
+  })
 })
 
 // The view's tree on its own, one note open and a commit picked whose text is old

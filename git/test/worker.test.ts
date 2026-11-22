@@ -307,6 +307,68 @@ describe('the git worker', () => {
     await until(async () => (await log(fake)).length === 1)
     expect(sent).toEqual([['n/a.md', 'n/b.md', 'n/c.md'], ['n/a.md', 'n/b.md', 'n/c.md']])
   })
+
+  // D-659: the reason a note was left out holds only until its next change tries again. One that fails for a reason
+  // that may pass, or throws, leaves no reason, so the view never shows "too large" on a note now small
+  it.each([
+    ['fails for a reason that may pass', () => new Refused('timeout', 'history.commit')],
+    ['throws', () => new Error('lost')],
+  ])('drops a note\'s reason when its next commit %s', async (_, failure) => {
+    const fake = core()
+    const clock = new TestClock()
+    let failing = false
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        if (failing) throw failure()
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
+    await heard(made, 'n/big.md')
+    clock.advance(QUIET_MS)
+    await until(() => made.committer!.parked('n/big.md') === 'too large')
+    failing = true
+    await fake.luoshu.write('n/big.md', 'small now')
+    await heard(made, 'n/big.md')
+    clock.advance(QUIET_MS)
+    await until(() => made.committer!.parked('n/big.md') === null)
+    expect(made.committer!.waiting()).toEqual(['n/big.md'])
+  })
+
+  // D-659: not silent, a restart included. The reasons are kept beside what waits until a change of the note commits
+  it('keeps a note\'s reason across a restart until a change of it commits', async () => {
+    const fake = core()
+    const first = plugin({ clock: new TestClock() })
+    const clock = new TestClock()
+    const { spec, made } = plugin({ clock })
+    await fake.start(first.spec)
+    await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
+    await heard(first.made, 'n/big.md')
+    await fake.stop()
+    expect(first.made.committer!.parked('n/big.md')).toBe('too large')
+    expect(fake.stored('storage', 'parked')).toEqual([['n/big.md', 'too large']])
+    await fake.start(spec)
+    expect(made.committer!.parked('n/big.md')).toBe('too large')
+    await fake.luoshu.write('n/big.md', 'small now')
+    await heard(made, 'n/big.md')
+    clock.advance(QUIET_MS)
+    await until(() => made.committer!.parked('n/big.md') === null && JSON.stringify(fake.stored('storage', 'parked')) === '[]')
+  })
+
+  it('reads kept reasons that aren\'t a list of a path and a reason history gives as none', async () => {
+    for (const kept of [{ 'n/a.md': 'too large' }, [['n/a.md', 'made up']], [['../a.md', 'too large']], [['n/a.md']]]) {
+      const fake = core()
+      await fake.start(definePlugin({ start: async ctx => { await ctx.storage.set({ key: 'parked', value: kept }) } }))
+      await fake.stop()
+      expect(fake.stored('storage', 'parked')).toEqual(kept)
+      const { spec, made } = plugin({ clock: new TestClock() })
+      await fake.start(spec)
+      expect(made.committer!.parked('n/a.md')).toBeNull()
+      expect(made.committer!.parked('../a.md')).toBeNull()
+    }
+  })
   it('leaves a missed change to a dropped commit not yet sent rather than queue the same commit again', async () => {
     const fake = core()
     const clock = new TestClock()

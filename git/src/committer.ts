@@ -1,10 +1,11 @@
-import type { BusEvent, PluginContext } from '@hetu/sdk'
+import { actionPathProblem, type BusEvent, type PluginContext } from '@hetu/sdk'
 import {
   type Cause, type Commit, changed, dropped, due, halves, type Held, lasting, none, outside, type Pending, start, type Step, stop, wake,
 } from './batch.ts'
 
-// The key the notes that wait are kept under in the plugin's storage
+// The keys the notes that wait and the reasons history left notes out are kept under in the plugin's storage
 const PENDING = 'pending'
+const PARKED = 'parked'
 
 // Each commit's message, by why it was made
 export const MESSAGES: Record<Cause, string> = {
@@ -18,6 +19,18 @@ export const MESSAGES: Record<Cause, string> = {
 // Why history refuses a note for good, as the git view shows it (D-659)
 export function why(refused: { readonly code: string }): string {
   return refused.code === 'failed' ? 'too large' : refused.code.replace('-', ' ')
+}
+
+// Every reason why gives, the only ones read back from storage
+const REASONS: ReadonlySet<string> = new Set(['too large', 'invalid', 'not granted', 'switched off', 'guard refused', 'needs confirm'])
+
+// The reasons kept, as pairs of a path and a reason. Anything else is read as none, and so is a pair whose path the
+// contract's own check refuses or whose reason why never gives
+export function parkedOf(kept: unknown): Map<string, string> {
+  if (!Array.isArray(kept)) return new Map()
+  const pairs = kept.filter((pair): pair is [string, string] => Array.isArray(pair) && pair.length === 2
+    && typeof pair[0] === 'string' && typeof pair[1] === 'string' && actionPathProblem(pair[0]) === null && REASONS.has(pair[1]))
+  return new Map(pairs)
 }
 
 // The time now and a callback once ms pass, which a test moves by hand. after gives back a function that cancels it
@@ -51,13 +64,15 @@ export class Committer {
   // The paths of dropped commits queued and not yet sent. History reads them once sent, so a change missed meanwhile is
   // in them and another events.dropped leaves them be
   private readonly unsent = new Set<string>()
-  // Why history refused each note it holds no change of, until a change of it commits. In memory, so a restart forgets it
-  private readonly parkedFor = new Map<string, string>()
+  // Why history refused each note it holds no change of, until the next commit of it lands or fails for a reason that
+  // may pass. Kept in storage beside what waits, so a restart still shows it
+  private parkedFor = new Map<string, string>()
   private readonly watchers: (() => void)[] = []
   private committing: Promise<void> = Promise.resolve()
   private saving: Promise<void> = Promise.resolve()
-  // The list storage holds, null until the first save
+  // The list and the reasons storage holds, null until the first save
   private lastSaved: string | null = null
+  private lastParked: string | null = null
   private cancel: (() => void) | null = null
   private stopping = false
   // Set once start has read what was kept. A stop before then has nothing to commit and leaves storage as it is
@@ -87,9 +102,13 @@ export class Committer {
   // What was kept goes first and the subscription after, so no change heard is lost to the start step's pending
   async start(): Promise<void> {
     this.ctx.onStop(() => this.stop())
-    const kept = await this.ctx.try(this.ctx.storage.get({ key: PENDING }))
+    const [kept, parked] = await Promise.all([this.ctx.try(this.ctx.storage.get({ key: PENDING })), this.ctx.try(this.ctx.storage.get({ key: PARKED }))])
     if (this.stopping) return
     this.started = true
+    if (parked.ok) {
+      this.parkedFor = parkedOf(parked.value)
+      this.lastParked = parked.value === null || parked.value === undefined ? '[]' : JSON.stringify(parked.value)
+    }
     const step = start(kept.ok ? kept.value : null, this.clock.now(), this.held)
     for (const path of [...step.pending.keys(), ...step.commits.flatMap(commit => commit.paths)]) this.known.add(path)
     this.apply(step)
@@ -138,9 +157,9 @@ export class Committer {
     })
   }
 
-  // A failed commit's paths wait again, QUIET_MS from now, but one a change heard since already put back. A refusal that
-  // lasts is cut in halves down to the one path behind it, which waits no more and leaves storage until its next change,
-  // its reason kept for the view until a commit of it lands
+  // A failed commit's paths wait again, QUIET_MS from now, but one a change heard since already put back, and lose any
+  // reason they had. A refusal that lasts is cut in halves down to the one path behind it, which waits no more and leaves
+  // the list storage holds until its next change, its reason kept for the view until a commit of it lands
   private async commit(commit: Commit): Promise<void> {
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
     const made = await this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
@@ -151,14 +170,18 @@ export class Committer {
     } else if (made?.ok === true) {
       for (const path of commit.paths) this.parkedFor.delete(path)
     } else {
-      for (const path of commit.paths) if (!this.pending.has(path)) this.pending = changed(this.pending, path, this.clock.now())
+      for (const path of commit.paths) {
+        this.parkedFor.delete(path)
+        if (!this.pending.has(path)) this.pending = changed(this.pending, path, this.clock.now())
+      }
       this.arm()
     }
     this.save()
     for (const watcher of this.watchers) watcher()
   }
 
-  // Saves go one after another, each writing the set as it is then, so one that finds it saved already writes nothing
+  // Saves go one after another, each writing the set and the reasons as they are then, so one that finds them saved
+  // already writes nothing
   private save(): void {
     this.saving = this.saving.then(() => this.write())
   }
@@ -166,9 +189,15 @@ export class Committer {
   private async write(): Promise<void> {
     const value = [...new Set([...this.pending.keys(), ...[...this.outstanding].flatMap(commit => commit.paths)])].sort()
     const text = JSON.stringify(value)
-    if (text === this.lastSaved) return
-    const set = await this.ctx.try(this.ctx.storage.set({ key: PENDING, value })).catch(() => null)
-    if (set?.ok === true) this.lastSaved = text
+    if (text !== this.lastSaved) {
+      const set = await this.ctx.try(this.ctx.storage.set({ key: PENDING, value })).catch(() => null)
+      if (set?.ok === true) this.lastSaved = text
+    }
+    const parked = [...this.parkedFor].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    const parkedText = JSON.stringify(parked)
+    if (parkedText === this.lastParked) return
+    const set = await this.ctx.try(this.ctx.storage.set({ key: PARKED, value: parked })).catch(() => null)
+    if (set?.ok === true) this.lastParked = parkedText
   }
 
   // Every note that waits is committed but a held one. A held note and a failed commit's paths stay in storage for the
