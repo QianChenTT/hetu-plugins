@@ -320,8 +320,11 @@ describe('the git worker', () => {
 
   it('commits at start what waited when it stopped', async () => {
     const fake = core()
-    // A note held at stop waits in storage for the next start
-    const first = plugin({ clock: new TestClock(), held: () => true })
+    // A stop commit history refuses leaves its notes in storage for the next start
+    const first = plugin({
+      clock: new TestClock(),
+      commit: () => async () => { throw new Refused('timeout', 'history.commit') },
+    })
     await fake.start(first.spec)
     await fake.luoshu.write('n/a.md', 'one')
     await fake.luoshu.write('n/b.md', 'two')
