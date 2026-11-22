@@ -36,4 +36,13 @@ describe('the worker', () => {
     expect(agent.made.map(made => made.action)).toEqual(['luoshu.read', 'history.log', 'luoshu.write', 'history.commit'])
     expect(touched).toEqual([])
   })
+
+  it('refuses a handle call naming no agent invalid and calls nothing', async () => {
+    const { handle, touched } = await started()
+    const agent = agentClient({ 'a.md': 'x' })
+    const call = { ctx: agent.client } as unknown as IncomingCall
+    await expect(async () => handle(call, { body: body('read_note', { path: 'a.md' }), headers: {} })).rejects.toMatchObject({ code: 'invalid' })
+    expect(agent.made).toEqual([])
+    expect(touched).toEqual([])
+  })
 })
