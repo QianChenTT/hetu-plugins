@@ -7,15 +7,16 @@ import { describe, expect, it } from 'vitest'
 const root = path.join(import.meta.dirname, '..')
 
 describe('the manifest of mcp', () => {
-  // handle is called by mcp-http-handler alone, the one plugin that holds the door and the pipe. The notes and
-  // their history everywhere, the most an agent's pair may be granted on top of, since a call for an agent needs both
-  it('serves handle to mcp-http-handler alone and asks for the notes and their history and nothing else', async () => {
+  // handle is called by mcp-http-handler alone, the one plugin that holds the door and the pipe. The notes, their
+  // history and their lock everywhere, the most an agent's pair may be granted on top of, since a call for an agent
+  // needs mcp's grant and its pair's
+  it('serves handle to mcp-http-handler alone and asks for the notes, their history and their lock and nothing else', async () => {
     const declared = JSON.parse(await readFile(path.join(root, 'hetu-plugin.json'), 'utf8')) as Record<string, unknown>
     expect(declared).toEqual({
       id: 'mcp',
       name: 'MCP',
       version: '0.1.0',
-      api: '^3',
+      api: '^4',
       entries: { worker: 'dist/worker.js' },
       requires: ['luoshu'],
       provides: { actions: { handle: { from: ['mcp-http-handler'] } } },
@@ -25,6 +26,7 @@ describe('the manifest of mcp', () => {
         { type: 'luoshu.write', paths: ['**'] },
         { type: 'history', access: 'read', paths: ['**'] },
         { type: 'history', access: 'commit', paths: ['**'] },
+        { type: 'lock.set', paths: ['**'] },
       ],
     })
   })

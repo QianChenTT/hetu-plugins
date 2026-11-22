@@ -72,12 +72,39 @@
     "annotations": { "readOnlyHint": true }
   },
   {
-    "name": "request_access",
-    "description": "Ask the human in hetu to let this agent read, write or see the history of notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes. write also asks to record the agent's writes in history. edit_note needs read as well as write",
+    "name": "lease_notes",
+    "description": "Lease notes for this agent alone: until the lease ends no other agent or plugin and not the human's editor writes, removes or moves them, unless the human takes one over in hetu. paths are the notes' exact paths, up to 64, leased all or none. minutes is how long, 10 when left out and at most 30, a longer time cut to 30. Answers granted with the minutes and until, the time it ends. Lease the same notes again before then to renew. A note another holder leases answers locked. Leasing needs lock from the human, which request_access asks for",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "access": { "type": "array", "description": "What to ask for", "items": { "type": "string", "enum": ["read", "write", "history"] }, "minItems": 1, "maxItems": 3 },
+        "paths": { "type": "array", "description": "The notes' exact paths, such as projects/plan.md", "items": { "type": "string" }, "minItems": 1, "maxItems": 64 },
+        "minutes": { "type": "integer", "description": "How long the lease lasts, 10 when left out and at most 30", "minimum": 1 }
+      },
+      "required": ["paths"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false }
+  },
+  {
+    "name": "release_notes",
+    "description": "End this agent's lease on notes, each by its exact path, up to 64. A note this agent doesn't lease answers the same and stays as it is, whoever leases it",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "paths": { "type": "array", "description": "The notes' exact paths, such as projects/plan.md", "items": { "type": "string" }, "minItems": 1, "maxItems": 64 }
+      },
+      "required": ["paths"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false }
+  },
+  {
+    "name": "request_access",
+    "description": "Ask the human in hetu to let this agent read, write, see the history of or lease notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes. write also asks to record the agent's writes in history. edit_note needs read as well as write. lock lets lease_notes lease them",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "access": { "type": "array", "description": "What to ask for", "items": { "type": "string", "enum": ["read", "write", "history", "lock"] }, "minItems": 1, "maxItems": 4 },
         "paths": { "type": "array", "description": "The notes it covers, each a path or a pattern such as projects/**", "items": { "type": "string" }, "minItems": 1, "maxItems": 8 }
       },
       "required": ["access", "paths"],

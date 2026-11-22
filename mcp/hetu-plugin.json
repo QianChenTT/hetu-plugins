@@ -2,7 +2,7 @@
   "id": "mcp",
   "name": "MCP",
   "version": "0.1.0",
-  "api": "^3",
+  "api": "^4",
   "entries": { "worker": "dist/worker.js" },
   "requires": ["luoshu"],
   "provides": { "actions": { "handle": { "from": ["mcp-http-handler"] } } },
@@ -11,6 +11,7 @@
     { "type": "luoshu.read", "paths": ["**"] },
     { "type": "luoshu.write", "paths": ["**"] },
     { "type": "history", "access": "read", "paths": ["**"] },
-    { "type": "history", "access": "commit", "paths": ["**"] }
+    { "type": "history", "access": "commit", "paths": ["**"] },
+    { "type": "lock.set", "paths": ["**"] }
   ]
 }

@@ -2,7 +2,7 @@
 // so the two can't differ
 export type Param =
   | { type: 'string', description: string, optional?: true, minLength?: 1 }
-  | { type: 'integer', description: string, optional?: true, minimum: number, maximum: number }
+  | { type: 'integer', description: string, optional?: true, minimum: number, maximum?: number }
   | { type: 'array', description: string, optional?: true, items: { type: 'string', enum?: readonly string[] }, minItems: number, maxItems: number }
 export type Params = Readonly<Record<string, Param>>
 export type Args = Record<string, string | number | string[] | undefined>
@@ -25,8 +25,8 @@ export function checked(params: Params, given: Record<string, unknown>): { args:
     if (value === undefined) return { problem: `${name} is required` }
     if (param.type === 'string' && typeof value !== 'string') return { problem: `${name} must be a string` }
     if (param.type === 'string' && param.minLength === 1 && value === '') return { problem: `${name} must not be empty` }
-    if (param.type === 'integer' && !(Number.isSafeInteger(value) && (value as number) >= param.minimum && (value as number) <= param.maximum)) {
-      return { problem: `${name} must be an integer from ${param.minimum} to ${param.maximum}` }
+    if (param.type === 'integer' && !(Number.isSafeInteger(value) && (value as number) >= param.minimum && (value as number) <= (param.maximum ?? Infinity))) {
+      return { problem: `${name} must be an integer ${param.maximum === undefined ? `of ${param.minimum} or more` : `from ${param.minimum} to ${param.maximum}`}` }
     }
     if (param.type === 'array' && !listOf(param, value)) {
       return { problem: `${name} must be a list of ${param.minItems} to ${param.maxItems} ${param.items.enum === undefined ? 'texts' : `of ${param.items.enum.join(', ')}`}` }

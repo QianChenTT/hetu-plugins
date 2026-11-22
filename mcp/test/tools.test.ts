@@ -129,6 +129,28 @@ describe('write_note', () => {
   })
 })
 
+// What the tool asks of the lock. That the lease holds for the agent's own chain and its pair is in leases.test.ts, on the
+// SDK's fake core
+describe('lease_notes and release_notes', () => {
+  it.each([
+    [{}, 10],
+    [{ minutes: 3 }, 3],
+    [{ minutes: 30 }, 30],
+    [{ minutes: 45 }, 30],
+    [{ minutes: 10 ** 12 }, 30],
+  ])('asks lock.set on the agent\'s client for %j as %i minutes', async (minutes, asked) => {
+    const agent = agentClient()
+    expect(await tool(agent, 'lease_notes', { paths: ['a.md', 'b.md'], ...minutes })).toMatchObject({ data: { lease: 'granted', paths: ['a.md', 'b.md'], minutes: asked } })
+    expect(agent.made).toEqual([{ action: 'lock.set', args: { paths: ['a.md', 'b.md'], ms: asked * 60_000 } }])
+  })
+
+  it('releases through lock.clear on the agent\'s client', async () => {
+    const agent = agentClient()
+    expect(await tool(agent, 'release_notes', { paths: ['a.md'] })).toEqual({ data: { lease: 'released', paths: ['a.md'] } })
+    expect(agent.made).toEqual([{ action: 'lock.clear', args: { paths: ['a.md'] } }])
+  })
+})
+
 describe('note_history', () => {
   it('gives the commits history.log gives, with the limit when one is named', async () => {
     const agent = agentClient({}, { log: [last, last, last] })
@@ -149,6 +171,12 @@ describe('a tool\'s arguments', () => {
     ['note_history', { path: 'a.md', limit: 201 }, 'limit must be an integer from 1 to 200'],
     ['note_history', { path: 'a.md', limit: 1.5 }, 'limit must be an integer from 1 to 200'],
     ['note_history', { path: 'a.md', limit: '2' }, 'limit must be an integer from 1 to 200'],
+    ['lease_notes', { paths: ['a.md'], minutes: 0 }, 'minutes must be an integer of 1 or more'],
+    ['lease_notes', { paths: ['a.md'], minutes: 1.5 }, 'minutes must be an integer of 1 or more'],
+    ['lease_notes', { paths: ['a.md'], minutes: '5' }, 'minutes must be an integer of 1 or more'],
+    ['lease_notes', { paths: [] }, 'paths must be a list of 1 to 64 texts'],
+    ['lease_notes', { paths: Array.from({ length: 65 }, (_, i) => `n${i}.md`) }, 'paths must be a list of 1 to 64 texts'],
+    ['release_notes', { paths: 'a.md' }, 'paths must be a list of 1 to 64 texts'],
   ])('answers %s with %j as a tool error and calls nothing', async (name, args, problem) => {
     const agent = agentClient({ 'a.md': 'x' })
     expect(await tool(agent, name, args)).toEqual({ error: `Invalid arguments: ${problem}` })
@@ -279,6 +307,7 @@ describe('request_access', () => {
     [['write'], [{ type: 'luoshu.write', paths: ['projects/**'] }, { type: 'history', access: 'commit', paths: ['projects/**'] }]],
     [['history'], [{ type: 'history', access: 'read', paths: ['projects/**'] }]],
     [['history', 'read', 'read'], [{ type: 'history', access: 'read', paths: ['projects/**'] }, { type: 'luoshu.read', paths: ['projects/**'] }]],
+    [['lock'], [{ type: 'lock.set', paths: ['projects/**'] }]],
   ])('asks for %j on the paths the agent named alone, in one core.identityAsk on its client', async (access, capabilities) => {
     const agent = agentClient()
     await tool(agent, 'request_access', ask(access))
@@ -314,9 +343,9 @@ describe('request_access', () => {
   })
 
   it.each([
-    [ask([]), 'access must be a list of 1 to 3 of read, write, history'],
-    [ask(['lock']), 'access must be a list of 1 to 3 of read, write, history'],
-    [ask('read'), 'access must be a list of 1 to 3 of read, write, history'],
+    [ask([]), 'access must be a list of 1 to 4 of read, write, history, lock'],
+    [ask(['remove']), 'access must be a list of 1 to 4 of read, write, history, lock'],
+    [ask('read'), 'access must be a list of 1 to 4 of read, write, history, lock'],
     [ask(['read'], []), 'paths must be a list of 1 to 8 texts'],
     [ask(['read'], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']), 'paths must be a list of 1 to 8 texts'],
     [ask(['read'], [1]), 'paths must be a list of 1 to 8 texts'],

@@ -11,6 +11,7 @@ const ASKED: Readonly<Record<string, readonly Data[]>> = Object.freeze({
   read: [{ type: 'luoshu.read' }],
   write: [{ type: 'luoshu.write' }, { type: 'history', access: 'commit' }],
   history: [{ type: 'history', access: 'read' }],
+  lock: [{ type: 'lock.set' }],
 })
 const NOT_TEXT = 'Not text: the note holds bytes hetu reads as U+FFFD, which an edit would overwrite. It can only be written whole with write_note'
 const WAITING = 'Call request_access again with the same access and paths in a while to learn the answer. An ask nobody answers lapses after 5 minutes'
@@ -23,6 +24,17 @@ const ASK_REFUSED: Readonly<Record<string, string>> = Object.freeze({
 })
 
 const path = { type: 'string', description: 'The note\'s path in the notes folder, such as projects/plan.md' } as const
+const exactPaths = { type: 'array', description: 'The notes\' exact paths, such as projects/plan.md', items: { type: 'string' }, minItems: 1, maxItems: 64 } as const
+
+const MINUTE = 60_000
+// The lock module's own cap, so a lease is never asked for longer than the lock holds one
+const MOST_MINUTES = 30
+// lock.set's refusals in words, quota being the lock's cap on what one root holds, here every agent's leases together
+const LEASE_REFUSED: Readonly<Record<string, string>> = Object.freeze({
+  locked: 'Locked: another agent or plugin leases at least one of these notes, so none was leased. Lease the others alone or try again later',
+  'not-granted': 'Not granted: this agent holds no lock in hetu on at least one of these notes, so none was leased. request_access with access lock asks the human for it',
+  quota: 'Too many: hetu holds as many leases for agents as it takes. Release notes no longer needed or try again later',
+})
 const text = (args: Args, name: string) => args[name] as string
 
 const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
@@ -89,10 +101,43 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     readOnly: true,
     run: (agent, args) => agent.history.log({ path: text(args, 'path'), ...(args.limit === undefined ? {} : { limit: args.limit as number }) }),
   },
-  request_access: {
-    description: 'Ask the human in hetu to let this agent read, write or see the history of notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes. write also asks to record the agent\'s writes in history. edit_note needs read as well as write',
+  lease_notes: {
+    description: 'Lease notes for this agent alone: until the lease ends no other agent or plugin and not the human\'s editor writes, removes or moves them, unless the human takes one over in hetu. paths are the notes\' exact paths, up to 64, leased all or none. minutes is how long, 10 when left out and at most 30, a longer time cut to 30. Answers granted with the minutes and until, the time it ends. Lease the same notes again before then to renew. A note another holder leases answers locked. Leasing needs lock from the human, which request_access asks for',
     params: {
-      access: { type: 'array', description: 'What to ask for', items: { type: 'string', enum: Object.keys(ASKED) }, minItems: 1, maxItems: 3 },
+      paths: exactPaths,
+      minutes: { type: 'integer', description: 'How long the lease lasts, 10 when left out and at most 30', minimum: 1, optional: true },
+    },
+    readOnly: false,
+    async run(agent, args) {
+      const paths = args.paths as string[]
+      const minutes = Math.min((args.minutes as number | undefined) ?? 10, MOST_MINUTES)
+      // Read before the call, so until is never later than the lock's own end
+      const from = Date.now()
+      try {
+        // On the handle call's client, so the lock is held by the agent's own chain and judged for its pair
+        const { ms } = await agent.lock.set({ paths, ms: minutes * MINUTE })
+        return { lease: 'granted', paths, minutes: Math.floor(ms / MINUTE), until: new Date(from + ms).toISOString() }
+      } catch (error) {
+        const code = error instanceof Refused ? (error.code === 'failed' ? error.reason ?? '' : error.code) : ''
+        if (Object.hasOwn(LEASE_REFUSED, code)) throw new Unmet(LEASE_REFUSED[code])
+        throw error
+      }
+    },
+  },
+  release_notes: {
+    description: 'End this agent\'s lease on notes, each by its exact path, up to 64. A note this agent doesn\'t lease answers the same and stays as it is, whoever leases it',
+    params: { paths: exactPaths },
+    readOnly: false,
+    async run(agent, args) {
+      // The lock clears only what the caller's own chain holds and answers the same for the rest
+      await agent.lock.clear({ paths: args.paths as string[] })
+      return { lease: 'released', paths: args.paths }
+    },
+  },
+  request_access: {
+    description: 'Ask the human in hetu to let this agent read, write, see the history of or lease notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes. write also asks to record the agent\'s writes in history. edit_note needs read as well as write. lock lets lease_notes lease them',
+    params: {
+      access: { type: 'array', description: 'What to ask for', items: { type: 'string', enum: Object.keys(ASKED) }, minItems: 1, maxItems: 4 },
       paths: { type: 'array', description: 'The notes it covers, each a path or a pattern such as projects/**', items: { type: 'string' }, minItems: 1, maxItems: 8 },
     },
     readOnly: false,
@@ -148,6 +193,7 @@ const HINTS: Readonly<Record<string, string>> = Object.freeze({
   stale: '. The note changed since base_version or exists while it was left out. Read it again and write with its version',
   'not-found': '. No note has that path',
   invalid: '. hetu refused the path or an argument',
+  locked: '. Another agent or plugin leases this note and writes it alone until the lease ends. Try again later',
 })
 
 const outcome = (text: string, isError: boolean) => ({ content: [{ type: 'text', text }], isError })

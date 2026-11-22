@@ -42,6 +42,11 @@ export function agentClient(notes: Record<string, string> = {}, options: { log?:
       log: step('history.log', ({ limit }) => ({ commits: (options.log ?? []).slice(0, (limit as number | undefined) ?? 200) })),
       commit: step('history.commit', () => ({ commit: options.commit === undefined ? COMMIT : options.commit })),
     },
+    // The lock answers with the time asked, as a lock with no cap of its own would, so a test sees what a tool asked
+    lock: {
+      set: step('lock.set', ({ ms }) => ({ ms })),
+      clear: step('lock.clear', () => null),
+    },
     call: (target: string, name: string, args: Record<string, unknown>) => step(`${target}.${name}`, () => ({ asked: options.asked ?? 'waiting' }))(args),
   }
   return { client: client as unknown as Client, made, held }
