@@ -5,7 +5,13 @@
     "moduleResolution": "nodenext",
     "types": ["node"],
     "typeRoots": ["hetu/node_modules/@types"],
-    "paths": { "vitest": ["./hetu/node_modules/vitest/dist/index.d.ts"] },
+    "paths": {
+      "vitest": ["./hetu/node_modules/vitest/dist/index.d.ts"],
+      "@codemirror/language": ["./hetu/node_modules/@codemirror/language/dist/index.d.ts", "./hetu/node_modules/@codemirror/language/dist/index.js"],
+      "@codemirror/state": ["./hetu/node_modules/@codemirror/state/dist/index.d.ts", "./hetu/node_modules/@codemirror/state/dist/index.js"],
+      "@lezer/common": ["./hetu/node_modules/@lezer/common/dist/index.d.ts", "./hetu/node_modules/@lezer/common/dist/index.js"],
+      "@lezer/markdown": ["./hetu/node_modules/@lezer/markdown/dist/index.d.ts", "./hetu/node_modules/@lezer/markdown/dist/index.js"]
+    },
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
@@ -13,6 +19,6 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["build.ts", "vitest.config.ts", "test", "file-explorer"],
+  "include": ["build.ts", "vitest.config.ts", "test", "file-explorer", "layout", "hidden-marks", "search"],
   "exclude": ["**/dist"]
 }
