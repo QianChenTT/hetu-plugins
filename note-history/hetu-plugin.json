@@ -1,6 +1,6 @@
 {
   "id": "note-history",
-  "name": "Git",
+  "name": "Note history",
   "version": "0.1.0",
   "api": "^4",
   "entries": { "worker": "dist/worker.js" },

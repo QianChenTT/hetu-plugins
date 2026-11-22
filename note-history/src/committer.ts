@@ -26,7 +26,7 @@ export const OUTSIDE_MS = 50
 // that keeps failing never holds back the rest of its batch
 export const TRIES = 3
 
-// Why history refused a note, as the git view shows it (D-659)
+// Why history refused a note, as the note history view shows it (D-659)
 export function why(refused: { readonly code: string, readonly reason?: string }): string {
   if (refused.code === 'failed') return refused.reason === 'too-large' ? 'too large' : 'failed'
   return refused.code.replaceAll('-', ' ')
@@ -64,7 +64,7 @@ export type CommitterOptions = { clock?: Clock, held?: Held }
 
 type Ctx = Pick<PluginContext, 'events' | 'history' | 'luoshu' | 'storage' | 'onStop' | 'try'>
 
-// The git view's worker: hears the luoshu, keeps what waits in its storage and commits through history, one commit
+// The note history worker: hears the luoshu, keeps what waits in its storage and commits through history, one commit
 // after another
 export class Committer {
   private readonly ctx: Ctx

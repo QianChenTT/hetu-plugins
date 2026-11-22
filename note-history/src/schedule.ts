@@ -1,4 +1,4 @@
-// What the git view commits and when, as pure functions over what waits. No hetu call here: the worker calls history
+// What the note history view commits and when, as pure functions over what waits. No hetu call here: the worker calls history
 // with the commits they give and keeps what waits in its storage
 // A step takes each committed path out of pending before history.commit answers. So the caller puts a failed commit's
 // paths back and never writes back a step's pending once a change came in after it
