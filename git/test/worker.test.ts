@@ -55,13 +55,24 @@ async function until(check: () => boolean | Promise<boolean>, ms = 3000): Promis
   }
 }
 
-// The git worker on its own clock, with history.commit swapped when the test names one
+// The git worker on its own clock, with history.commit swapped when the test names one. resynced hears each
+// events.dropped the worker hears
 type Commit = PluginContext['history']['commit']
-function plugin(options: CommitterOptions & { commit?: (real: Commit) => Commit } = {}) {
+type Events = PluginContext['events']
+function plugin(options: CommitterOptions & { commit?: (real: Commit) => Commit, resynced?: () => void } = {}) {
   const made: { committer: Committer | null } = { committer: null }
   const spec = definePlugin({
     start: ctx => {
-      const used = options.commit === undefined ? ctx : { ...ctx, history: { ...ctx.history, commit: options.commit(ctx.history.commit) } }
+      const { commit, resynced } = options
+      const history = commit === undefined ? ctx.history : { ...ctx.history, commit: commit(ctx.history.commit) }
+      const on: Events['on'] = (topics, handler, more = {}) => ctx.events.on(topics, handler, {
+        ...more,
+        onResync: names => {
+          more.onResync?.(names)
+          resynced?.()
+        },
+      })
+      const used = { ...ctx, history, events: { ...ctx.events, on } }
       made.committer = new Committer(used, options)
       return made.committer.start()
     },
@@ -295,5 +306,43 @@ describe('the git worker', () => {
     clock.advance(QUIET_MS)
     await until(async () => (await log(fake)).length === 1)
     expect(sent).toEqual([['n/a.md', 'n/b.md', 'n/c.md'], ['n/a.md', 'n/b.md', 'n/c.md']])
+  })
+  it('leaves a missed change to a dropped commit not yet sent rather than queue the same commit again', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    let release = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let holding = false
+    let resyncs = 0
+    const messages: string[] = []
+    const { spec } = plugin({
+      clock,
+      resynced: () => { resyncs++ },
+      commit: real => async (args, options) => {
+        messages.push(args.message)
+        if (holding && args.message === MESSAGES.outside) await gate
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    const notes = ['n/a.md', 'n/b.md', 'n/c.md']
+    for (const note of notes) {
+      await fake.luoshu.write(note, 'one', { outside: true })
+      await until(async () => (await log(fake, note)).length === 1)
+    }
+    // An outside commit held open keeps each dropped commit queued behind it, not yet sent
+    holding = true
+    await fake.luoshu.write('n/x.md', 'one', { outside: true })
+    await until(() => messages.length === 4)
+    fake.limits.eventCredits = 1
+    await Promise.all(notes.map(note => fake.luoshu.write(note, 'two')))
+    await until(() => resyncs === 1)
+    await Promise.all(notes.map(note => fake.luoshu.write(note, 'three')))
+    await until(() => resyncs === 2)
+    release()
+    await until(async () => (await log(fake)).some(commit => commit.message === MESSAGES.dropped))
+    await tick(50)
+    expect(messages.filter(message => message === MESSAGES.dropped)).toHaveLength(1)
+    for (const note of notes) expect(await textAt(fake, note, (await log(fake, note))[0]!.commit)).toBe('three')
   })
 })

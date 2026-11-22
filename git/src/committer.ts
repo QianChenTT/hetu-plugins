@@ -43,6 +43,9 @@ export class Committer {
   private readonly known = new Set<string>()
   // Commits queued or in flight. Their paths are saved with what waits, so a crash before history answers loses none
   private readonly outstanding = new Set<Commit>()
+  // The paths of dropped commits queued and not yet sent. History reads them once sent, so a change missed meanwhile is
+  // in them and another events.dropped leaves them be
+  private readonly unsent = new Set<string>()
   private committing: Promise<void> = Promise.resolve()
   private saving: Promise<void> = Promise.resolve()
   // The list storage holds, null until the first save
@@ -69,8 +72,14 @@ export class Committer {
     for (const path of [...step.pending.keys(), ...step.commits.flatMap(commit => commit.paths)]) this.known.add(path)
     this.apply(step)
     await this.ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => this.heard(event), {
-      onResync: () => this.apply(dropped(this.pending, this.known, this.clock.now(), this.held)),
+      onResync: () => this.resync(),
     })
+  }
+
+  // Every note it knows of is committed but one a dropped commit not yet sent will read, and nothing when none is left
+  private resync(): void {
+    const fresh = [...this.known].filter(path => !this.unsent.has(path))
+    if (fresh.length > 0) this.apply(dropped(this.pending, fresh, this.clock.now(), this.held))
   }
 
   private heard(event: BusEvent): void {
@@ -91,6 +100,7 @@ export class Committer {
 
   private queue(commit: Commit): void {
     this.outstanding.add(commit)
+    if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.add(path)
     this.committing = this.committing.then(() => this.commit(commit))
   }
 
@@ -109,6 +119,7 @@ export class Committer {
   // A failed commit's paths wait again, QUIET_MS from now, but one a change heard since already put back. A refusal that
   // lasts is cut in halves down to the one path behind it, which waits no more and leaves storage until its next change
   private async commit(commit: Commit): Promise<void> {
+    if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
     const made = await this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
     this.outstanding.delete(commit)
     if (made !== null && !made.ok && lasting(made.refused)) {
