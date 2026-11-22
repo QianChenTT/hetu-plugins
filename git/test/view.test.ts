@@ -263,8 +263,34 @@ describe('the git view', () => {
   it('says so when the drawer refuses a draw, rather than stop updating', async () => {
     const { fake, drawer } = core()
     await fake.start(git())
-    for (let n = 0; n <= 200; n++) drawer.openNote(`n/${n}.md`, 'text')
-    await until(() => textOf(find(drawer, 'status')) === 'Draw refused: invalid')
+    await until(() => textOf(find(drawer, 'empty')) !== undefined)
+    drawer.refuseNext('view.draw', 'throttled')
+    drawer.openNote('n/a.md', 'text')
+    await until(() => textOf(find(drawer, 'status')) === 'Draw refused: throttled')
+  })
+
+  // A select takes 200 options of 200 characters (core/api/ui.ts), and a path may be 512
+  it('cuts a long path between characters', () => {
+    const tree = viewOf({ notes: new Map([['e1', `n/\u{1F600}${'a'.repeat(198)}`]]), note: 'e1', commits: [], picked: null, parked: null, status: null })
+    const select = nodes(tree).find(node => node.id === 'note') as unknown as { options: { text: string }[] }
+    expect(select.options[0]!.text).toBe(`…${'a'.repeat(198)}`)
+  })
+
+  it('cuts the open notes to what the select takes and keeps the note shown among them', async () => {
+    const { fake, drawer } = core()
+    await fake.start(git())
+    const long = `n/${'x'.repeat(300)}.md`
+    const first = drawer.openNote(long, 'text')
+    for (let n = 0; n < 200; n++) drawer.openNote(`n/${n}.md`, 'text')
+    await until(() => ((find(drawer, 'note') as { options?: unknown[] } | undefined)?.options?.length ?? 0) === 200)
+    drawer.emit({ topic: 'view.event', instance: instance(drawer), node: 'note', type: 'change', value: first })
+    await until(() => (find(drawer, 'note') as { value?: string } | undefined)?.value === first)
+    const select = find(drawer, 'note') as unknown as { options: { value: string, text: string }[] }
+    expect(select.options).toHaveLength(200)
+    const shown = select.options.find(option => option.value === first)!
+    expect(shown.text).toHaveLength(200)
+    expect(shown.text.endsWith('xxx.md')).toBe(true)
+    expect(find(drawer, 'status')).toBeUndefined()
   })
 
   // D-659: a note history refuses for good is told on that note until a change of it commits

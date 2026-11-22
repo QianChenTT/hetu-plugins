@@ -25,6 +25,9 @@ export const LOG_LIMIT = 200
 // around it and the operations a diff makes
 const DRAW_BYTES = 1024 * 1024 - 16 * 1024
 const ROW_HEIGHT = 28
+// A select takes this many options of this many characters (core/api/ui.ts), and a path may be 512
+const MAX_OPTIONS = 200
+const MAX_OPTION_TEXT = 200
 
 const ROOT = { display: 'flex', 'flex-direction': 'column', gap: '6px', height: '100%', padding: '8px', 'box-sizing': 'border-box' }
 const ROW = { width: '100%', 'text-align': 'left', border: '0', 'background-color': 'transparent', color: 'var(--hetu-color-fg)', cursor: 'pointer' }
@@ -35,12 +38,29 @@ export function rowText(entry: LogEntry): string {
   return `${entry.date.slice(0, 19).replace('T', ' ')} · ${entry.author} · committed by ${entry.committer}`
 }
 
+// The open notes the select offers: the newest opened that fit with the note shown kept among them, each path cut from
+// its start so its name stays. A cut never leaves half a pair at the start
+function optionsOf(notes: ReadonlyMap<string, string>, note: string): { value: string, text: string }[] {
+  let listed = [...notes]
+  if (listed.length > MAX_OPTIONS) {
+    const shown = listed.find(([value]) => value === note)
+    listed = listed.slice(-MAX_OPTIONS)
+    if (shown !== undefined && !listed.includes(shown)) listed = [shown, ...listed.slice(1)]
+  }
+  return listed.map(([value, path]) => {
+    if (path.length <= MAX_OPTION_TEXT) return { value, text: path }
+    const end = path.slice(-(MAX_OPTION_TEXT - 1))
+    const code = end.charCodeAt(0)
+    return { value, text: `…${code >= 0xdc00 && code <= 0xdfff ? end.slice(1) : end}` }
+  })
+}
+
 // The view: a pick of the open notes, the parked line, the note's commits newest first with a line when they may not be
 // all and the picked commit's text beside the note's text as it is, with Restore. The two texts share what the rest of
 // the tree leaves of DRAW_BYTES
 export function viewOf(look: Look): UiNode {
   if (look.note === null) return { id: 'root', kind: 'box', style: { ...ROOT }, children: [{ id: 'empty', kind: 'text', text: 'Open a note to see its history', style: { ...MUTED } }] }
-  const options = [...look.notes].map(([value, text]) => ({ value, text }))
+  const options = optionsOf(look.notes, look.note)
   const children: UiNode[] = [{ id: 'note', kind: 'select', value: look.note, options }]
   if (look.parked !== null) children.push({ id: 'parked', kind: 'text', text: `Not in history: ${look.parked}` })
   if (look.status !== null) children.push({ id: 'status', kind: 'text', text: look.status, style: { ...MUTED } })
