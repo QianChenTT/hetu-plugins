@@ -1,6 +1,6 @@
 import { type PluginContext, Refused } from '@hetu/sdk'
 import type { Committer } from './committer.ts'
-import { type LogEntry, type Picked, refusedView, viewOf } from './view.ts'
+import { LOG_LIMIT, type LogEntry, type Picked, refusedView, viewOf } from './view.ts'
 
 type Ctx = Pick<PluginContext, 'ui' | 'editor' | 'history' | 'try'>
 
@@ -64,7 +64,7 @@ export class Viewer {
     const path = note === null ? undefined : this.notes.get(note)
     if (path === undefined) this.commits = []
     else {
-      const listed = await this.ctx.try(this.ctx.history.log({ path }))
+      const listed = await this.ctx.try(this.ctx.history.log({ path, limit: LOG_LIMIT }))
       if (this.note !== note) return
       this.commits = listed.ok ? listed.value.commits : []
       if (!listed.ok) this.status = `History refused: ${listed.refused.code}`

@@ -15,6 +15,9 @@ export type Look = {
   readonly status: string | null
 }
 
+// The most commits one history.log call gives (MAX_LOG_PAGE in core/api/exec.ts). It takes no cursor, so the view lists
+// that many and a full page says older ones may be left out
+export const LOG_LIMIT = 200
 // What one side of the texts shows past this is left out, and less when the draw call would pass its cap
 export const MAX_SHOWN = 128 * 1024
 // A draw call takes 1 MiB of plain data (argumentBytes in core/api/limits.ts), as the bridge measures it: 8 a value and
@@ -117,8 +120,9 @@ function plain(id: string, title: string, text: string, room: number): UiNode {
   return { id, kind: 'scroll', children }
 }
 
-// The view: a pick of the open notes, the parked line, the note's commits newest first and the picked commit's text
-// beside the note's text as it is, with Restore. The two texts share what the rest of the tree leaves of DRAW_BYTES
+// The view: a pick of the open notes, the parked line, the note's commits newest first with a line when they may not be
+// all and the picked commit's text beside the note's text as it is, with Restore. The two texts share what the rest of
+// the tree leaves of DRAW_BYTES
 export function viewOf(look: Look): UiNode {
   if (look.note === null) return { id: 'root', kind: 'box', style: { ...ROOT }, children: [{ id: 'empty', kind: 'text', text: 'Open a note to see its history', style: { ...MUTED } }] }
   const options = [...look.notes].map(([value, text]) => ({ value, text }))
@@ -129,6 +133,7 @@ export function viewOf(look: Look): UiNode {
     id: `c${entry.commit}`, kind: 'button', text: rowText(entry), style: { ...ROW, ...(entry.commit === look.picked?.commit ? CHOSEN : {}) },
   }))
   children.push({ id: 'log', kind: 'list', rowHeight: ROW_HEIGHT, rows, style: { flex: '1 1 0', 'min-height': '0' } })
+  if (rows.length >= LOG_LIMIT) children.push({ id: 'more', kind: 'text', text: `Only the newest ${LOG_LIMIT} commits are shown`, style: { ...MUTED } })
   const root = (more: UiNode[]): UiNode => ({ id: 'root', kind: 'box', style: { ...ROOT }, children: [...children, ...more] })
   if (look.picked === null) return root([])
   const texts = (old: string, now: string, room: number): UiNode[] => [

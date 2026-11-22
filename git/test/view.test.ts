@@ -4,10 +4,11 @@ import { definePlugin, type UiNode } from '@hetu/sdk'
 import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
+import { MAX_LOG_PAGE } from '../../hetu/core/api/exec.ts'
 import { parseDrawerCall } from '../../hetu/core/api/ui.ts'
 import { QUIET_MS } from '../src/batch.ts'
 import { type Clock, Committer } from '../src/committer.ts'
-import { viewOf } from '../src/view.ts'
+import { LOG_LIMIT, viewOf } from '../src/view.ts'
 import { Viewer } from '../src/viewer.ts'
 
 const manifestPath = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
@@ -123,6 +124,23 @@ describe('the git view', () => {
       `${time(newest!)} · han · committed by writer`,
       `${time(oldest!)} · writer · committed by writer`,
     ])
+  })
+
+  // history.log takes no cursor, so the view asks for the most one call gives and says when a full page may hold more.
+  // A page of exactly LOG_LIMIT can't be told from one with older commits behind it, so it says so too
+  it('lists up to the 200 newest commits a log call gives and says older ones may not be shown', async () => {
+    expect(LOG_LIMIT).toBe(MAX_LOG_PAGE)
+    const { fake, drawer } = core()
+    for (let n = 0; n < 199; n++) await commit(fake, 'n/a.md', `text ${n}`)
+    await fake.start(git())
+    drawer.openNote('n/a.md', 'text 198')
+    await until(() => rows(drawer).length === 199)
+    expect(find(drawer, 'more')).toBeUndefined()
+    await commit(fake, 'n/a.md', 'text 199')
+    await commit(fake, 'n/a.md', 'text 200')
+    drawer.openNote('n/a.md', 'text 200')
+    await until(() => textOf(find(drawer, 'more')) === 'Only the newest 200 commits are shown')
+    expect(rows(drawer)).toHaveLength(200)
   })
 
   it('shows the note last opened and another when the human picks it', async () => {
