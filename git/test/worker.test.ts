@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { definePlugin, type PluginContext, Refused } from '@hetu/sdk'
+import { attempt, definePlugin, type PluginContext, Refused } from '@hetu/sdk'
 import { type FakeCore, fakeCore, type FakeCoreOptions } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
@@ -407,5 +407,62 @@ describe('the git worker', () => {
     await stopping
     expect((await log(fake)).map(commit => commit.message)).toEqual([MESSAGES.outside, MESSAGES.stop])
     expect(fake.stored('storage', 'pending')).toEqual([])
+  })
+  // A context by hand, whose storage.get and events.on answer when the test says
+  function bare(kept: string[]) {
+    const seen = { stop: null as (() => void | Promise<void>) | null, sets: [] as unknown[], commits: 0, subscribed: 0 }
+    const gates = { read: () => {}, subscribe: () => {} }
+    const read = new Promise<void>(resolve => { gates.read = resolve })
+    const subscribe = new Promise<void>(resolve => { gates.subscribe = resolve })
+    const ctx = {
+      onStop: (fn: () => void | Promise<void>) => { seen.stop = fn },
+      storage: {
+        get: async () => (await read, kept),
+        set: async ({ value }: { value: unknown }) => { seen.sets.push(value) },
+      },
+      history: {
+        commit: async () => {
+          seen.commits++
+          return { commit: null }
+        },
+      },
+      events: {
+        on: async () => {
+          seen.subscribed++
+          await subscribe
+          return { topics: [], standing: [], off: async () => {} }
+        },
+      },
+      try: attempt,
+    }
+    const committer = new Committer(ctx as unknown as ConstructorParameters<typeof Committer>[0], { clock: new TestClock() })
+    return { committer, seen, gates }
+  }
+
+  it('leaves what was kept in storage for the next start when stop comes while start reads it', async () => {
+    const { committer, seen, gates } = bare(['n/a.md'])
+    gates.subscribe()
+    const starting = committer.start()
+    await seen.stop!()
+    gates.read()
+    await starting
+    await tick(30)
+    expect(seen.commits).toBe(0)
+    expect(seen.sets).toEqual([])
+    expect(seen.subscribed).toBe(0)
+  })
+
+  it('waits at stop for the start commit when stop comes while start subscribes', async () => {
+    const { committer, seen, gates } = bare(['n/a.md'])
+    gates.read()
+    const starting = committer.start()
+    await until(() => seen.subscribed === 1)
+    await seen.stop!()
+    expect(seen.commits).toBe(1)
+    gates.subscribe()
+    await starting
+    await tick(30)
+    expect(seen.commits).toBe(1)
+    expect(seen.sets.at(-1)).toEqual([])
   })
 })

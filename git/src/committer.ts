@@ -52,6 +52,8 @@ export class Committer {
   private lastSaved: string | null = null
   private cancel: (() => void) | null = null
   private stopping = false
+  // Set once start has read what was kept. A stop before then has nothing to commit and leaves storage as it is
+  private started = false
 
   constructor(ctx: Ctx, options: CommitterOptions = {}) {
     this.ctx = ctx
@@ -68,6 +70,8 @@ export class Committer {
   async start(): Promise<void> {
     this.ctx.onStop(() => this.stop())
     const kept = await this.ctx.try(this.ctx.storage.get({ key: PENDING }))
+    if (this.stopping) return
+    this.started = true
     const step = start(kept.ok ? kept.value : null, this.clock.now(), this.held)
     for (const path of [...step.pending.keys(), ...step.commits.flatMap(commit => commit.paths)]) this.known.add(path)
     this.apply(step)
@@ -148,6 +152,7 @@ export class Committer {
   // next start. A commit an outside change queues meanwhile is waited for too
   private async stop(): Promise<void> {
     this.stopping = true
+    if (!this.started) return
     this.apply(stop(this.pending, this.clock.now(), this.held))
     let last: Promise<void>
     do {
