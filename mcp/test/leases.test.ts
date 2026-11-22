@@ -33,10 +33,14 @@ async function started(): Promise<{ fake: FakeCore, clock: { now: number } }> {
 
 const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} }
 
-// One tools/call from agent session n, its field claude-code#n: the tool's data or its error text
-async function tool(fake: FakeCore, n: number, name: string, args: unknown, pairGrants = PAIR): Promise<{ data?: unknown, error?: string }> {
+// An agent: session n of claude-code as a number, its field claude-code#n, or another client's whole label as a text
+type Who = number | string
+const label = (n: Who) => (typeof n === 'number' ? `claude-code#${n}` : n)
+
+// One tools/call from the agent: the tool's data or its error text
+async function tool(fake: FakeCore, n: Who, name: string, args: unknown, pairGrants = PAIR): Promise<{ data?: unknown, error?: string }> {
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, _meta: meta } })
-  const reply = await fake.call('mcp.handle', { body, headers: {} }, { as: 'mcp-http-handler', grants: HANDLER, onBehalf: `claude-code#${n}`, pairGrants })
+  const reply = await fake.call('mcp.handle', { body, headers: {} }, { as: 'mcp-http-handler', grants: HANDLER, onBehalf: label(n), pairGrants })
   if (!reply.ok) throw new Error(`handle was refused ${reply.refusal.code}`)
   const answer = (reply.result as { body: string }).body
   const { result } = JSON.parse(answer) as { result?: { content: { text: string }[], isError: boolean } }
@@ -45,7 +49,7 @@ async function tool(fake: FakeCore, n: number, name: string, args: unknown, pair
 }
 
 // A lease's answer with until checked against the wall clock around the call and left out
-async function lease(fake: FakeCore, n: number, args: unknown, pairGrants?: Grants): Promise<{ data?: unknown, error?: string }> {
+async function lease(fake: FakeCore, n: Who, args: unknown, pairGrants?: Grants): Promise<{ data?: unknown, error?: string }> {
   const before = Date.now()
   const answer = await tool(fake, n, 'lease_notes', args, pairGrants)
   if (answer.data === undefined) return answer
@@ -56,10 +60,10 @@ async function lease(fake: FakeCore, n: number, args: unknown, pairGrants?: Gran
   return { data: rest }
 }
 
-const release = (fake: FakeCore, n: number, paths: string[]) => tool(fake, n, 'release_notes', { paths })
+const release = (fake: FakeCore, n: Who, paths: string[], pairGrants?: Grants) => tool(fake, n, 'release_notes', { paths }, pairGrants)
 
 // A write as an agent makes it: read_note, then write_note over the version read
-async function write(fake: FakeCore, n: number, at: string): Promise<string> {
+async function write(fake: FakeCore, n: Who, at: string): Promise<string> {
   const read = await tool(fake, n, 'read_note', { path: at })
   const written = await tool(fake, n, 'write_note', { path: at, text: `by ${n}`, base_version: (read.data as { version: string }).version })
   return written.error ?? 'written'
@@ -213,5 +217,44 @@ describe('lease_notes and release_notes', () => {
     expect(await tool(fake, 2, 'edit_note', edit)).toEqual({ error: WRITE_LOCKED })
     expect(await tool(fake, 1, 'edit_note', edit)).toMatchObject({ data: { path: 'projects/b.md' } })
     expect(fake.luoshu.read('projects/b.md')).toBe('x')
+  })
+
+  // until is read on the wall clock around the call and the lease ends on the lock's, so the two are compared through
+  // the lease's start on the lock's clock
+  it('ends the lease at until on the lock\'s own clock', async () => {
+    const { fake, clock } = await started()
+    clock.now = 5 * MINUTE
+    const before = Date.now()
+    const { data } = await tool(fake, 1, 'lease_notes', { paths: ['projects/a.md'], minutes: 7 })
+    const after = Date.now()
+    const until = Date.parse((data as { until: string }).until)
+    clock.now = 5 * MINUTE + (until - after) - 1
+    expect(await write(fake, 2, 'projects/a.md')).toBe(WRITE_LOCKED)
+    clock.now = 5 * MINUTE + (until - before)
+    expect(await write(fake, 2, 'projects/a.md')).toBe('written')
+  })
+
+  it('judges another client by its own pair and holds its leases apart', async () => {
+    const { fake } = await started()
+    const readWrite: Grants = [{ type: 'luoshu.read', paths: ['**'] }, { type: 'luoshu.write', paths: ['**'] }]
+    expect(await lease(fake, 1, { paths: ['projects/a.md'] })).toEqual(granted(10, 'projects/a.md'))
+    // The other client's pair holds no lock, whatever claude-code's holds
+    expect(await lease(fake, 'other#1', { paths: ['projects/b.md'] }, readWrite)).toEqual(NOT_GRANTED)
+    expect(await lease(fake, 'other#1', { paths: ['projects/a.md', 'projects/b.md'] })).toEqual(LOCKED)
+    expect(await lease(fake, 'other#1', { paths: ['projects/b.md'] })).toEqual(granted(10, 'projects/b.md'))
+    expect(await write(fake, 1, 'projects/b.md')).toBe(WRITE_LOCKED)
+    expect(await write(fake, 'other#1', 'projects/a.md')).toBe(WRITE_LOCKED)
+    expect(await write(fake, 'other#1', 'projects/b.md')).toBe('written')
+  })
+
+  // lock.clear needs no grant, so a pair with no lock may still end its own lease and no one else's
+  it('lets a pair with no lock release its own lease and no other', async () => {
+    const { fake } = await started()
+    expect(await lease(fake, 1, { paths: ['projects/a.md', 'projects/b.md'] })).toEqual(granted(10, 'projects/a.md', 'projects/b.md'))
+    expect(await release(fake, 'other#1', ['projects/a.md'], [])).toEqual(released('projects/a.md'))
+    expect(await write(fake, 2, 'projects/a.md')).toBe(WRITE_LOCKED)
+    expect(await release(fake, 1, ['projects/a.md'], [])).toEqual(released('projects/a.md'))
+    expect(await write(fake, 2, 'projects/a.md')).toBe('written')
+    expect(await write(fake, 2, 'projects/b.md')).toBe(WRITE_LOCKED)
   })
 })
