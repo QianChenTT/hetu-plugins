@@ -3,8 +3,9 @@ import { attempt, definePlugin, type PluginContext, Refused } from '@hetu/sdk'
 import { type FakeCore, fakeCore, type FakeCoreOptions } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
+import { refusalCodes } from '../../hetu/core/api/envelope.ts'
+import { type Clock, Committer, type CommitterOptions, MESSAGES, parkedOf, why } from '../src/committer.ts'
 import { QUIET_MS } from '../src/schedule.ts'
-import { type Clock, Committer, type CommitterOptions, MESSAGES } from '../src/committer.ts'
 
 const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
 // The tester's grant to read history, for log and read
@@ -286,6 +287,84 @@ describe('the git worker', () => {
     await until(async () => (await Promise.all(notes.map(note => log(fake, note)))).every(commits => commits.length === 1))
     await until(() => JSON.stringify(fake.stored('storage', 'pending')) === '[]')
     expect(made.committer!.waiting()).toEqual([])
+  })
+
+  // A note history refuses each time for a reason not on the permanent list, a link at its name say, would hold back
+  // every note batched with it if the batch were only ever tried whole
+  it('splits a batch a refusal that may pass keeps refusing after 3 tries and shows the note behind it', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    let broken = true
+    const sent: string[][] = []
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        sent.push([...args.paths])
+        if (broken && args.paths.includes('n/link.md')) throw new Refused('failed', 'history.commit')
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    const good = ['n/a.md', 'n/b.md', 'n/c.md', 'n/d.md']
+    for (const note of [...good, 'n/link.md']) await fake.luoshu.write(note, note)
+    await heard(made, 'n/link.md')
+    for (let tried = 1; tried <= 2; tried++) {
+      clock.advance(QUIET_MS)
+      await until(() => sent.length === tried && made.committer!.waiting().length === 5)
+      expect(made.committer!.parked('n/link.md')).toBeNull()
+    }
+    clock.advance(QUIET_MS)
+    await until(() => made.committer!.parked('n/link.md') === 'failed')
+    await until(async () => (await Promise.all(good.map(note => log(fake, note)))).every(commits => commits.length === 1))
+    expect(made.committer!.waiting()).toEqual(['n/link.md'])
+    await until(() => JSON.stringify(fake.stored('storage', 'parked')) === '[["n/link.md","failed"]]')
+    // Still tried every 30 s, so it lands once history takes it and the line goes
+    broken = false
+    clock.advance(QUIET_MS)
+    await until(async () => (await log(fake, 'n/link.md')).length === 1)
+    await until(() => made.committer!.parked('n/link.md') === null && made.committer!.waiting().length === 0)
+  })
+
+  it('names each refusal history may give as a reason storage keeps', () => {
+    expect(why({ code: 'failed' })).toBe('failed')
+    expect(why({ code: 'failed', reason: 'too-large' })).toBe('too large')
+    expect(why({ code: 'not-granted' })).toBe('not granted')
+    for (const code of refusalCodes) {
+      expect(parkedOf([['n/a.md', why({ code })]]).get('n/a.md')).toBe(why({ code }))
+    }
+  })
+
+  it('counts a note\'s refusals again from none once a commit of it lands', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    let refusals = 2
+    let tries = 0
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        tries++
+        if (refusals > 0) {
+          refusals--
+          throw new Refused('timeout', 'history.commit')
+        }
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    await fake.luoshu.write('n/a.md', 'one')
+    await heard(made, 'n/a.md')
+    for (let round = 1; round <= 3; round++) {
+      clock.advance(QUIET_MS)
+      await until(() => tries === round)
+    }
+    await until(async () => (await log(fake)).length === 1)
+    refusals = 1
+    await fake.luoshu.write('n/a.md', 'two')
+    await heard(made, 'n/a.md')
+    clock.advance(QUIET_MS)
+    await until(() => tries === 4 && made.committer!.waiting().length === 1)
+    await tick(30)
+    expect(made.committer!.parked('n/a.md')).toBeNull()
   })
 
   it('tries a whole batch again after a refusal that may pass later', async () => {

@@ -17,13 +17,22 @@ export const MESSAGES: Record<Cause, string> = {
   dropped: 'Edited in hetu, committed after missed events',
 }
 
-// Why history refuses a note for good, as the git view shows it (D-659)
-export function why(refused: { readonly code: string }): string {
-  return refused.code === 'failed' ? 'too large' : refused.code.replace('-', ' ')
+// A commit refused this many times in a row for a reason that may pass is split as a permanent refusal is, so one note
+// that keeps failing never holds back the rest of its batch
+export const TRIES = 3
+
+// Why history refused a note, as the git view shows it (D-659)
+export function why(refused: { readonly code: string, readonly reason?: string }): string {
+  if (refused.code === 'failed') return refused.reason === 'too-large' ? 'too large' : 'failed'
+  return refused.code.replaceAll('-', ' ')
 }
 
-// Every reason why gives, the only ones read back from storage
-const REASONS: ReadonlySet<string> = new Set(['too large', 'invalid', 'not granted', 'switched off', 'guard refused', 'needs confirm'])
+// Every reason why gives for a refusal code of the contract (core/api/envelope.ts), the only ones read back from storage.
+// A test holds the list to hetu's
+const REASONS: ReadonlySet<string> = new Set([
+  'too large', 'invalid', 'not granted', 'not found', 'needs confirm', 'switched off', 'unavailable', 'starting', 'policy down',
+  'guard refused', 'guard down', 'locked', 'throttled', 'timeout', 'stopped', 'crashed', 'failed', 'stale', 'tampered',
+])
 
 // The reasons kept, as pairs of a path and a reason. Anything else is read as none, and so is a pair whose path the
 // contract's own check refuses or whose reason why never gives
@@ -68,6 +77,8 @@ export class Committer {
   // Why history refused each note it holds no change of, until the next commit of it lands or fails for a reason that
   // may pass. Kept in storage beside what waits, so a restart still shows it
   private parkedFor = new Map<string, string>()
+  // The failed commits in a row of each path, for a refusal that may pass or a throw, until a commit of it lands
+  private readonly failures = new Map<string, number>()
   private readonly watchers: (() => void)[] = []
   private committing: Promise<void> = Promise.resolve()
   private saving: Promise<void> = Promise.resolve()
@@ -175,23 +186,38 @@ export class Committer {
   }
 
   // A failed commit's paths wait again, QUIET_MS from now, but one a change heard since already put back, and lose any
-  // reason they had. A refusal that lasts is cut in halves down to the one path behind it, which waits no more and leaves
-  // the list storage holds until its next change, its reason kept for the view until a commit of it lands
+  // reason they had. A refusal that lasts, or one that may pass refused TRIES times in a row, is cut in halves down to
+  // the one path behind it. A permanent refusal leaves that path out of the list storage holds until its next change.
+  // One that may pass keeps it waiting and tried again, its reason shown meanwhile. Either reason is kept for the view
+  // until a commit of the path lands
   private async commit(commit: Commit): Promise<void> {
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
     const made = await this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
     this.outstanding.delete(commit)
-    if (made !== null && !made.ok && permanent(made.refused)) {
-      if (commit.paths.length > 1) for (const half of halves(commit)) this.queue(half)
-      else this.parkedFor.set(commit.paths[0]!, why(made.refused))
-    } else if (made?.ok === true) {
-      for (const path of commit.paths) this.parkedFor.delete(path)
-    } else {
+    if (made?.ok === true) {
       for (const path of commit.paths) {
         this.parkedFor.delete(path)
-        if (!this.pending.has(path)) this.pending = changed(this.pending, path, this.clock.now())
+        this.failures.delete(path)
       }
-      this.arm()
+    } else if (made !== null && permanent(made.refused)) {
+      for (const path of commit.paths) this.failures.delete(path)
+      if (commit.paths.length > 1) for (const half of halves(commit)) this.queue(half)
+      else this.parkedFor.set(commit.paths[0]!, why(made.refused))
+    } else {
+      let tries = 0
+      for (const path of commit.paths) {
+        this.failures.set(path, (this.failures.get(path) ?? 0) + 1)
+        tries = Math.max(tries, this.failures.get(path)!)
+      }
+      if (tries >= TRIES && commit.paths.length > 1) for (const half of halves(commit)) this.queue(half)
+      else {
+        for (const path of commit.paths) {
+          if (tries >= TRIES) this.parkedFor.set(path, made === null ? 'failed' : why(made.refused))
+          else this.parkedFor.delete(path)
+          if (!this.pending.has(path)) this.pending = changed(this.pending, path, this.clock.now())
+        }
+        this.arm()
+      }
     }
     this.save()
     for (const watcher of this.watchers) watcher()
