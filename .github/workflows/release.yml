@@ -36,6 +36,10 @@ jobs:
         run: npm ci --ignore-scripts
       - name: install packages
         run: npm ci --ignore-scripts
+      - name: typecheck
+        run: npm run typecheck
+      - name: run tests
+        run: npm test
       # Each dist emptied, every plugin built and its manifest checked, then the zip and its SHA256SUMS
       - name: build and pack
         env:
