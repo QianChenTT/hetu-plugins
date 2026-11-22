@@ -3,7 +3,7 @@ import { attempt, definePlugin, type PluginContext, Refused } from '@hetu/sdk'
 import { type FakeCore, fakeCore, type FakeCoreOptions } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
-import { QUIET_MS } from '../src/batch.ts'
+import { QUIET_MS } from '../src/schedule.ts'
 import { type Clock, Committer, type CommitterOptions, MESSAGES } from '../src/committer.ts'
 
 const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')

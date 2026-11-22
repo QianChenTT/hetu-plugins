@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
 import { MAX_LOG_PAGE } from '../../hetu/core/api/exec.ts'
 import { parseDrawerCall } from '../../hetu/core/api/ui.ts'
-import { QUIET_MS } from '../src/batch.ts'
+import { QUIET_MS } from '../src/schedule.ts'
 import { type Clock, Committer } from '../src/committer.ts'
 import { LOG_LIMIT, viewOf } from '../src/view.ts'
 import { Viewer } from '../src/viewer.ts'
@@ -242,7 +242,7 @@ describe('the git view', () => {
 // The view's tree on its own, one note open and a commit picked whose text is old
 const SHOWN = 128 * 1024
 function picked(old: string, now = ''): UiNode {
-  return viewOf({ notes: new Map([['e1', 'n/a.md']]), note: 'e1', commits: [], picked: { commit: 'c', old, now }, parked: null, status: null })
+  return viewOf({ notes: new Map([['e1', 'n/a.md']]), note: 'e1', commits: [], picked: { commit: 'c', atCommit: old, inEditor: now }, parked: null, status: null })
 }
 const chunks = (tree: UiNode, id: string) => nodes(tree).filter(node => new RegExp(`^${id}[0-9]+$`).test(node.id)).map(node => textOf(node)!)
 const cutLine = (tree: UiNode, id: string) => textOf(nodes(tree).find(node => node.id === `${id}-cut`))

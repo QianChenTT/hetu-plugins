@@ -35,14 +35,14 @@ export class Viewer {
       else if (event.node === 'restore' && event.type === 'click') void this.restore()
       else if (event.type === 'click' && event.node.startsWith('c')) void this.pick(event.node.slice(1))
     })
-    this.ctx.editor.on('opened', event => void this.opened('instance' in event ? event.instance : null))
-    this.ctx.editor.on('closed', event => void this.opened(null, 'instance' in event ? event.instance : null))
+    this.ctx.editor.on('opened', event => void this.refreshNotes('instance' in event ? event.instance : null))
+    this.ctx.editor.on('closed', event => void this.refreshNotes(null, 'instance' in event ? event.instance : null))
     this.committer.watch(() => void this.load())
-    await this.opened(null)
+    await this.refreshNotes(null)
   }
 
   // The open notes again, then the one named, or another when the one shown closed
-  private async opened(instance: string | null, closed: string | null = null): Promise<void> {
+  private async refreshNotes(instance: string | null, closed: string | null = null): Promise<void> {
     const listed = await this.ctx.try(this.ctx.editor.instances())
     this.notes = new Map(listed.ok ? listed.value.filter(note => note.instance !== closed).map(note => [note.instance, note.path]) : [])
     if (instance !== null && this.notes.has(instance)) await this.show(instance)
@@ -80,7 +80,7 @@ export class Viewer {
     const now = await this.ctx.try(this.ctx.editor.read(instance))
     if (this.note !== instance) return
     if (!old.ok || !now.ok) this.status = `Read refused: ${old.ok ? (now as { refused: Refused }).refused.code : old.refused.code}`
-    else this.picked = { commit, old: old.value.text, now: now.value.text }
+    else this.picked = { commit, atCommit: old.value.text, inEditor: now.value.text }
     await this.draw()
   }
 
@@ -91,8 +91,8 @@ export class Viewer {
     if (instance === null || picked === null) return
     try {
       const now = await this.ctx.editor.read(instance)
-      await this.ctx.editor.edit(instance, now.version, [[now.text.length, ...picked.old.split('\n')]])
-      this.picked = { ...picked, now: picked.old }
+      await this.ctx.editor.edit(instance, now.version, [[now.text.length, ...picked.atCommit.split('\n')]])
+      this.picked = { ...picked, inEditor: picked.atCommit }
       this.status = 'Restored in the editor, save to keep it'
     } catch (err) {
       if (!(err instanceof Refused)) throw err

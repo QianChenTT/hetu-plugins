@@ -1,7 +1,7 @@
 import { actionPathProblem, type BusEvent, type PluginContext } from '@hetu/sdk'
 import {
-  type Cause, type Commit, changed, dropped, due, halves, type Held, lasting, none, outside, type Pending, start, type Step, stop, wake,
-} from './batch.ts'
+  type Cause, type Commit, changed, dropped, due, halves, type Held, permanent, none, outside, type Pending, start, type Step, stop, wake,
+} from './schedule.ts'
 
 // The keys the notes that wait and the reasons history left notes out are kept under in the plugin's storage
 const PENDING = 'pending'
@@ -58,7 +58,7 @@ export class Committer {
   private pending: Pending = none
   // Every note heard of in this run or kept from the last, which events.dropped commits. A note history refuses for good
   // stays here alone until its next change
-  private readonly known = new Set<string>()
+  private readonly heardOf = new Set<string>()
   // Commits queued or in flight. Their paths are saved with what waits, so a crash before history answers loses none
   private readonly outstanding = new Set<Commit>()
   // The paths of dropped commits queued and not yet sent. History reads them once sent, so a change missed meanwhile is
@@ -110,7 +110,7 @@ export class Committer {
       this.lastParked = parked.value === null || parked.value === undefined ? '[]' : JSON.stringify(parked.value)
     }
     const step = start(kept.ok ? kept.value : null, this.clock.now(), this.held)
-    for (const path of [...step.pending.keys(), ...step.commits.flatMap(commit => commit.paths)]) this.known.add(path)
+    for (const path of [...step.pending.keys(), ...step.commits.flatMap(commit => commit.paths)]) this.heardOf.add(path)
     this.apply(step)
     await this.ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => this.heard(event), {
       onResync: () => this.resync(),
@@ -119,14 +119,14 @@ export class Committer {
 
   // Every note it knows of is committed but one a dropped commit not yet sent will read, and nothing when none is left
   private resync(): void {
-    const fresh = [...this.known].filter(path => !this.unsent.has(path))
+    const fresh = [...this.heardOf].filter(path => !this.unsent.has(path))
     if (fresh.length > 0) this.apply(dropped(this.pending, fresh, this.clock.now(), this.held))
   }
 
   private heard(event: BusEvent): void {
     const { path } = event
     if (path === undefined) return
-    this.known.add(path)
+    this.heardOf.add(path)
     if (event.topic === 'luoshu.outside') this.apply(outside(this.pending, [path]))
     else this.apply({ pending: changed(this.pending, path, this.clock.now()), commits: [] })
   }
@@ -164,7 +164,7 @@ export class Committer {
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
     const made = await this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
     this.outstanding.delete(commit)
-    if (made !== null && !made.ok && lasting(made.refused)) {
+    if (made !== null && !made.ok && permanent(made.refused)) {
       if (commit.paths.length > 1) for (const half of halves(commit)) this.queue(half)
       else this.parkedFor.set(commit.paths[0]!, why(made.refused))
     } else if (made?.ok === true) {

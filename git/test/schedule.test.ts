@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  changed, type Commit, dropped, due, halves, lasting, MAX_COMMIT_PATHS, none, outside, type Pending, QUIET_MS, restored, saved,
+  changed, type Commit, dropped, due, halves, permanent, MAX_COMMIT_PATHS, none, outside, type Pending, QUIET_MS, restored, saved,
   start, stop, wake,
-} from '../src/batch.ts'
+} from '../src/schedule.ts'
 import { MAX_COMMIT_PATHS as hetuPaths } from '../../hetu/core/api/exec.ts'
 
 const s = 1000
@@ -141,12 +141,12 @@ describe('what the git view commits and when', () => {
     expect([...pending.entries()]).toEqual([['a.md', QUIET_MS]])
   })
   it('tells a refusal that lasts from one that may pass later', () => {
-    for (const code of ['invalid', 'not-granted', 'switched-off', 'guard-refused', 'needs-confirm']) expect(lasting({ code })).toBe(true)
-    expect(lasting({ code: 'failed', reason: 'too-large' })).toBe(true)
+    for (const code of ['invalid', 'not-granted', 'switched-off', 'guard-refused', 'needs-confirm']) expect(permanent({ code })).toBe(true)
+    expect(permanent({ code: 'failed', reason: 'too-large' })).toBe(true)
     for (const code of ['timeout', 'unavailable', 'stale', 'throttled', 'starting', 'stopped', 'crashed', 'failed', 'policy-down', 'guard-down', 'not-found']) {
-      expect(lasting({ code })).toBe(false)
+      expect(permanent({ code })).toBe(false)
     }
-    expect(lasting({ code: 'failed', reason: 'quota' })).toBe(false)
+    expect(permanent({ code: 'failed', reason: 'quota' })).toBe(false)
   })
 
   it('cuts a commit in halves, the first the larger', () => {

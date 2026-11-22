@@ -22,12 +22,12 @@ export type Step = { readonly pending: Pending, readonly commits: readonly Commi
 export const none: Pending = new Map()
 
 // Refusals a commit meets again however often it is tried: a path history takes from no one, a grant gone or switched
-// off, a guard's no or a question for the human. failed is lasting only for a note or a call over its cap. Any other
+// off, a guard's no or a question for the human. failed is permanent only for a note or a call over its cap. Any other
 // refusal or error may pass later
-const LASTING: ReadonlySet<string> = new Set(['invalid', 'not-granted', 'switched-off', 'guard-refused', 'needs-confirm'])
+const PERMANENT: ReadonlySet<string> = new Set(['invalid', 'not-granted', 'switched-off', 'guard-refused', 'needs-confirm'])
 
-export function lasting(refused: { readonly code: string, readonly reason?: string }): boolean {
-  return LASTING.has(refused.code) || (refused.code === 'failed' && refused.reason === 'too-large')
+export function permanent(refused: { readonly code: string, readonly reason?: string }): boolean {
+  return PERMANENT.has(refused.code) || (refused.code === 'failed' && refused.reason === 'too-large')
 }
 
 // A commit of two paths or more cut in two, so a refusal that lasts is narrowed to the path behind it
@@ -103,8 +103,8 @@ export function start(kept: unknown, now: number, held: Held): Step {
 
 // Events were dropped, so a change may have gone unheard: every note it knows of is committed now. A commit of a note
 // that didn't change writes nothing
-export function dropped(pending: Pending, known: Iterable<string>, now: number, held: Held): Step {
-  return flush(pending, known, now, held, 'dropped')
+export function dropped(pending: Pending, heardOf: Iterable<string>, now: number, held: Held): Step {
+  return flush(pending, heardOf, now, held, 'dropped')
 }
 
 // What waits as the worker keeps it in its storage, the paths alone
