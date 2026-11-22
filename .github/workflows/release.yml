@@ -44,9 +44,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+      # One exact Node, since its zlib makes the zip's deflated bytes, so the same files give the same zip and sum
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: 24.13.0
       # hetu's packages as its own lock pins them, which the SDK and hidden-marks' bundle take. Install scripts are
       # skipped
       - name: install hetu's packages
