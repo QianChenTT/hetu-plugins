@@ -7,9 +7,9 @@ import { describe, expect, it } from 'vitest'
 const root = path.join(import.meta.dirname, '..')
 
 describe('the manifest of mcp', () => {
-  // handle is called by mcp-http-handler alone, the one plugin that holds the door and the pipe. List and read on
-  // every note to start, the most an agent's pair may be granted on top of
-  it('serves handle to mcp-http-handler alone and asks for list and read on every note and nothing else', async () => {
+  // handle is called by mcp-http-handler alone, the one plugin that holds the door and the pipe. The notes and
+  // their history everywhere, the most an agent's pair may be granted on top of, since a call for an agent needs both
+  it('serves handle to mcp-http-handler alone and asks for the notes and their history and nothing else', async () => {
     const declared = JSON.parse(await readFile(path.join(root, 'hetu-plugin.json'), 'utf8')) as Record<string, unknown>
     expect(declared).toEqual({
       id: 'mcp',
@@ -22,6 +22,9 @@ describe('the manifest of mcp', () => {
       capabilities: [
         { type: 'luoshu.list', paths: ['**'] },
         { type: 'luoshu.read', paths: ['**'] },
+        { type: 'luoshu.write', paths: ['**'] },
+        { type: 'history', access: 'read', paths: ['**'] },
+        { type: 'history', access: 'commit', paths: ['**'] },
       ],
     })
   })

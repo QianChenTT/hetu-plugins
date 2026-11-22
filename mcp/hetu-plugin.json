@@ -8,6 +8,9 @@
   "provides": { "actions": { "handle": { "from": ["mcp-http-handler"] } } },
   "capabilities": [
     { "type": "luoshu.list", "paths": ["**"] },
-    { "type": "luoshu.read", "paths": ["**"] }
+    { "type": "luoshu.read", "paths": ["**"] },
+    { "type": "luoshu.write", "paths": ["**"] },
+    { "type": "history", "access": "read", "paths": ["**"] },
+    { "type": "history", "access": "commit", "paths": ["**"] }
   ]
 }

@@ -1,0 +1,32 @@
+// A tool's arguments as one table, from which come both the JSON Schema tools/list shows and the check on each call,
+// so the two can't differ
+export type Param =
+  | { type: 'string', description: string, optional?: true }
+  | { type: 'integer', description: string, optional?: true, minimum: number, maximum: number }
+export type Params = Readonly<Record<string, Param>>
+export type Args = Record<string, string | number | undefined>
+
+export function inputSchema(params: Params): Record<string, unknown> {
+  const properties: Record<string, unknown> = {}
+  for (const [name, { optional: _, ...shown }] of Object.entries(params)) properties[name] = shown
+  const required = Object.keys(params).filter(name => params[name].optional !== true)
+  return { type: 'object', properties, required, additionalProperties: false }
+}
+
+// The arguments a call gave, or the first problem in words an agent can act on
+export function checked(params: Params, given: Record<string, unknown>): { args: Args } | { problem: string } {
+  const unknown = Object.keys(given).find(name => !Object.hasOwn(params, name))
+  if (unknown !== undefined) return { problem: `unknown argument ${JSON.stringify(unknown)}` }
+  const args: Args = {}
+  for (const [name, param] of Object.entries(params)) {
+    const value = given[name]
+    if (value === undefined && param.optional === true) continue
+    if (value === undefined) return { problem: `${name} is required` }
+    if (param.type === 'string' && typeof value !== 'string') return { problem: `${name} must be a string` }
+    if (param.type === 'integer' && !(Number.isSafeInteger(value) && (value as number) >= param.minimum && (value as number) <= param.maximum)) {
+      return { problem: `${name} must be an integer from ${param.minimum} to ${param.maximum}` }
+    }
+    args[name] = value as string | number
+  }
+  return { args }
+}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { respond } from '../src/mcp.ts'
-import { MAX_ANSWER_BYTES, resultAnswer } from '../src/rpc.ts'
-import { answered } from './helpers.ts'
+import { type Answer, MAX_ANSWER_BYTES, resultAnswer } from '../src/rpc.ts'
+import { answered, untouched } from './helpers.ts'
 
 const error = (code: number, message: string, id?: string | number) => ({ jsonrpc: '2.0', ...(id === undefined ? {} : { id }), error: { code, message } })
 
@@ -33,7 +33,7 @@ describe('a message that is no JSON-RPC request', () => {
     ['headers as a list', { body: '{}', headers: [] }],
     ['a header that is no text', { body: '{}', headers: { 'mcp-method': 1 } }],
   ])('answers a handle call with %s as a request it can\'t read', (_name, args) => {
-    const answer = respond(args)
+    const answer = respond(args, untouched) as Answer
     expect({ status: answer.status, body: JSON.parse(answer.body as string) }).toEqual({ status: 400, body: error(-32600, 'Invalid Request') })
   })
 })
