@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { attempt, definePlugin, type PluginContext, Refused } from '@hetu/sdk'
 import { type FakeCore, fakeCore, type FakeCoreOptions } from '@hetu/sdk/testing'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
 import { refusalCodes } from '../../hetu/core/api/envelope.ts'
 import { type Clock, Committer, type CommitterOptions, MESSAGES, OUTSIDE_MS, parkedOf, why } from '../src/committer.ts'
@@ -190,6 +190,35 @@ describe('the git worker', () => {
     expect(commit).toMatchObject({ message: MESSAGES.outside, committer: 'git', author: 'git' })
     expect(await textAt(fake, 'n/a.md', commit!.commit)).toBe('from the disk')
     expect(made.committer!.waiting()).toEqual([])
+  })
+
+  // A throw that isn't a refusal is a bug. It is logged, and the commits queued after it still run
+  it('logs a throw while a commit lands and still commits what comes after', async () => {
+    const unhandled: unknown[] = []
+    const heardUnhandled = (err: unknown) => void unhandled.push(err)
+    process.on('unhandledRejection', heardUnhandled)
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fake = core()
+      const clock = new TestClock()
+      const { spec, made } = plugin({ clock })
+      await fake.start(spec)
+      made.committer!.watch(() => { throw new TypeError('broken') })
+      await fake.luoshu.write('n/a.md', 'one')
+      await heard(made, 'n/a.md')
+      clock.advance(QUIET_MS)
+      await until(async () => (await log(fake)).length === 1)
+      await fake.luoshu.write('n/a.md', 'two')
+      await heard(made, 'n/a.md')
+      clock.advance(QUIET_MS)
+      await until(async () => (await log(fake)).length === 2)
+      await tick(30)
+      expect(unhandled).toEqual([])
+      expect(console.error).toHaveBeenCalledWith('git: a task threw', expect.any(TypeError))
+    } finally {
+      process.off('unhandledRejection', heardUnhandled)
+      quiet.mockRestore()
+    }
   })
 
   it('keeps a failed commit\'s paths and commits them on the next try', async () => {

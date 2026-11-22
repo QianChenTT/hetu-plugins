@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { definePlugin, type UiNode } from '@hetu/sdk'
 import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
 import { MAX_LOG_PAGE } from '../../hetu/core/api/exec.ts'
 import { parseDrawerCall } from '../../hetu/core/api/ui.ts'
@@ -321,5 +321,90 @@ describe('the texts the view shows', () => {
     const wide = picked('中'.repeat(SHOWN), '中'.repeat(SHOWN))
     expect(parseDrawerCall(call(wide))).not.toBeNull()
     expect(chunks(wide, 'now').join('')).toBe('中'.repeat(SHOWN))
+  })
+})
+
+// A throw that isn't a refusal is a bug. The SDK's try passes it on, so each task the view leaves running logs it
+describe('a throw that is no refusal', () => {
+  const unhandled: unknown[] = []
+  const heard = (err: unknown) => void unhandled.push(err)
+  beforeEach(() => {
+    unhandled.length = 0
+    process.on('unhandledRejection', heard)
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    process.off('unhandledRejection', heard)
+    vi.restoreAllMocks()
+  })
+  const broken = () => Promise.reject(new TypeError('broken'))
+  type Ctx = Parameters<NonNullable<Parameters<typeof definePlugin>[0]['start']>>[0]
+
+  // The view and the committer with parts of the context swapped
+  function wrapped(swap: (ctx: Ctx) => Partial<Ctx>) {
+    return definePlugin({
+      start: async ctx => {
+        const made = new Committer(ctx, { clock: new TestClock() })
+        await new Viewer({ ...ctx, ...swap(ctx) }, made).start()
+        await made.start()
+      },
+    })
+  }
+  const logged = () => expect(console.error).toHaveBeenCalledWith('git: a task threw', expect.any(TypeError))
+
+  it('in a draw or a list of the open notes is logged and leaves the plugin running', async () => {
+    const { fake } = core()
+    const ui = (ctx: Ctx) => ({ ...ctx.ui, on: ctx.ui.on.bind(ctx.ui), views: { ...ctx.ui.views, draw: broken } })
+    const editor = (ctx: Ctx) => ({ ...ctx.editor, on: ctx.editor.on.bind(ctx.editor), instances: broken })
+    expect(await fake.start(wrapped(ctx => ({ ui: ui(ctx), editor: editor(ctx) })))).toEqual({ state: 'ready' })
+    await tick(100)
+    expect(unhandled).toEqual([])
+    logged()
+  })
+
+  // Each way a log is read: an open, a pick in the select and a commit heard
+  it('in a log read is logged and not left unhandled', async () => {
+    const { fake, drawer } = core()
+    await commit(fake, 'n/a.md', 'one')
+    await fake.start(wrapped(ctx => ({ history: { ...ctx.history, log: broken } })))
+    const calls = () => vi.mocked(console.error).mock.calls.filter(([text]) => text === 'git: a task threw').length
+    const a = drawer.openNote('n/a.md', 'one')
+    await until(() => calls() === 1)
+    drawer.openNote('n/b.md', 'two')
+    await until(() => calls() === 2)
+    drawer.emit({ topic: 'view.event', instance: instance(drawer), node: 'note', type: 'change', value: a })
+    await until(() => calls() === 3)
+    await fake.luoshu.write('n/a.md', 'pulled', { outside: true })
+    await until(() => calls() === 4)
+    await tick(100)
+    expect(unhandled).toEqual([])
+    logged()
+  })
+
+  it('in a pick or a restore is logged and not left unhandled', async () => {
+    const { fake, drawer } = core()
+    await commit(fake, 'n/a.md', 'one')
+    await commit(fake, 'n/a.md', 'two')
+    let breaking = false
+    // The editor's methods sit on its prototype, so a proxy swaps read and binds the rest
+    const editor = (ctx: Ctx) => new Proxy(ctx.editor, {
+      get: (target, key) => {
+        if (key === 'read') return (instance: string) => (breaking ? broken() : target.read(instance))
+        const value = Reflect.get(target, key) as unknown
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
+    await fake.start(wrapped(ctx => ({ editor: editor(ctx) })))
+    drawer.openNote('n/a.md', 'two')
+    await until(() => rows(drawer).length === 2)
+    const [, oldest] = await log(fake, 'n/a.md')
+    click(drawer, `c${oldest!.commit}`)
+    await until(() => find(drawer, 'restore') !== undefined)
+    breaking = true
+    click(drawer, 'restore')
+    click(drawer, `c${oldest!.commit}`)
+    await tick(100)
+    expect(unhandled).toEqual([])
+    expect(vi.mocked(console.error).mock.calls.filter(([text]) => text === 'git: a task threw')).toHaveLength(2)
   })
 })

@@ -1,5 +1,6 @@
 import { type PluginContext, Refused } from '@hetu/sdk'
 import type { Committer } from './committer.ts'
+import { threw } from './threw.ts'
 import { LOG_LIMIT, type LogEntry, type Picked, refusedView, viewOf } from './view.ts'
 
 type Ctx = Pick<PluginContext, 'ui' | 'editor' | 'history' | 'try' | 'onStop'>
@@ -33,23 +34,23 @@ export class Viewer {
   async start(): Promise<void> {
     this.ctx.ui.on('view.opened', event => {
       this.views.add(event.instance)
-      void this.draw()
+      void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.closed', event => this.views.delete(event.instance))
     this.ctx.ui.on('view.event', event => {
       if (!this.views.has(event.instance)) return
-      if (event.node === 'note' && event.type === 'change' && typeof event.value === 'string') void this.show(event.value)
-      else if (event.node === 'restore' && event.type === 'click') void this.restore()
-      else if (event.type === 'click' && event.node.startsWith('c')) void this.pick(event.node.slice(1))
+      if (event.node === 'note' && event.type === 'change' && typeof event.value === 'string') void this.show(event.value).catch(threw)
+      else if (event.node === 'restore' && event.type === 'click') void this.restore().catch(threw)
+      else if (event.type === 'click' && event.node.startsWith('c')) void this.pick(event.node.slice(1)).catch(threw)
     })
-    this.ctx.editor.on('opened', event => void this.refreshNotes('instance' in event ? event.instance : null))
-    this.ctx.editor.on('closed', event => void this.refreshNotes(null, 'instance' in event ? event.instance : null))
+    this.ctx.editor.on('opened', event => void this.refreshNotes('instance' in event ? event.instance : null).catch(threw))
+    this.ctx.editor.on('closed', event => void this.refreshNotes(null, 'instance' in event ? event.instance : null).catch(threw))
     this.committer.watch(() => this.loadSoon())
     this.ctx.onStop(() => {
       if (this.reload !== null) clearTimeout(this.reload)
       this.reload = null
     })
-    await this.refreshNotes(null)
+    await this.refreshNotes(null).catch(threw)
   }
 
   // The open notes again, then the one named, or another when the one shown closed
@@ -67,7 +68,7 @@ export class Viewer {
     else clearTimeout(this.reload)
     this.reload = setTimeout(() => {
       this.reload = null
-      void this.load()
+      void this.load().catch(threw)
     }, Math.max(0, Math.min(RELOAD_MS, this.firstAsked + MAX_RELOAD_MS - now)))
   }
 

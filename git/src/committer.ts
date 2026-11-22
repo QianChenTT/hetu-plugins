@@ -3,6 +3,7 @@ import {
   type Cause, type Commit, changed, dropped, due, halves, type Held, none, outside, type Pending, permanent, QUIET_MS, resumed, type Step, stop,
   wake,
 } from './schedule.ts'
+import { threw } from './threw.ts'
 
 // The keys the notes that wait and the reasons history left notes out are kept under in the plugin's storage
 const PENDING = 'pending'
@@ -194,7 +195,7 @@ export class Committer {
   private queue(commit: Commit): void {
     this.outstanding.add(commit)
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.add(path)
-    this.committing = this.committing.then(() => this.commit(commit))
+    this.committing = this.committing.then(() => this.commit(commit)).catch(threw)
   }
 
   // One timer, for the note due first. None once stopping, when what is left waits for the next start
@@ -250,7 +251,7 @@ export class Committer {
   // Saves go one after another, each writing the set and the reasons as they are then, so one that finds them saved
   // already writes nothing
   private save(): void {
-    this.saving = this.saving.then(() => this.write())
+    this.saving = this.saving.then(() => this.write()).catch(threw)
   }
 
   private async write(): Promise<void> {
