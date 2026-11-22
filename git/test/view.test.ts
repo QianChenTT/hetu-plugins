@@ -1,0 +1,201 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { definePlugin, type UiNode } from '@hetu/sdk'
+import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
+import { QUIET_MS } from '../src/batch.ts'
+import { type Clock, Committer } from '../src/committer.ts'
+import { Viewer } from '../src/viewer.ts'
+
+const manifestPath = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
+const declared = JSON.parse(readFileSync(manifestPath, 'utf8')) as { capabilities: unknown[] }
+// The git view's grant with luoshu.write added, so a restore that writes would reach the disk and a test would see it
+const withWrite = { ...declared, capabilities: [...declared.capabilities, { type: 'luoshu.write', paths: ['**'] }] }
+
+const committer = [{ type: 'history' as const, access: 'commit' as const, paths: ['**'] }]
+const reader = [{ type: 'history' as const, access: 'read' as const, paths: ['**'] }]
+const MiB = 1024 * 1024
+
+class TestClock implements Clock {
+  at = 0
+  private timers: { due: number, fn: () => void }[] = []
+
+  now(): number {
+    return this.at
+  }
+
+  after(ms: number, fn: () => void): () => void {
+    const timer = { due: this.at + ms, fn }
+    this.timers.push(timer)
+    return () => { this.timers = this.timers.filter(other => other !== timer) }
+  }
+
+  advance(ms: number): void {
+    this.at += ms
+    const ready = this.timers.filter(timer => timer.due <= this.at)
+    this.timers = this.timers.filter(timer => timer.due > this.at)
+    for (const timer of ready) timer.fn()
+  }
+}
+
+const cores: FakeCore[] = []
+afterEach(async () => {
+  for (const made of cores.splice(0)) await made.close()
+})
+
+function core(manifest: unknown = manifestPath): { fake: FakeCore, drawer: FakeDrawer } {
+  const drawer = new FakeDrawer()
+  const fake = fakeCore({ manifest, drawer })
+  cores.push(fake)
+  return { fake, drawer }
+}
+
+// The view and the committer as the worker starts them, on a clock the test moves
+function git(clock: Clock = new TestClock()) {
+  return definePlugin({
+    start: async ctx => {
+      const made = new Committer(ctx, { clock })
+      await new Viewer(ctx, made).start()
+      await made.start()
+    },
+  })
+}
+
+const tick = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
+
+async function until(check: () => boolean | Promise<boolean>, ms = 3000): Promise<void> {
+  for (let waited = 0; !(await check()); waited += 10) {
+    if (waited > ms) throw new Error('nothing arrived in time')
+    await tick(10)
+  }
+}
+
+function nodes(tree: UiNode | null): UiNode[] {
+  if (tree === null) return []
+  const kids = [...((tree as { children?: UiNode[] }).children ?? []), ...((tree as { rows?: UiNode[] }).rows ?? [])]
+  return [tree, ...kids.flatMap(nodes)]
+}
+
+const instance = (drawer: FakeDrawer) => drawer.instances()[0]!.instance
+const all = (drawer: FakeDrawer) => nodes(drawer.instances().length === 0 ? null : drawer.tree(instance(drawer)))
+const find = (drawer: FakeDrawer, id: string) => all(drawer).find(node => node.id === id)
+const textOf = (node: UiNode | undefined) => (node as { text?: string } | undefined)?.text
+const rows = (drawer: FakeDrawer) => ((find(drawer, 'log') as { rows?: UiNode[] } | undefined)?.rows ?? []).map(textOf)
+// The text a side of the texts shows, its title left out
+const side = (drawer: FakeDrawer, id: string) => all(drawer).filter(node => new RegExp(`^${id}[0-9]+$`).test(node.id)).map(textOf).join('')
+
+function click(drawer: FakeDrawer, node: string): void {
+  drawer.emit({ topic: 'view.event', instance: instance(drawer), node, type: 'click' })
+}
+
+async function commit(fake: FakeCore, note: string, text: string, onBehalf?: string): Promise<void> {
+  await fake.luoshu.write(note, text)
+  const options = onBehalf === undefined ? { as: 'writer', grants: committer } : { as: 'writer', grants: committer, onBehalf, pairGrants: committer }
+  const reply = await fake.call('history.commit', { paths: [note], message: 'test' }, options)
+  if (!reply.ok) throw new Error(`commit refused: ${reply.refusal.code}`)
+}
+
+async function log(fake: FakeCore, note: string): Promise<HistoryCommit[]> {
+  const reply = await fake.call('history.log', { path: note }, { grants: reader })
+  if (!reply.ok) throw new Error(`log refused: ${reply.refusal.code}`)
+  return (reply.result as { commits: HistoryCommit[] }).commits
+}
+
+describe('the git view', () => {
+  it('lists the open note\'s commits newest first, each with its time, author and committer', async () => {
+    const { fake, drawer } = core()
+    await commit(fake, 'n/a.md', 'one')
+    await commit(fake, 'n/a.md', 'two', 'han')
+    await commit(fake, 'n/b.md', 'other')
+    await fake.start(git())
+    await until(() => textOf(find(drawer, 'empty')) !== undefined)
+    drawer.openNote('n/a.md', 'two')
+    await until(() => rows(drawer).length === 2)
+    const [newest, oldest] = await log(fake, 'n/a.md')
+    expect(newest!.author).toBe('han')
+    expect(newest!.committer).toBe('writer')
+    expect(oldest!.author).toBe('writer')
+    const time = (entry: HistoryCommit) => entry.date.slice(0, 19).replace('T', ' ')
+    expect(rows(drawer)).toEqual([
+      `${time(newest!)} · han · committed by writer`,
+      `${time(oldest!)} · writer · committed by writer`,
+    ])
+  })
+
+  it('shows the note last opened and another when the human picks it', async () => {
+    const { fake, drawer } = core()
+    await commit(fake, 'n/a.md', 'one')
+    await commit(fake, 'n/b.md', 'other')
+    await commit(fake, 'n/b.md', 'other two')
+    await fake.start(git())
+    const a = drawer.openNote('n/a.md', 'one')
+    drawer.openNote('n/b.md', 'other two')
+    await until(() => rows(drawer).length === 2)
+    drawer.emit({ topic: 'view.event', instance: instance(drawer), node: 'note', type: 'change', value: a })
+    await until(() => rows(drawer).length === 1)
+  })
+
+  it('shows a picked commit\'s text beside the note\'s text as it is, as plain text', async () => {
+    const { fake, drawer } = core()
+    await commit(fake, 'n/a.md', 'first line\nsecond')
+    await commit(fake, 'n/a.md', 'now')
+    await fake.start(git())
+    drawer.openNote('n/a.md', 'now, edited')
+    await until(() => rows(drawer).length === 2)
+    const [, oldest] = await log(fake, 'n/a.md')
+    click(drawer, `c${oldest!.commit}`)
+    await until(() => side(drawer, 'old') !== '')
+    expect(side(drawer, 'old')).toBe('first line\nsecond')
+    expect(side(drawer, 'now')).toBe('now, edited')
+  })
+
+  // A restore is an edit the human sees and saves. With luoshu.write held, a restore that wrote would land on the disk
+  it('restores into the editor as an edit and writes nothing to the disk, a write grant at hand', async () => {
+    const { fake, drawer } = core(withWrite)
+    await commit(fake, 'n/a.md', 'old text')
+    await commit(fake, 'n/a.md', 'on disk')
+    await fake.start(git())
+    const note = drawer.openNote('n/a.md', 'on disk, typed')
+    await until(() => rows(drawer).length === 2)
+    const [, oldest] = await log(fake, 'n/a.md')
+    click(drawer, `c${oldest!.commit}`)
+    await until(() => find(drawer, 'restore') !== undefined)
+    click(drawer, 'restore')
+    await until(() => drawer.text(note) === 'old text')
+    await tick(50)
+    expect(fake.luoshu.read('n/a.md')).toBe('on disk')
+    expect(await log(fake, 'n/a.md')).toHaveLength(2)
+  })
+
+  it('restores nothing on a note it can\'t edit and says why', async () => {
+    const { fake, drawer } = core({ ...declared, capabilities: declared.capabilities.filter(granted => (granted as { type: string }).type !== 'ui.edit') })
+    await commit(fake, 'n/a.md', 'old text')
+    await fake.start(git())
+    const note = drawer.openNote('n/a.md', 'typed')
+    await until(() => rows(drawer).length === 1)
+    click(drawer, `c${(await log(fake, 'n/a.md'))[0]!.commit}`)
+    await until(() => find(drawer, 'restore') !== undefined)
+    click(drawer, 'restore')
+    await until(() => textOf(find(drawer, 'status')) === 'Restore refused: not-granted')
+    expect(drawer.text(note)).toBe('typed')
+  })
+
+  // D-659: a note history refuses for good is told on that note until a change of it commits
+  it('shows a note history never took as not in history with the reason, until a change of it commits', async () => {
+    const { fake, drawer } = core()
+    const clock = new TestClock()
+    await fake.start(git(clock))
+    drawer.openNote('n/big.md', 'big')
+    await until(() => textOf(find(drawer, 'empty')) === undefined)
+    await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
+    await tick(50)
+    clock.advance(QUIET_MS)
+    await until(() => textOf(find(drawer, 'parked')) === 'Not in history: too large')
+    await fake.luoshu.write('n/big.md', 'small now')
+    await tick(50)
+    expect(textOf(find(drawer, 'parked'))).toBe('Not in history: too large')
+    clock.advance(QUIET_MS)
+    await until(() => find(drawer, 'parked') === undefined && rows(drawer).length === 1)
+  })
+})

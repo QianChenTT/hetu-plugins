@@ -8,7 +8,8 @@ import { API_VERSION } from '../../hetu/core/api/manifest.ts'
 const root = path.join(import.meta.dirname, '..')
 
 describe('the git view\'s manifest', () => {
-  // Commit and read on hetu's own history, read on the notes for the view, ui.edit for a restore the human then saves.
+  // Commit and read on hetu's own history, read on the notes for the view, ui.edit for a restore the human then saves,
+  // and one view.
   // No luoshu.write, so nothing it does reaches the disk but through the human's save, and no exec, so it runs no git
   it('asks for exactly the git view\'s grant and nothing else', async () => {
     const declared = JSON.parse(await readFile(path.join(root, 'hetu-plugin.json'), 'utf8')) as Record<string, unknown>
@@ -19,6 +20,7 @@ describe('the git view\'s manifest', () => {
       api: `^${API_VERSION}`,
       entries: { worker: 'dist/worker.js' },
       requires: ['luoshu', 'history'],
+      views: { history: { title: 'History', kind: 'view' } },
       capabilities: [
         { type: 'history', access: 'commit', paths: ['**'] },
         { type: 'history', access: 'read', paths: ['**'] },

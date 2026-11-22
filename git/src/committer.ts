@@ -15,6 +15,11 @@ export const MESSAGES: Record<Cause, string> = {
   dropped: 'Edited in hetu, committed after missed events',
 }
 
+// Why history refuses a note for good, as the git view shows it (D-659)
+export function why(refused: { readonly code: string }): string {
+  return refused.code === 'failed' ? 'too large' : refused.code.replace('-', ' ')
+}
+
 // The time now and a callback once ms pass, which a test moves by hand. after gives back a function that cancels it
 export type Clock = { now(): number, after(ms: number, fn: () => void): () => void }
 
@@ -46,6 +51,9 @@ export class Committer {
   // The paths of dropped commits queued and not yet sent. History reads them once sent, so a change missed meanwhile is
   // in them and another events.dropped leaves them be
   private readonly unsent = new Set<string>()
+  // Why history refused each note it holds no change of, until a change of it commits. In memory, so a restart forgets it
+  private readonly parkedFor = new Map<string, string>()
+  private readonly watchers: (() => void)[] = []
   private committing: Promise<void> = Promise.resolve()
   private saving: Promise<void> = Promise.resolve()
   // The list storage holds, null until the first save
@@ -64,6 +72,16 @@ export class Committer {
   // The notes that wait, in name order
   waiting(): string[] {
     return [...this.pending.keys()].sort()
+  }
+
+  // Why history never took the note's last change, null when it did or is yet to try
+  parked(path: string): string | null {
+    return this.parkedFor.get(path) ?? null
+  }
+
+  // Told after each commit history answers, so the view lists it
+  watch(watcher: () => void): void {
+    this.watchers.push(watcher)
   }
 
   // What was kept goes first and the subscription after, so no change heard is lost to the start step's pending
@@ -121,18 +139,23 @@ export class Committer {
   }
 
   // A failed commit's paths wait again, QUIET_MS from now, but one a change heard since already put back. A refusal that
-  // lasts is cut in halves down to the one path behind it, which waits no more and leaves storage until its next change
+  // lasts is cut in halves down to the one path behind it, which waits no more and leaves storage until its next change,
+  // its reason kept for the view until a commit of it lands
   private async commit(commit: Commit): Promise<void> {
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
     const made = await this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
     this.outstanding.delete(commit)
     if (made !== null && !made.ok && lasting(made.refused)) {
       if (commit.paths.length > 1) for (const half of halves(commit)) this.queue(half)
-    } else if (made?.ok !== true) {
+      else this.parkedFor.set(commit.paths[0]!, why(made.refused))
+    } else if (made?.ok === true) {
+      for (const path of commit.paths) this.parkedFor.delete(path)
+    } else {
       for (const path of commit.paths) if (!this.pending.has(path)) this.pending = changed(this.pending, path, this.clock.now())
       this.arm()
     }
     this.save()
+    for (const watcher of this.watchers) watcher()
   }
 
   // Saves go one after another, each writing the set as it is then, so one that finds it saved already writes nothing

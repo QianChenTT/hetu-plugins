@@ -5,6 +5,7 @@
   "api": "^4",
   "entries": { "worker": "dist/worker.js" },
   "requires": ["luoshu", "history"],
+  "views": { "history": { "title": "History", "kind": "view" } },
   "capabilities": [
     { "type": "history", "access": "commit", "paths": ["**"] },
     { "type": "history", "access": "read", "paths": ["**"] },
