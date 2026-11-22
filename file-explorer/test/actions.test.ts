@@ -92,12 +92,12 @@ describe('creating a note', () => {
     expect(fake.luoshu.read('a.md')).toBe('x')
   })
 
-  it('shows a create into a dot folder, which the luoshu refuses, as a line', async () => {
+  it('shows a create into a dot folder, which the contract refuses before any grant, as a line', async () => {
     const { fake, drawer } = await started({ 'a.md': 'x' })
     click(drawer, 'new')
     await until(() => has(drawer, 'name'))
     emit(drawer, 'name', 'submit', '.obsidian/plugins/x')
-    await until(() => status(drawer) === 'Can’t create .obsidian/plugins/x.md: not-granted')
+    await until(() => status(drawer) === 'Can’t create .obsidian/plugins/x.md: invalid')
     expect(fake.luoshu.read('.obsidian/plugins/x.md')).toBeUndefined()
   })
 })
@@ -122,7 +122,7 @@ describe('renaming a note', () => {
     emit(drawer, 'name', 'submit', 'b.md')
     await until(() => status(drawer) === 'That name is taken')
     emit(drawer, 'name', 'submit', '.github/a.md')
-    await until(() => status(drawer) === 'Can’t move a.md to .github/a.md: not-granted')
+    await until(() => status(drawer) === 'Can’t move a.md to .github/a.md: invalid')
     expect([fake.luoshu.read('a.md'), fake.luoshu.read('b.md')]).toEqual(['x', 'y'])
   })
 
