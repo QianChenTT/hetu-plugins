@@ -70,5 +70,19 @@
       "additionalProperties": false
     },
     "annotations": { "readOnlyHint": true }
+  },
+  {
+    "name": "request_access",
+    "description": "Ask the human in hetu to let this agent read, write or see the history of notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes and write lets hetu record the agent's writes in history",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "access": { "type": "array", "description": "What to ask for", "items": { "type": "string", "enum": ["read", "write", "history"] }, "minItems": 1, "maxItems": 3 },
+        "paths": { "type": "array", "description": "The notes it covers, each a path or a pattern such as projects/**", "items": { "type": "string" }, "minItems": 1, "maxItems": 8 }
+      },
+      "required": ["access", "paths"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false }
   }
 ]

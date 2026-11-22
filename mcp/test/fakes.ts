@@ -8,8 +8,9 @@ export const COMMIT = 'c'.repeat(40)
 const versionOf = (n: number) => n.toString(16).padStart(64, '0')
 
 // The client a handle call carries for the agent, in memory: notes with a version each, a history log for every path
-// and any action refused with the code named or broken. changedAfterRead is a note's text once it was read Every call lands in made, refused or not
-export function agentClient(notes: Record<string, string> = {}, options: { log?: Commit[], refuse?: Record<string, string>, throws?: string, commit?: string | null, changedAfterRead?: string } = {}) {
+// and any action refused with the code named or broken. changedAfterRead is a note's text once it was read
+// and asked what core.identityAsk answers Every call lands in made, refused or not
+export function agentClient(notes: Record<string, string> = {}, options: { log?: Commit[], refuse?: Record<string, string>, throws?: string, commit?: string | null, changedAfterRead?: string, asked?: string } = {}) {
   const made: Made[] = []
   const held = new Map(Object.entries(notes).map(([path, text], n) => [path, { text, version: versionOf(n + 1) }]))
   let written = 100
@@ -41,6 +42,7 @@ export function agentClient(notes: Record<string, string> = {}, options: { log?:
       log: step('history.log', ({ limit }) => ({ commits: (options.log ?? []).slice(0, (limit as number | undefined) ?? 200) })),
       commit: step('history.commit', () => ({ commit: options.commit === undefined ? COMMIT : options.commit })),
     },
+    call: (target: string, name: string, args: Record<string, unknown>) => step(`${target}.${name}`, () => ({ asked: options.asked ?? 'waiting' }))(args),
   }
   return { client: client as unknown as Client, made, held }
 }

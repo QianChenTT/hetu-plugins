@@ -3,8 +3,9 @@
 export type Param =
   | { type: 'string', description: string, optional?: true, minLength?: 1 }
   | { type: 'integer', description: string, optional?: true, minimum: number, maximum: number }
+  | { type: 'array', description: string, optional?: true, items: { type: 'string', enum?: readonly string[] }, minItems: number, maxItems: number }
 export type Params = Readonly<Record<string, Param>>
-export type Args = Record<string, string | number | undefined>
+export type Args = Record<string, string | number | string[] | undefined>
 
 export function inputSchema(params: Params): Record<string, unknown> {
   const properties: Record<string, unknown> = {}
@@ -27,7 +28,15 @@ export function checked(params: Params, given: Record<string, unknown>): { args:
     if (param.type === 'integer' && !(Number.isSafeInteger(value) && (value as number) >= param.minimum && (value as number) <= param.maximum)) {
       return { problem: `${name} must be an integer from ${param.minimum} to ${param.maximum}` }
     }
-    args[name] = value as string | number
+    if (param.type === 'array' && !listOf(param, value)) {
+      return { problem: `${name} must be a list of ${param.minItems} to ${param.maxItems} ${param.items.enum === undefined ? 'texts' : `of ${param.items.enum.join(', ')}`}` }
+    }
+    args[name] = value as string | number | string[]
   }
   return { args }
+}
+
+function listOf(param: Extract<Param, { type: 'array' }>, value: unknown): boolean {
+  if (!Array.isArray(value) || value.length < param.minItems || value.length > param.maxItems) return false
+  return value.every(item => typeof item === 'string' && (param.items.enum === undefined || param.items.enum.includes(item)))
 }

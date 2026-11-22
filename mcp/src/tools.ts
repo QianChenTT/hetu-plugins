@@ -6,6 +6,21 @@ import { type Args, checked, inputSchema, type Params } from './schema.ts'
 type Data = Record<string, unknown>
 type Tool = { description: string, params: Params, readOnly: boolean, run(agent: Client, args: Args): Promise<Data> }
 
+// The pair's items each kind of access asks for. read covers listing and a write is committed to history after it
+const ASKED: Readonly<Record<string, readonly Data[]>> = Object.freeze({
+  read: [{ type: 'luoshu.read' }],
+  write: [{ type: 'luoshu.write' }, { type: 'history', access: 'commit' }],
+  history: [{ type: 'history', access: 'read' }],
+})
+const WAITING = 'Call request_access again with the same access and paths in a while to learn the answer. An ask nobody answers lapses after 5 minutes'
+// core.identityAsk's refusals in words: throttled after the human's Cancel or while another ask waits, not-granted for
+// a revoked pair and invalid for items no Confirm could add
+const ASK_REFUSED: Readonly<Record<string, string>> = Object.freeze({
+  throttled: 'Paused: the human cancelled an ask from this agent in the last minute or another of its asks waits. Ask again in a minute, with the same access and paths when one waits',
+  'not-granted': 'Revoked: the human revoked this agent in hetu for the rest of the run',
+  invalid: 'Invalid: hetu takes no ask for these paths or the agent\'s grants would pass their caps',
+})
+
 const path = { type: 'string', description: 'The note\'s path in the notes folder, such as projects/plan.md' } as const
 const text = (args: Args, name: string) => args[name] as string
 
@@ -71,6 +86,26 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     readOnly: true,
     run: (agent, args) => agent.history.log({ path: text(args, 'path'), ...(args.limit === undefined ? {} : { limit: args.limit as number }) }),
   },
+  request_access: {
+    description: 'Ask the human in hetu to let this agent read, write or see the history of notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes and write lets hetu record the agent\'s writes in history',
+    params: {
+      access: { type: 'array', description: 'What to ask for', items: { type: 'string', enum: Object.keys(ASKED) }, minItems: 1, maxItems: 3 },
+      paths: { type: 'array', description: 'The notes it covers, each a path or a pattern such as projects/**', items: { type: 'string' }, minItems: 1, maxItems: 8 },
+    },
+    readOnly: false,
+    async run(agent, args) {
+      // The paths go as the agent named them on each item, never one more, so the human is asked for what the agent asked
+      const paths = args.paths as string[]
+      const capabilities = [...new Set(args.access as string[])].flatMap(kind => ASKED[kind].map(item => ({ ...item, paths })))
+      try {
+        const { asked } = await agent.call('core', 'identityAsk', { capabilities }) as { asked: string }
+        return asked === 'granted' ? { access: 'granted', lasts: 'until hetu quits' } : { access: 'waiting', next: WAITING }
+      } catch (error) {
+        if (error instanceof Refused && Object.hasOwn(ASK_REFUSED, error.code)) throw new Unmet(ASK_REFUSED[error.code])
+        throw error
+      }
+    },
+  },
 })
 
 // A tool's own refusal, its message the tool error
@@ -106,7 +141,7 @@ export const toolList = Object.freeze(Object.entries(TOOLS).map(([name, tool]) =
 })))
 
 const HINTS: Readonly<Record<string, string>> = Object.freeze({
-  'not-granted': '. This agent holds no grant for that in hetu',
+  'not-granted': '. This agent holds no grant for that in hetu. request_access asks the human for one',
   stale: '. The note changed since base_version or exists while it was left out. Read it again and write with its version',
   'not-found': '. No note has that path',
   invalid: '. hetu refused the path or an argument',

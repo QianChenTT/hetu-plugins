@@ -66,7 +66,7 @@ describe('read_note', () => {
   })
 
   it.each([
-    ['not-granted', 'Refused: not-granted. This agent holds no grant for that in hetu'],
+    ['not-granted', 'Refused: not-granted. This agent holds no grant for that in hetu. request_access asks the human for one'],
     ['invalid', 'Refused: invalid. hetu refused the path or an argument'],
     ['throttled', 'Refused: throttled'],
   ])('answers a read refused %s as a tool error', async (code, text) => {
@@ -257,6 +257,63 @@ describe('edit_note', () => {
   ])('answers %j as a tool error and calls nothing', async (args, problem) => {
     const agent = agentClient({ 'a.md': 'one two three' })
     expect(await tool(agent, 'edit_note', edit(args))).toEqual({ error: `Invalid arguments: ${problem}` })
+    expect(agent.made).toEqual([])
+  })
+})
+
+describe('request_access', () => {
+  const ask = (access: unknown, paths: unknown = ['projects/**']) => ({ access, paths })
+
+  // read covers list_notes too, and a write is committed to history after it, so write asks for the commit with it
+  it.each([
+    [['read'], [{ type: 'luoshu.read', paths: ['projects/**'] }]],
+    [['write'], [{ type: 'luoshu.write', paths: ['projects/**'] }, { type: 'history', access: 'commit', paths: ['projects/**'] }]],
+    [['history'], [{ type: 'history', access: 'read', paths: ['projects/**'] }]],
+    [['history', 'read', 'read'], [{ type: 'history', access: 'read', paths: ['projects/**'] }, { type: 'luoshu.read', paths: ['projects/**'] }]],
+  ])('asks for %j on the paths the agent named alone, in one core.identityAsk on its client', async (access, capabilities) => {
+    const agent = agentClient()
+    await tool(agent, 'request_access', ask(access))
+    expect(agent.made).toEqual([{ action: 'core.identityAsk', args: { capabilities } }])
+  })
+
+  it('carries every path named, as it was named', async () => {
+    const agent = agentClient()
+    const paths = ['a.md', 'notes/**', 'x/*.md', 'b', 'c', 'd', 'e', 'f']
+    await tool(agent, 'request_access', ask(['read'], paths))
+    expect(agent.made).toEqual([{ action: 'core.identityAsk', args: { capabilities: [{ type: 'luoshu.read', paths }] } }])
+  })
+
+  it('says granted when the agent holds it all already', async () => {
+    expect(await tool(agentClient({}, { asked: 'granted' }), 'request_access', ask(['read']))).toEqual({
+      data: { access: 'granted', lasts: 'until hetu quits' },
+    })
+  })
+
+  it('says waiting and how to learn the answer while the human decides', async () => {
+    expect(await tool(agentClient(), 'request_access', ask(['read']))).toEqual({
+      data: { access: 'waiting', next: 'Call request_access again with the same access and paths in a while to learn the answer. An ask nobody answers lapses after 5 minutes' },
+    })
+  })
+
+  it.each([
+    ['throttled', 'Paused: the human cancelled an ask from this agent in the last minute or another of its asks waits. Ask again in a minute, with the same access and paths when one waits'],
+    ['not-granted', 'Revoked: the human revoked this agent in hetu for the rest of the run'],
+    ['invalid', 'Invalid: hetu takes no ask for these paths or the agent\'s grants would pass their caps'],
+    ['timeout', 'Refused: timeout'],
+  ])('answers an ask refused %s as a tool error', async (code, error) => {
+    expect(await tool(agentClient({}, { refuse: { 'core.identityAsk': code } }), 'request_access', ask(['read']))).toEqual({ error })
+  })
+
+  it.each([
+    [ask([]), 'access must be a list of 1 to 3 of read, write, history'],
+    [ask(['lock']), 'access must be a list of 1 to 3 of read, write, history'],
+    [ask('read'), 'access must be a list of 1 to 3 of read, write, history'],
+    [ask(['read'], []), 'paths must be a list of 1 to 8 texts'],
+    [ask(['read'], ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']), 'paths must be a list of 1 to 8 texts'],
+    [ask(['read'], [1]), 'paths must be a list of 1 to 8 texts'],
+  ])('answers %j as a tool error and asks nothing', async (args, problem) => {
+    const agent = agentClient()
+    expect(await tool(agent, 'request_access', args)).toEqual({ error: `Invalid arguments: ${problem}` })
     expect(agent.made).toEqual([])
   })
 })
