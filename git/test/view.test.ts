@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
 import { QUIET_MS } from '../src/batch.ts'
 import { type Clock, Committer } from '../src/committer.ts'
+import { viewOf } from '../src/view.ts'
 import { Viewer } from '../src/viewer.ts'
 
 const manifestPath = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
@@ -197,5 +198,41 @@ describe('the git view', () => {
     expect(textOf(find(drawer, 'parked'))).toBe('Not in history: too large')
     clock.advance(QUIET_MS)
     await until(() => find(drawer, 'parked') === undefined && rows(drawer).length === 1)
+  })
+})
+
+// The view's tree on its own, one note open and a commit picked whose text is old
+const SHOWN = 128 * 1024
+function picked(old: string, now = ''): UiNode {
+  return viewOf({ notes: new Map([['e1', 'n/a.md']]), note: 'e1', commits: [], picked: { commit: 'c', old, now }, parked: null, status: null })
+}
+const chunks = (tree: UiNode, id: string) => nodes(tree).filter(node => new RegExp(`^${id}[0-9]+$`).test(node.id)).map(node => textOf(node)!)
+const cutLine = (tree: UiNode, id: string) => textOf(nodes(tree).find(node => node.id === `${id}-cut`))
+// Half a pair: a high surrogate with no low one after it, or a low one with no high one before it
+const lone = (text: string) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)
+
+describe('the texts the view shows', () => {
+  it('shows a text up to 128 Ki whole and cuts a longer one there, saying how much is left out', () => {
+    const whole = picked('a'.repeat(SHOWN))
+    expect(chunks(whole, 'old').join('')).toBe('a'.repeat(SHOWN))
+    expect(cutLine(whole, 'old')).toBeUndefined()
+    const long = picked('a'.repeat(SHOWN + 10))
+    expect(chunks(long, 'old').join('')).toBe('a'.repeat(SHOWN))
+    expect(cutLine(long, 'old')).toBe('10 more characters left out')
+  })
+
+  it('never cuts a chunk inside a surrogate pair', () => {
+    const text = `${'a'.repeat(3999)}\u{1F600}`
+    const parts = chunks(picked(text), 'old')
+    expect(parts.join('')).toBe(text)
+    expect(parts.filter(lone)).toEqual([])
+  })
+
+  it('cuts before a pair at 128 Ki and counts what is left out in characters the human sees', () => {
+    const tree = picked(`${'a'.repeat(SHOWN - 1)}\u{1F600}\u{1F600}`)
+    const parts = chunks(tree, 'old')
+    expect(parts.join('')).toBe('a'.repeat(SHOWN - 1))
+    expect(parts.filter(lone)).toEqual([])
+    expect(cutLine(tree, 'old')).toBe('2 more characters left out')
   })
 })

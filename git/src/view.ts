@@ -32,12 +32,40 @@ export function rowText(entry: LogEntry): string {
   return `${entry.date.slice(0, 19).replace('T', ' ')} · ${entry.author} · committed by ${entry.committer}`
 }
 
-// The text in nodes of CHUNK characters, cut at MAX_SHOWN with a last line saying so
+const isHigh = (unit: number) => unit >= 0xd800 && unit <= 0xdbff
+const isLow = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff
+
+// The UTF-16 units of the character at at: 2 for a pair, 1 for anything else, half a pair alone included
+function unitsAt(text: string, at: number): number {
+  return isHigh(text.charCodeAt(at)) && isLow(text.charCodeAt(at + 1)) ? 2 : 1
+}
+
+// The characters the human sees from at on, a pair counted once
+function charactersFrom(text: string, at: number): number {
+  let count = 0
+  for (let i = at; i < text.length; i += unitsAt(text, i)) count++
+  return count
+}
+
+// The text in nodes of at most CHUNK units, cut at MAX_SHOWN with a last line saying so. A cut never falls inside a
+// pair, so no node holds half of one
 function plain(id: string, title: string, text: string): UiNode {
-  const shown = text.slice(0, MAX_SHOWN)
+  const parts: string[] = []
+  let from = 0
+  let at = 0
+  while (at < text.length) {
+    const units = unitsAt(text, at)
+    if (at + units > MAX_SHOWN) break
+    if (at + units - from > CHUNK) {
+      parts.push(text.slice(from, at))
+      from = at
+    }
+    at += units
+  }
+  if (at > from) parts.push(text.slice(from, at))
   const children: UiNode[] = [{ id: `${id}-title`, kind: 'text', text: title, style: { ...MUTED } }]
-  for (let at = 0; at < shown.length; at += CHUNK) children.push({ id: `${id}${at / CHUNK}`, kind: 'text', text: shown.slice(at, at + CHUNK), style: { ...PLAIN } })
-  if (text.length > MAX_SHOWN) children.push({ id: `${id}-cut`, kind: 'text', text: `${text.length - MAX_SHOWN} more characters left out`, style: { ...MUTED } })
+  parts.forEach((part, n) => children.push({ id: `${id}${n}`, kind: 'text', text: part, style: { ...PLAIN } }))
+  if (at < text.length) children.push({ id: `${id}-cut`, kind: 'text', text: `${charactersFrom(text, at)} more characters left out`, style: { ...MUTED } })
   return { id, kind: 'scroll', children }
 }
 
