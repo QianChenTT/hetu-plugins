@@ -98,7 +98,13 @@ export function stop(pending: Pending, now: number, held: Held): Step {
 
 // At start what was kept is committed, since its changes may be minutes old
 export function start(kept: unknown, now: number, held: Held): Step {
-  return flush(none, restored(kept, now).keys(), now, held, 'start')
+  return resumed(none, kept, now, held)
+}
+
+// What was kept, read once a read of it passes, committed as at start. A path that already waits keeps its own time
+export function resumed(pending: Pending, kept: unknown, now: number, held: Held): Step {
+  const step = flush(none, [...restored(kept, now).keys()].filter(path => !pending.has(path)), now, held, 'start')
+  return { pending: new Map([...pending, ...step.pending]), commits: step.commits }
 }
 
 // Events were dropped, so a change may have gone unheard: every note it knows of is committed now. A commit of a note

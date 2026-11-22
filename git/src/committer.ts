@@ -1,6 +1,7 @@
 import { actionPathProblem, type BusEvent, type PluginContext } from '@hetu/sdk'
 import {
-  type Cause, type Commit, changed, dropped, due, halves, type Held, permanent, none, outside, type Pending, start, type Step, stop, wake,
+  type Cause, type Commit, changed, dropped, due, halves, type Held, none, outside, type Pending, permanent, QUIET_MS, resumed, type Step, stop,
+  wake,
 } from './schedule.ts'
 
 // The keys the notes that wait and the reasons history left notes out are kept under in the plugin's storage
@@ -73,6 +74,11 @@ export class Committer {
   // The list and the reasons storage holds, null until the first save
   private lastSaved: string | null = null
   private lastParked: string | null = null
+  // Whether each kept list was read. One whose read was refused is never written, so a refusal at start can't write []
+  // over what the last run kept. Each save reads it again first, and so does a retry QUIET_MS later while it stays unread
+  private readPending = false
+  private readParked = false
+  private retry: (() => void) | null = null
   private cancel: (() => void) | null = null
   private stopping = false
   // Set once start has read what was kept. A stop before then has nothing to commit and leaves storage as it is
@@ -105,16 +111,27 @@ export class Committer {
     const [kept, parked] = await Promise.all([this.ctx.try(this.ctx.storage.get({ key: PENDING })), this.ctx.try(this.ctx.storage.get({ key: PARKED }))])
     if (this.stopping) return
     this.started = true
-    if (parked.ok) {
-      this.parkedFor = parkedOf(parked.value)
-      this.lastParked = parked.value === null || parked.value === undefined ? '[]' : JSON.stringify(parked.value)
-    }
-    const step = start(kept.ok ? kept.value : null, this.clock.now(), this.held)
-    for (const path of [...step.pending.keys(), ...step.commits.flatMap(commit => commit.paths)]) this.heardOf.add(path)
-    this.apply(step)
+    if (parked.ok) this.takeParked(parked.value)
+    if (kept.ok) this.takePending(kept.value)
+    else this.save()
     await this.ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => this.heard(event), {
       onResync: () => this.resync(),
     })
+  }
+
+  // The kept list once read, committed as at start, after which the list may be written
+  private takePending(kept: unknown): void {
+    this.readPending = true
+    const step = resumed(this.pending, kept, this.clock.now(), this.held)
+    for (const path of [...step.pending.keys(), ...step.commits.flatMap(commit => commit.paths)]) this.heardOf.add(path)
+    this.apply(step)
+  }
+
+  // The kept reasons once read, a reason this run already holds kept over the stored one
+  private takeParked(kept: unknown): void {
+    this.readParked = true
+    for (const [path, reason] of parkedOf(kept)) if (!this.parkedFor.has(path)) this.parkedFor.set(path, reason)
+    this.lastParked = kept === null || kept === undefined ? '[]' : JSON.stringify(kept)
   }
 
   // Every note it knows of is committed but one a dropped commit not yet sent will read, and nothing when none is left
@@ -187,12 +204,35 @@ export class Committer {
   }
 
   private async write(): Promise<void> {
+    await this.readAgain()
+    if (this.readPending) await this.writePending()
+    if (this.readParked) await this.writeParked()
+  }
+
+  private async readAgain(): Promise<void> {
+    if (this.readPending && this.readParked) return
+    const read = (key: string) => this.ctx.try(this.ctx.storage.get({ key })).catch(() => null)
+    const [kept, parked] = await Promise.all([this.readPending ? null : read(PENDING), this.readParked ? null : read(PARKED)])
+    if (parked?.ok === true) this.takeParked(parked.value)
+    if (kept?.ok === true) this.takePending(kept.value)
+    if (this.readPending && this.readParked) return
+    if (this.retry !== null || this.stopping) return
+    this.retry = this.clock.after(QUIET_MS, () => {
+      this.retry = null
+      this.save()
+    })
+  }
+
+  private async writePending(): Promise<void> {
     const value = [...new Set([...this.pending.keys(), ...[...this.outstanding].flatMap(commit => commit.paths)])].sort()
     const text = JSON.stringify(value)
     if (text !== this.lastSaved) {
       const set = await this.ctx.try(this.ctx.storage.set({ key: PENDING, value })).catch(() => null)
       if (set?.ok === true) this.lastSaved = text
     }
+  }
+
+  private async writeParked(): Promise<void> {
     const parked = [...this.parkedFor].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     const parkedText = JSON.stringify(parked)
     if (parkedText === this.lastParked) return
@@ -204,6 +244,8 @@ export class Committer {
   // next start. A commit an outside change queues meanwhile is waited for too
   private async stop(): Promise<void> {
     this.stopping = true
+    this.retry?.()
+    this.retry = null
     if (!this.started) return
     this.apply(stop(this.pending, this.clock.now(), this.held))
     let last: Promise<void>

@@ -59,7 +59,8 @@ async function until(check: () => boolean | Promise<boolean>, ms = 3000): Promis
 // events.dropped the worker hears
 type Commit = PluginContext['history']['commit']
 type Events = PluginContext['events']
-function plugin(options: CommitterOptions & { commit?: (real: Commit) => Commit, resynced?: () => void } = {}) {
+type Storage = PluginContext['storage']
+function plugin(options: CommitterOptions & { commit?: (real: Commit) => Commit, storage?: (real: Storage) => Storage, resynced?: () => void } = {}) {
   const made: { committer: Committer | null } = { committer: null }
   const spec = definePlugin({
     start: ctx => {
@@ -72,7 +73,8 @@ function plugin(options: CommitterOptions & { commit?: (real: Commit) => Commit,
           resynced?.()
         },
       })
-      const used = { ...ctx, history, events: { ...ctx.events, on } }
+      const storage = options.storage === undefined ? ctx.storage : options.storage(ctx.storage)
+      const used = { ...ctx, history, storage, events: { ...ctx.events, on } }
       made.committer = new Committer(used, options)
       return made.committer.start()
     },
@@ -355,6 +357,79 @@ describe('the git worker', () => {
     await heard(made, 'n/big.md')
     clock.advance(QUIET_MS)
     await until(() => made.committer!.parked('n/big.md') === null && JSON.stringify(fake.stored('storage', 'parked')) === '[]')
+  })
+
+  // A storage read refused at start reads as nothing kept, so a save then would write [] over the last run's lists
+  it('writes neither kept list until a read of it passes and then commits what was kept', async () => {
+    const fake = core()
+    await fake.start(definePlugin({
+      start: async ctx => {
+        await ctx.storage.set({ key: 'pending', value: ['n/a.md'] })
+        await ctx.storage.set({ key: 'parked', value: [['n/big.md', 'too large']] })
+      },
+    }))
+    await fake.stop()
+    await fake.luoshu.write('n/a.md', 'kept')
+    const clock = new TestClock()
+    let refusing = true
+    const sets: [string, unknown][] = []
+    const { spec, made } = plugin({
+      clock,
+      storage: real => ({
+        get: async args => {
+          if (refusing) throw new Refused('unavailable', 'storage.get')
+          return real.get(args)
+        },
+        set: async args => {
+          sets.push([args.key, args.value])
+          return real.set(args)
+        },
+        delete: args => real.delete(args),
+      }),
+    })
+    await fake.start(spec)
+    await fake.luoshu.write('n/b.md', 'new')
+    await heard(made, 'n/b.md')
+    await tick(50)
+    expect(sets).toEqual([])
+    expect(fake.stored('storage', 'pending')).toEqual(['n/a.md'])
+    expect(fake.stored('storage', 'parked')).toEqual([['n/big.md', 'too large']])
+    refusing = false
+    await fake.luoshu.write('n/c.md', 'new')
+    await heard(made, 'n/c.md')
+    await until(async () => (await log(fake, 'n/a.md')).length === 1)
+    expect((await log(fake, 'n/a.md'))[0]!.message).toBe(MESSAGES.start)
+    expect(made.committer!.parked('n/big.md')).toBe('too large')
+    await until(() => JSON.stringify(fake.stored('storage', 'pending')) === '["n/b.md","n/c.md"]')
+    expect(fake.stored('storage', 'parked')).toEqual([['n/big.md', 'too large']])
+  })
+
+  it('reads a refused kept list again 30 s later with nothing heard meanwhile', async () => {
+    const fake = core()
+    await fake.start(definePlugin({ start: async ctx => { await ctx.storage.set({ key: 'pending', value: ['n/a.md'] }) } }))
+    await fake.stop()
+    await fake.luoshu.write('n/a.md', 'kept')
+    const clock = new TestClock()
+    let refusing = true
+    const { spec } = plugin({
+      clock,
+      storage: real => ({
+        ...real,
+        get: async args => {
+          if (refusing) throw new Refused('timeout', 'storage.get')
+          return real.get(args)
+        },
+      }),
+    })
+    await fake.start(spec)
+    await tick(30)
+    refusing = false
+    clock.advance(QUIET_MS - 1)
+    await tick(30)
+    expect(await log(fake, 'n/a.md')).toEqual([])
+    clock.advance(1)
+    await until(async () => (await log(fake, 'n/a.md')).length === 1)
+    await until(() => JSON.stringify(fake.stored('storage', 'pending')) === '[]')
   })
 
   it('reads kept reasons that aren\'t a list of a path and a reason history gives as none', async () => {
