@@ -138,6 +138,8 @@ describe('lease_notes and release_notes', () => {
     [{ minutes: 30 }, 30],
     [{ minutes: 45 }, 30],
     [{ minutes: 10 ** 12 }, 30],
+    [{ minutes: 10 ** 16 }, 30],
+    [{ minutes: 1e300 }, 30],
   ])('asks lock.set on the agent\'s client for %j as %i minutes', async (minutes, asked) => {
     const agent = agentClient()
     expect(await tool(agent, 'lease_notes', { paths: ['a.md', 'b.md'], ...minutes })).toMatchObject({ data: { lease: 'granted', paths: ['a.md', 'b.md'], minutes: asked } })

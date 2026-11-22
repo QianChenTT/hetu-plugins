@@ -118,8 +118,9 @@ describe('lease_notes and release_notes', () => {
     expect(await lease(fake, 1, { paths: ['projects/a.md'], minutes: 45 })).toEqual(granted(30, 'projects/a.md'))
     expect(await lease(fake, 1, { paths: ['projects/b.md'] })).toEqual(granted(10, 'projects/b.md'))
     expect(await lease(fake, 1, { paths: ['projects/c.md'], minutes: 3 })).toEqual(granted(3, 'projects/c.md'))
-    // Past what a lock takes as a time once in milliseconds, still cut to 30
+    // Past what a lock takes as a time once in milliseconds and past a safe integer, still cut to 30
     expect(await lease(fake, 1, { paths: ['inbox/d.md'], minutes: 10 ** 12 })).toEqual(granted(30, 'inbox/d.md'))
+    expect(await lease(fake, 1, { paths: ['inbox/e.md'], minutes: 10 ** 16 })).toEqual(granted(30, 'inbox/e.md'))
     clock.now = 3 * MINUTE - 1
     expect(await write(fake, 2, 'projects/c.md')).toBe(WRITE_LOCKED)
     clock.now = 3 * MINUTE
