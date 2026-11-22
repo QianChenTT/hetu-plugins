@@ -10,6 +10,9 @@ export const INVALID_REQUEST = -32600
 export const METHOD_NOT_FOUND = -32601
 export const INVALID_PARAMS = -32602
 export const INTERNAL_ERROR = -32603
+// MCP's own, from 2026-07-28
+export const HEADER_MISMATCH = -32020
+export const UNSUPPORTED_VERSION = -32022
 
 const MESSAGES: Readonly<Record<number, string>> = Object.freeze({
   [PARSE_ERROR]: 'Parse error',
@@ -17,6 +20,8 @@ const MESSAGES: Readonly<Record<number, string>> = Object.freeze({
   [METHOD_NOT_FOUND]: 'Method not found',
   [INVALID_PARAMS]: 'Invalid params',
   [INTERNAL_ERROR]: 'Internal error',
+  [HEADER_MISMATCH]: 'Header mismatch',
+  [UNSUPPORTED_VERSION]: 'Unsupported protocol version',
 })
 
 // The handler's cap on an answer's body in bytes, past which it answers 502 for the whole call
