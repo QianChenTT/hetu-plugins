@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { folderPaths, MAX_CALL_BYTES, MAX_NODES, rowNodes, rowsOf, sizeOf } from '../src/rows.ts'
 import { treeOf } from '../src/tree.ts'
 import { MAX_NODES as hetuNodes } from '../../hetu/core/api/ui-limits.ts'
-import { floorConstants } from '../../hetu/core/api/floor.ts'
+import { defaultLimits } from '../../hetu/core/api/limits.ts'
 import { measurePlain } from '../../hetu/core/api/measure.ts'
 
 const tree = treeOf([['a/1.md', 'a/b/2.md', 'a/b/c/3.md', 'd.md']])
@@ -15,7 +15,7 @@ const selected = (n: number): UiNode => ({ id: `s${n}`, kind: 'box', children: [
 describe('the rows the view draws', () => {
   it('holds hetu\'s caps on a tree and a call', () => {
     expect(MAX_NODES).toBe(hetuNodes)
-    expect(MAX_CALL_BYTES).toBe(floorConstants.argumentBytes)
+    expect(MAX_CALL_BYTES).toBe(defaultLimits.argumentBytes)
   })
 
   it('shows folders closed at first and the rows of open folders only, depth first', () => {
