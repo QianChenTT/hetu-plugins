@@ -9,6 +9,7 @@
       "vitest": ["./hetu/node_modules/vitest/dist/index.d.ts"],
       "@codemirror/language": ["./hetu/node_modules/@codemirror/language/dist/index.d.ts", "./hetu/node_modules/@codemirror/language/dist/index.js"],
       "@codemirror/state": ["./hetu/node_modules/@codemirror/state/dist/index.d.ts", "./hetu/node_modules/@codemirror/state/dist/index.js"],
+      "@codemirror/view": ["./hetu/node_modules/@codemirror/view/dist/index.d.ts"],
       "@lezer/common": ["./hetu/node_modules/@lezer/common/dist/index.d.ts", "./hetu/node_modules/@lezer/common/dist/index.js"],
       "@lezer/markdown": ["./hetu/node_modules/@lezer/markdown/dist/index.d.ts", "./hetu/node_modules/@lezer/markdown/dist/index.js"]
     },
