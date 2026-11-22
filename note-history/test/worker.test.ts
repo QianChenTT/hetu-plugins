@@ -213,7 +213,7 @@ describe('the git worker', () => {
     await fake.luoshu.write('n/a.md', 'from the disk', { outside: true })
     await until(async () => (await log(fake)).length === 1)
     const [commit] = await log(fake)
-    expect(commit).toMatchObject({ message: MESSAGES.outside, committer: 'git', author: 'git' })
+    expect(commit).toMatchObject({ message: MESSAGES.outside, committer: 'note-history', author: 'note-history' })
     expect(await textAt(fake, 'n/a.md', commit!.commit)).toBe('from the disk')
     expect(made.committer!.waiting()).toEqual([])
   })
@@ -240,7 +240,7 @@ describe('the git worker', () => {
       await until(async () => (await log(fake)).length === 2)
       await tick(30)
       expect(unhandled).toEqual([])
-      expect(console.error).toHaveBeenCalledWith('git: a task threw', expect.any(TypeError))
+      expect(console.error).toHaveBeenCalledWith('note-history: a task threw', expect.any(TypeError))
     } finally {
       process.off('unhandledRejection', heardUnhandled)
       quiet.mockRestore()

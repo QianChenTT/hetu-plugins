@@ -400,7 +400,7 @@ describe('a throw that is no refusal', () => {
       },
     })
   }
-  const logged = () => expect(console.error).toHaveBeenCalledWith('git: a task threw', expect.any(TypeError))
+  const logged = () => expect(console.error).toHaveBeenCalledWith('note-history: a task threw', expect.any(TypeError))
 
   it('in a draw or a list of the open notes is logged and leaves the plugin running', async () => {
     const { fake } = core()
@@ -417,7 +417,7 @@ describe('a throw that is no refusal', () => {
     const { fake, drawer } = core()
     await commit(fake, 'n/a.md', 'one')
     await fake.start(wrapped(ctx => ({ history: { ...ctx.history, log: broken } })))
-    const calls = () => vi.mocked(console.error).mock.calls.filter(([text]) => text === 'git: a task threw').length
+    const calls = () => vi.mocked(console.error).mock.calls.filter(([text]) => text === 'note-history: a task threw').length
     const a = drawer.openNote('n/a.md', 'one')
     await until(() => calls() === 1)
     drawer.openNote('n/b.md', 'two')
@@ -455,6 +455,6 @@ describe('a throw that is no refusal', () => {
     click(drawer, `c${oldest!.commit}`)
     await tick(100)
     expect(unhandled).toEqual([])
-    expect(vi.mocked(console.error).mock.calls.filter(([text]) => text === 'git: a task threw')).toHaveLength(2)
+    expect(vi.mocked(console.error).mock.calls.filter(([text]) => text === 'note-history: a task threw')).toHaveLength(2)
   })
 })

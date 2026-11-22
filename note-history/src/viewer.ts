@@ -12,7 +12,7 @@ const MAX_RELOAD_MS = 1000
 
 // The git view of one run: the note open in the editor that it shows, last opened unless the human picks another of the
 // open notes, its commits through history.log and a picked commit's text through history.read. Restore is an edit in
-// the editor, which the human saves, so nothing it does reaches the disk and the save names git as onBehalf
+// the editor, which the human saves, so nothing it does reaches the disk and the save names note-history as onBehalf
 export class Viewer {
   private readonly ctx: Ctx
   private readonly committer: Pick<Committer, 'parked' | 'watch'>

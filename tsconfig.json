@@ -13,6 +13,6 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["build.ts", "vitest.config.ts", "test", "file-explorer", "git"],
+  "include": ["build.ts", "vitest.config.ts", "test", "file-explorer", "note-history"],
   "exclude": ["**/dist"]
 }

@@ -14,7 +14,7 @@ describe('the git view\'s manifest', () => {
   it('asks for exactly the git view\'s grant and nothing else', async () => {
     const declared = JSON.parse(await readFile(path.join(root, 'hetu-plugin.json'), 'utf8')) as Record<string, unknown>
     expect(declared).toEqual({
-      id: 'git',
+      id: 'note-history',
       name: 'Git',
       version: '0.1.0',
       api: `^${API_VERSION}`,
