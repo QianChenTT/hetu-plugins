@@ -1,0 +1,140 @@
+import type { BusEvent, PluginContext } from '@hetu/sdk'
+import { type Cause, type Commit, changed, dropped, due, type Held, none, outside, type Pending, start, type Step, stop, wake } from './batch.ts'
+
+// The key the notes that wait are kept under in the plugin's storage
+const PENDING = 'pending'
+
+// Each commit's message, by why it was made
+export const MESSAGES: Record<Cause, string> = {
+  quiet: 'Edited in hetu',
+  outside: 'Changed outside hetu',
+  stop: 'Edited in hetu, committed at stop',
+  start: 'Edited in hetu before the last stop',
+  dropped: 'Edited in hetu, committed after missed events',
+}
+
+// The time now and a callback once ms pass, which a test moves by hand. after gives back a function that cancels it
+export type Clock = { now(): number, after(ms: number, fn: () => void): () => void }
+
+const realClock: Clock = {
+  now: () => Date.now(),
+  after: (ms, fn) => {
+    const timer = setTimeout(fn, ms)
+    return () => clearTimeout(timer)
+  },
+}
+
+// held says whether a lock holds a note now. Always false until the lock step asks lock.held
+export type CommitterOptions = { clock?: Clock, held?: Held }
+
+type Ctx = Pick<PluginContext, 'events' | 'history' | 'storage' | 'onStop' | 'try'>
+
+// The git view's worker: hears the luoshu, keeps what waits in its storage and commits through history, one commit
+// after another
+export class Committer {
+  private readonly ctx: Ctx
+  private readonly clock: Clock
+  private readonly held: Held
+  private pending: Pending = none
+  // Every note heard of in this run or kept from the last, which events.dropped commits
+  private readonly known = new Set<string>()
+  // Commits queued or in flight. Their paths are saved with what waits, so a crash before history answers loses none
+  private readonly outstanding = new Set<Commit>()
+  private committing: Promise<void> = Promise.resolve()
+  private saving: Promise<void> = Promise.resolve()
+  // The list storage holds, null until the first save
+  private lastSaved: string | null = null
+  private cancel: (() => void) | null = null
+  private stopping = false
+
+  constructor(ctx: Ctx, options: CommitterOptions = {}) {
+    this.ctx = ctx
+    this.clock = options.clock ?? realClock
+    this.held = options.held ?? (() => false)
+  }
+
+  // The notes that wait, in name order
+  waiting(): string[] {
+    return [...this.pending.keys()].sort()
+  }
+
+  // What was kept goes first and the subscription after, so no change heard is lost to the start step's pending
+  async start(): Promise<void> {
+    this.ctx.onStop(() => this.stop())
+    const kept = await this.ctx.try(this.ctx.storage.get({ key: PENDING }))
+    const step = start(kept.ok ? kept.value : null, this.clock.now(), this.held)
+    for (const path of [...step.pending.keys(), ...step.commits.flatMap(commit => commit.paths)]) this.known.add(path)
+    this.apply(step)
+    await this.ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => this.heard(event), {
+      onResync: () => this.apply(dropped(this.pending, this.known, this.clock.now(), this.held)),
+    })
+  }
+
+  private heard(event: BusEvent): void {
+    const { path } = event
+    if (path === undefined) return
+    this.known.add(path)
+    if (event.topic === 'luoshu.outside') this.apply(outside(this.pending, [path]))
+    else this.apply({ pending: changed(this.pending, path, this.clock.now()), commits: [] })
+  }
+
+  // A step made from the set as it is now replaces it before any await, so no change heard meanwhile is lost
+  private apply(step: Step): void {
+    this.pending = step.pending
+    for (const commit of step.commits) {
+      this.outstanding.add(commit)
+      this.committing = this.committing.then(() => this.commit(commit))
+    }
+    this.arm()
+    this.save()
+  }
+
+  // One timer, for the note due first. None once stopping, when what is left waits for the next start
+  private arm(): void {
+    this.cancel?.()
+    this.cancel = null
+    const at = wake(this.pending)
+    if (at === null || this.stopping) return
+    this.cancel = this.clock.after(Math.max(0, at - this.clock.now()), () => {
+      this.cancel = null
+      this.apply(due(this.pending, this.clock.now(), this.held))
+    })
+  }
+
+  // A failed commit's paths wait again, QUIET_MS from now, but one a change heard since already put back
+  private async commit(commit: Commit): Promise<void> {
+    const made = await this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
+    this.outstanding.delete(commit)
+    if (made?.ok !== true) {
+      for (const path of commit.paths) if (!this.pending.has(path)) this.pending = changed(this.pending, path, this.clock.now())
+      this.arm()
+    }
+    this.save()
+  }
+
+  // Saves go one after another, each writing the set as it is then, so one that finds it saved already writes nothing
+  private save(): void {
+    this.saving = this.saving.then(() => this.write())
+  }
+
+  private async write(): Promise<void> {
+    const value = [...new Set([...this.pending.keys(), ...[...this.outstanding].flatMap(commit => commit.paths)])].sort()
+    const text = JSON.stringify(value)
+    if (text === this.lastSaved) return
+    const set = await this.ctx.try(this.ctx.storage.set({ key: PENDING, value })).catch(() => null)
+    if (set?.ok === true) this.lastSaved = text
+  }
+
+  // Every note that waits is committed but a held one. A held note and a failed commit's paths stay in storage for the
+  // next start. A commit an outside change queues meanwhile is waited for too
+  private async stop(): Promise<void> {
+    this.stopping = true
+    this.apply(stop(this.pending, this.clock.now(), this.held))
+    let last: Promise<void>
+    do {
+      last = this.committing
+      await last
+      await this.saving
+    } while (last !== this.committing)
+  }
+}

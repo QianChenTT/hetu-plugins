@@ -1,0 +1,232 @@
+import path from 'node:path'
+import { definePlugin, type PluginContext } from '@hetu/sdk'
+import { type FakeCore, fakeCore, type FakeCoreOptions } from '@hetu/sdk/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
+import { QUIET_MS } from '../src/batch.ts'
+import { type Clock, Committer, type CommitterOptions, MESSAGES } from '../src/committer.ts'
+
+const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
+// The tester's grant to read history, for log and read
+const reader = () => [{ type: 'history' as const, access: 'read' as const, paths: ['**'] }]
+
+// Time a test moves by hand: a callback runs once the time passes its due
+class TestClock implements Clock {
+  at = 0
+  private timers: { due: number, fn: () => void }[] = []
+
+  now(): number {
+    return this.at
+  }
+
+  after(ms: number, fn: () => void): () => void {
+    const timer = { due: this.at + ms, fn }
+    this.timers.push(timer)
+    return () => { this.timers = this.timers.filter(other => other !== timer) }
+  }
+
+  advance(ms: number): void {
+    this.at += ms
+    const ready = this.timers.filter(timer => timer.due <= this.at)
+    this.timers = this.timers.filter(timer => timer.due > this.at)
+    for (const timer of ready) timer.fn()
+  }
+}
+
+const cores: FakeCore[] = []
+afterEach(async () => {
+  for (const made of cores.splice(0)) await made.close()
+})
+
+function core(options: Omit<FakeCoreOptions, 'manifest'> = {}): FakeCore {
+  const fake = fakeCore({ manifest, ...options })
+  cores.push(fake)
+  return fake
+}
+
+const tick = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
+
+async function until(check: () => boolean | Promise<boolean>, ms = 3000): Promise<void> {
+  for (let waited = 0; !(await check()); waited += 10) {
+    if (waited > ms) throw new Error('nothing arrived in time')
+    await tick(10)
+  }
+}
+
+// The git worker on its own clock, with history.commit swapped when the test names one
+type Commit = PluginContext['history']['commit']
+function plugin(options: CommitterOptions & { commit?: (real: Commit) => Commit } = {}) {
+  const made: { committer: Committer | null } = { committer: null }
+  const spec = definePlugin({
+    start: ctx => {
+      const used = options.commit === undefined ? ctx : { ...ctx, history: { ...ctx.history, commit: options.commit(ctx.history.commit) } }
+      made.committer = new Committer(used, options)
+      return made.committer.start()
+    },
+  })
+  return { spec, made }
+}
+
+// The commits that changed anything under n, newest first
+async function log(fake: FakeCore, under = 'n'): Promise<HistoryCommit[]> {
+  const reply = await fake.call('history.log', { path: under }, { grants: reader() })
+  if (!reply.ok) throw new Error(`log refused: ${reply.refusal.code}`)
+  return (reply.result as { commits: HistoryCommit[] }).commits
+}
+
+async function textAt(fake: FakeCore, note: string, commit: string): Promise<string> {
+  const reply = await fake.call('history.read', { path: note, commit }, { grants: reader() })
+  if (!reply.ok) throw new Error(`read refused: ${reply.refusal.code}`)
+  return (reply.result as { text: string }).text
+}
+
+async function heard(made: { committer: Committer | null }, note: string): Promise<void> {
+  await until(() => made.committer?.waiting().includes(note) === true)
+}
+
+describe('the git worker', () => {
+  it('makes one commit of a burst, 30 s after its last change', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    const { spec, made } = plugin({ clock })
+    await fake.start(spec)
+    await fake.luoshu.write('n/a.md', 'one')
+    await heard(made, 'n/a.md')
+    clock.advance(10_000)
+    await fake.luoshu.write('n/a.md', 'two')
+    await fake.luoshu.write('n/b.md', 'three')
+    await heard(made, 'n/b.md')
+    clock.advance(QUIET_MS - 1)
+    await tick(30)
+    expect(await log(fake)).toEqual([])
+    clock.advance(1)
+    await until(async () => (await log(fake)).length === 1)
+    const [commit] = await log(fake)
+    expect(commit!.message).toBe(MESSAGES.quiet)
+    expect(await textAt(fake, 'n/a.md', commit!.commit)).toBe('two')
+    expect(await textAt(fake, 'n/b.md', commit!.commit)).toBe('three')
+    expect(made.committer!.waiting()).toEqual([])
+    await until(() => JSON.stringify(fake.stored('storage', 'pending')) === '[]')
+  })
+
+  it('commits a change from outside hetu at once and names the plugin as the committer', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    const { spec, made } = plugin({ clock })
+    await fake.start(spec)
+    await fake.luoshu.write('n/a.md', 'mine')
+    await heard(made, 'n/a.md')
+    await fake.luoshu.write('n/a.md', 'from the disk', { outside: true })
+    await until(async () => (await log(fake)).length === 1)
+    const [commit] = await log(fake)
+    expect(commit).toMatchObject({ message: MESSAGES.outside, committer: 'git', author: 'git' })
+    expect(await textAt(fake, 'n/a.md', commit!.commit)).toBe('from the disk')
+    expect(made.committer!.waiting()).toEqual([])
+  })
+
+  it('keeps a failed commit\'s paths and commits them on the next try', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    let tries = 0
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        tries++
+        if (tries === 1) throw new Error('history is down')
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    await fake.luoshu.write('n/a.md', 'kept')
+    await heard(made, 'n/a.md')
+    clock.advance(QUIET_MS)
+    await until(() => tries === 1 && made.committer!.waiting().includes('n/a.md'))
+    await until(() => JSON.stringify(fake.stored('storage', 'pending')) === '["n/a.md"]')
+    expect(await log(fake)).toEqual([])
+    clock.advance(QUIET_MS)
+    await until(async () => (await log(fake)).length === 1)
+    expect(tries).toBe(2)
+  })
+
+  it('keeps a change heard while the note\'s commit was in flight', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    let tries = 0
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        tries++
+        if (tries === 1) await held
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    await fake.luoshu.write('n/a.md', 'one')
+    await heard(made, 'n/a.md')
+    clock.advance(QUIET_MS)
+    await until(() => tries === 1)
+    // A commit in flight stays in storage, so a crash before history answers loses nothing
+    await tick(30)
+    expect(made.committer!.waiting()).toEqual([])
+    expect(fake.stored('storage', 'pending')).toEqual(['n/a.md'])
+    await fake.luoshu.write('n/a.md', 'two')
+    await heard(made, 'n/a.md')
+    release()
+    await until(async () => (await log(fake)).length === 1)
+    await tick(30)
+    expect(made.committer!.waiting()).toEqual(['n/a.md'])
+    // history read the note as it was when the commit ran, so the second commit finds nothing new and writes nothing
+    clock.advance(QUIET_MS)
+    await until(() => tries === 2 && made.committer!.waiting().length === 0)
+    expect(await log(fake)).toHaveLength(1)
+  })
+
+  it('flushes at stop', async () => {
+    const fake = core()
+    const { spec, made } = plugin({ clock: new TestClock() })
+    await fake.start(spec)
+    await fake.luoshu.write('n/a.md', 'one')
+    await heard(made, 'n/a.md')
+    await fake.stop()
+    const commits = await log(fake)
+    expect(commits.map(commit => commit.message)).toEqual([MESSAGES.stop])
+    expect(fake.stored('storage', 'pending')).toEqual([])
+  })
+
+  it('commits at start what waited when it stopped', async () => {
+    const fake = core()
+    // A note held at stop waits in storage for the next start
+    const first = plugin({ clock: new TestClock(), held: () => true })
+    await fake.start(first.spec)
+    await fake.luoshu.write('n/a.md', 'one')
+    await fake.luoshu.write('n/b.md', 'two')
+    await heard(first.made, 'n/b.md')
+    await fake.stop()
+    expect(await log(fake)).toEqual([])
+    expect(fake.stored('storage', 'pending')).toEqual(['n/a.md', 'n/b.md'])
+    const second = plugin({ clock: new TestClock() })
+    await fake.start(second.spec)
+    await until(async () => (await log(fake)).length === 1)
+    expect((await log(fake))[0]!.message).toBe(MESSAGES.start)
+    await until(() => JSON.stringify(fake.stored('storage', 'pending')) === '[]')
+  })
+
+  it('commits every note it knows of on events.dropped', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    const { spec } = plugin({ clock })
+    await fake.start(spec)
+    const notes = ['n/a.md', 'n/b.md', 'n/c.md']
+    for (const note of notes) {
+      await fake.luoshu.write(note, 'one', { outside: true })
+      await until(async () => (await log(fake, note)).length === 1)
+    }
+    // One credit, so the events after the first of a burst are dropped and events.dropped follows
+    fake.limits.eventCredits = 1
+    await Promise.all(notes.map(note => fake.luoshu.write(note, 'two')))
+    await until(async () => (await log(fake)).some(commit => commit.message === MESSAGES.dropped))
+    for (const note of notes) expect(await textAt(fake, note, (await log(fake, note))[0]!.commit)).toBe('two')
+  })
+})
