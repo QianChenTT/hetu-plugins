@@ -102,7 +102,7 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     run: (agent, args) => agent.history.log({ path: text(args, 'path'), ...(args.limit === undefined ? {} : { limit: args.limit as number }) }),
   },
   lease_notes: {
-    description: 'Lease notes for this agent alone: until the lease ends no other agent or plugin and not the human\'s editor writes, removes or moves them, unless the human takes one over in hetu. paths are the notes\' exact paths, up to 64, leased all or none. minutes is how long, 10 when left out and at most 30, a longer time cut to 30. Answers granted with the minutes and until, the time it ends. Lease the same notes again before then to renew. A note another holder leases answers locked. Leasing needs lock from the human, which request_access asks for',
+    description: 'Lease notes for this agent alone: until the lease ends no other agent or plugin and not the human\'s editor writes, removes or moves them, unless the human takes one over in hetu. paths are the notes\' exact paths, up to 64, leased all or none. minutes is how long, 10 when left out and at most 30, a longer time cut to 30. Answers granted with the minutes and until, the time it ends. To renew, lease the same notes again: the lease then ends minutes from that call, sooner than before when fewer are named. A note another holder leases answers locked. Leasing needs lock from the human, which request_access asks for',
     params: {
       paths: exactPaths,
       minutes: { type: 'integer', description: 'How long the lease lasts, 10 when left out and at most 30', minimum: 1, optional: true },

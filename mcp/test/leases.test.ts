@@ -157,6 +157,17 @@ describe('lease_notes and release_notes', () => {
     expect(await write(fake, 2, 'projects/c.md')).toBe('written')
   })
 
+  it('ends a lease taken again its minutes from then, sooner than before when fewer are named', async () => {
+    const { fake, clock } = await started()
+    expect(await lease(fake, 1, { paths: ['projects/a.md'], minutes: 30 })).toEqual(granted(30, 'projects/a.md'))
+    clock.now = MINUTE
+    expect(await lease(fake, 1, { paths: ['projects/a.md'] })).toEqual(granted(10, 'projects/a.md'))
+    clock.now = 11 * MINUTE - 1
+    expect(await write(fake, 2, 'projects/a.md')).toBe(WRITE_LOCKED)
+    clock.now = 11 * MINUTE
+    expect(await write(fake, 2, 'projects/a.md')).toBe('written')
+  })
+
   it('lets a quiet agent\'s lease run out on the lock\'s clock', async () => {
     const { fake, clock } = await started()
     expect(await lease(fake, 1, { paths: ['projects/a.md'] })).toEqual(granted(10, 'projects/a.md'))
