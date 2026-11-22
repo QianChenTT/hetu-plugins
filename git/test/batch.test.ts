@@ -87,6 +87,13 @@ describe('what the git view commits and when', () => {
     expect([...restored(['a.md', 'a.md'], 0).keys()]).toEqual(['a.md'])
   })
 
+  // One path history.commit refuses would refuse the whole commit, at every start
+  it('restores what it kept without a path the contract refuses', () => {
+    const kept = ['.obsidian/a.md', `${'x'.repeat(510)}.md`, 'b.md', 'c/.github/d.md']
+    expect([...restored(kept, 0).keys()]).toEqual(['b.md'])
+    expect(start(kept, 60 * s, free).commits).toEqual([{ paths: ['b.md'], cause: 'start' }])
+  })
+
   it('commits everything it knows of when events were dropped, a held note left waiting', () => {
     const pending = changes(['a.md', 0], ['b.md', 0])
     const step = dropped(pending, ['c.md', 'd.md', 'a.md'], 5 * s, heldOnly('d.md'))
@@ -103,6 +110,26 @@ describe('what the git view commits and when', () => {
     expect(paths(step.commits).flat()).toEqual(many)
     expect(outside(none, many).commits.map(commit => commit.paths.length)).toEqual([64, 1])
     expect(stop(pending, 0, free).commits.map(commit => commit.paths.length)).toEqual([64, 1])
+  })
+
+  it('makes exactly 64 paths one commit of 64', () => {
+    const many = Array.from({ length: 64 }, (_, i) => `n${String(i).padStart(2, '0')}.md`)
+    const pending = many.reduce((waiting, path) => changed(waiting, path, 0), none)
+    expect(due(pending, QUIET_MS, free).commits).toEqual([{ paths: many, cause: 'quiet' }])
+    expect(outside(none, many).commits).toEqual([{ paths: many, cause: 'outside' }])
+    expect(stop(pending, 0, free).commits).toEqual([{ paths: many, cause: 'stop' }])
+  })
+
+  it('makes no commit at stop with nothing waiting', () => {
+    const step = stop(none, 0, free)
+    expect(step.commits).toEqual([])
+    expect(step.pending.size).toBe(0)
+  })
+
+  it('commits a path named twice in one outside change once', () => {
+    const step = outside(changes(['a.md', 0], ['c.md', 0]), ['b.md', 'a.md', 'b.md', 'a.md'])
+    expect(step.commits).toEqual([{ paths: ['a.md', 'b.md'], cause: 'outside' }])
+    expect([...step.pending.keys()]).toEqual(['c.md'])
   })
 
   it('leaves what it was given as it was', () => {

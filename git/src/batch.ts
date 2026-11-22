@@ -1,5 +1,9 @@
 // What the git view commits and when, as pure functions over what waits. No hetu call here: the worker calls history
 // with the commits they give and keeps what waits in its storage
+// A step takes each committed path out of pending before history.commit answers. So the caller puts a failed commit's
+// paths back and never writes back a step's pending once a change came in after it
+
+import { actionPathProblem } from '../../hetu/core/api/actions.ts'
 
 // A note is committed this long after its last change, so a burst of saves makes one commit
 export const QUIET_MS = 30_000
@@ -93,8 +97,9 @@ export function saved(pending: Pending): string[] {
   return [...pending.keys()].sort()
 }
 
-// The paths kept, due now. Anything but a list of strings is read as nothing waiting
+// The paths kept, due now. Anything but a list of strings is read as nothing waiting. A path the contract's own check
+// refuses is dropped, as history.commit refuses a whole commit for one such path
 export function restored(kept: unknown, now: number): Pending {
   if (!Array.isArray(kept) || !kept.every(path => typeof path === 'string')) return none
-  return new Map(kept.map(path => [path, now]))
+  return new Map(kept.filter(path => actionPathProblem(path) === null).map(path => [path, now]))
 }
