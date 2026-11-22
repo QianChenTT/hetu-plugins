@@ -111,15 +111,18 @@ export class Viewer {
     const instance = this.note
     const picked = this.picked
     if (instance === null || picked === null) return
+    let refused: Refused | null = null
     try {
       const now = await this.ctx.editor.read(instance)
       await this.ctx.editor.edit(instance, now.version, [[now.text.length, ...picked.atCommit.split('\n')]])
-      this.picked = { ...picked, inEditor: picked.atCommit }
-      this.status = 'Restored in the editor, save to keep it'
     } catch (err) {
       if (!(err instanceof Refused)) throw err
-      this.status = `Restore refused: ${err.code}`
+      refused = err
     }
+    // A note picked meanwhile is shown as it is, with no word of the first note's restore
+    if (this.note !== instance) return
+    if (refused === null) this.picked = { ...picked, inEditor: picked.atCommit }
+    this.status = refused === null ? 'Restored in the editor, save to keep it' : `Restore refused: ${refused.code}`
     await this.draw()
   }
 

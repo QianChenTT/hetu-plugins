@@ -222,6 +222,30 @@ describe('the git view', () => {
     expect(await log(fake, 'n/a.md')).toHaveLength(2)
   })
 
+  // The human may pick another note while a restore's edit is on its way. The restored text is the first note's
+  it('leaves a note picked during a restore with no commit picked', async () => {
+    const { fake, drawer } = core()
+    await commit(fake, 'n/a.md', 'a old')
+    await commit(fake, 'n/a.md', 'a now')
+    await commit(fake, 'n/b.md', 'b now')
+    await fake.start(git())
+    const b = drawer.openNote('n/b.md', 'b now')
+    drawer.openNote('n/a.md', 'a now')
+    await until(() => rows(drawer).length === 2)
+    const [, oldest] = await log(fake, 'n/a.md')
+    click(drawer, `c${oldest!.commit}`)
+    await until(() => find(drawer, 'restore') !== undefined)
+    const release = drawer.delay('editor.edit')
+    click(drawer, 'restore')
+    await tick(50)
+    drawer.emit({ topic: 'view.event', instance: instance(drawer), node: 'note', type: 'change', value: b })
+    await until(() => rows(drawer).length === 1)
+    release()
+    await tick(100)
+    expect(find(drawer, 'restore')).toBeUndefined()
+    expect(textOf(find(drawer, 'status'))).toBeUndefined()
+  })
+
   it('restores nothing on a note it can\'t edit and says why', async () => {
     const { fake, drawer } = core({ ...declared, capabilities: declared.capabilities.filter(granted => (granted as { type: string }).type !== 'ui.edit') })
     await commit(fake, 'n/a.md', 'old text')
