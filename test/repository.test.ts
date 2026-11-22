@@ -1,9 +1,19 @@
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const root = path.join(import.meta.dirname, '..')
 const read = async (file: string) => (await readFile(path.join(root, file), 'utf8')).replaceAll('\r\n', '\n')
+
+// Each plugin's folder, found as build.ts finds them: a folder at the root holding a hetu-plugin.json
+async function plugins(): Promise<string[]> {
+  const found: string[] = []
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === 'hetu' || entry.name.startsWith('.') || entry.name === 'node_modules') continue
+    if ((await readdir(path.join(root, entry.name))).includes('hetu-plugin.json')) found.push(entry.name)
+  }
+  return found.sort()
+}
 
 describe('the repository', () => {
   // Installed as a dependency it runs nothing and pulls nothing: npm runs these scripts of a package it installs, and
@@ -24,5 +34,22 @@ describe('the repository', () => {
 
   it('keeps line endings LF on every system', async () => {
     expect(await read('.gitattributes')).toBe('* text=auto eol=lf\n')
+  })
+
+  it('holds the file explorer and the note history as its plugins', async () => {
+    expect(await plugins()).toEqual(['file-explorer', 'note-history'])
+  })
+
+  it('names each plugin\'s folder as the plugin\'s id', async () => {
+    for (const folder of await plugins()) {
+      const declared = JSON.parse(await read(path.join(folder, 'hetu-plugin.json'))) as { id: unknown }
+      expect(declared.id, folder).toBe(folder)
+    }
+  })
+
+  // A folder left out of include is never typechecked, and tsc says nothing of an include that names no folder
+  it('typechecks every plugin', async () => {
+    const config = JSON.parse(await read('tsconfig.json')) as { include: string[] }
+    for (const folder of await plugins()) expect(config.include, folder).toContain(folder)
   })
 })
