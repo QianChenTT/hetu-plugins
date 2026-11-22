@@ -109,6 +109,12 @@ describe('the pack', () => {
     await expect(packedFiles(folder, 'one')).rejects.toThrow('one/dist/linked is not a plain file or folder')
   })
 
+  it('refuses a dist that is itself a link, never packing what it leads to', async () => {
+    const folder = await tree({ 'one/hetu-plugin.json': '{"id":"one"}', 'elsewhere/worker.js': 'outside' })
+    await symlink(path.join(folder, 'elsewhere'), path.join(folder, 'one', 'dist'), 'junction')
+    await expect(packedFiles(folder, 'one')).rejects.toThrow('one/dist is not a plain folder')
+  })
+
   it('zips each file deflated under its UTF-8 name, the same bytes for the same files', () => {
     const files = [
       { name: 'one/dist/worker.js', data: Buffer.from('x'.repeat(1000)) },

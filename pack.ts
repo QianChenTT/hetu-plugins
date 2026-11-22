@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
 
@@ -38,10 +38,13 @@ export async function packedFiles(root: string, folder: string): Promise<Packed[
   const manifest = await readFile(path.join(root, folder, 'hetu-plugin.json'))
   const id = (JSON.parse(manifest.toString('utf8')) as { id?: unknown }).id
   if (id !== folder) throw new Error(`${folder} holds the plugin ${String(id)}, not one named by its folder`)
-  const dist = await filesUnder(root, `${folder}/dist`).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return []
+  // dist itself is looked at without following it, as filesUnder looks at each entry inside it
+  const found = await lstat(path.join(root, folder, 'dist')).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null
     throw error
   })
+  if (found !== null && !found.isDirectory()) throw new Error(`${folder}/dist is not a plain folder`)
+  const dist = found === null ? [] : await filesUnder(root, `${folder}/dist`)
   if (dist.length === 0) throw new Error(`${folder} has no dist, so it was never built`)
   const files = await Promise.all(dist.map(async name => ({ name, data: await readFile(path.join(root, name)) })))
   return [...files, { name: `${folder}/hetu-plugin.json`, data: manifest }]
