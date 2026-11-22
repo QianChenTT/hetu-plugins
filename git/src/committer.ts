@@ -71,8 +71,8 @@ export class Committer {
   private readonly clock: Clock
   private readonly held: Held
   private pending: Pending = none
-  // Every note heard of in this run or kept from the last, which events.dropped commits. A note history refuses for good
-  // stays here alone until its next change
+  // Every note heard of in this run or kept from the last, which events.dropped commits. A note history refused for good
+  // is in it too, so events.dropped tries it again, as the change missed may be the one it waits for
   private readonly heardOf = new Set<string>()
   // Commits queued or in flight. Their paths are saved with what waits, so a crash before history answers loses none
   private readonly outstanding = new Set<Commit>()

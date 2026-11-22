@@ -326,6 +326,30 @@ describe('the git worker', () => {
     await until(async () => (await log(fake)).some(commit => commit.message === MESSAGES.dropped))
     for (const note of notes) expect(await textAt(fake, note, (await log(fake, note))[0]!.commit)).toBe('two')
   })
+  // A missed change may be the one a note history left out was waiting for, so events.dropped tries that note too
+  it('tries a note history left out again on events.dropped', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    const sent: [string, string[]][] = []
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        sent.push([args.message, [...args.paths]])
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
+    await heard(made, 'n/big.md')
+    clock.advance(QUIET_MS)
+    await until(() => made.committer!.parked('n/big.md') === 'too large')
+    fake.limits.eventCredits = 1
+    await Promise.all(['n/a.md', 'n/b.md', 'n/big.md'].map(note => fake.luoshu.write(note, 'small now')))
+    await until(async () => (await log(fake, 'n/big.md')).length === 1)
+    expect(sent.some(([message, paths]) => message === MESSAGES.dropped && paths.includes('n/big.md'))).toBe(true)
+    await until(() => made.committer!.parked('n/big.md') === null)
+  })
+
   it('commits the rest of a batch past a note over the cap and leaves that note until it changes', async () => {
     const fake = core()
     const clock = new TestClock()
