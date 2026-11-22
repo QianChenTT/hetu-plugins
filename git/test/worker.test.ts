@@ -408,6 +408,21 @@ describe('the git worker', () => {
     expect(made.committer!.waiting()).toEqual([])
   })
 
+  it('commits the rest of a full batch past two notes over the cap and leaves each with its reason', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    const { spec, made } = plugin({ clock })
+    await fake.start(spec)
+    const notes = Array.from({ length: 64 }, (_, n) => `n/${String(n).padStart(2, '0')}.md`)
+    const big = [notes[5]!, notes[40]!]
+    for (const note of notes) await fake.luoshu.write(note, big.includes(note) ? 'x'.repeat(17 * MiB) : note)
+    await heard(made, notes.at(-1)!)
+    clock.advance(QUIET_MS)
+    await until(() => big.every(note => made.committer!.parked(note) === 'too large'))
+    await until(async () => (await Promise.all(notes.map(note => log(fake, note)))).filter(commits => commits.length === 1).length === 62)
+    expect(made.committer!.waiting()).toEqual([])
+  })
+
   it('splits a commit over the call\'s total cap until each part fits', async () => {
     const fake = core()
     const clock = new TestClock()
