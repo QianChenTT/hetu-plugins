@@ -4,6 +4,7 @@ import { definePlugin, type UiNode } from '@hetu/sdk'
 import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
+import { parseDrawerCall } from '../../hetu/core/api/ui.ts'
 import { QUIET_MS } from '../src/batch.ts'
 import { type Clock, Committer } from '../src/committer.ts'
 import { viewOf } from '../src/view.ts'
@@ -182,6 +183,14 @@ describe('the git view', () => {
     expect(drawer.text(note)).toBe('typed')
   })
 
+  // A pick takes at most 200 options, so 201 open notes make a tree the drawer refuses whole
+  it('says so when the drawer refuses a draw, rather than stop updating', async () => {
+    const { fake, drawer } = core()
+    await fake.start(git())
+    for (let n = 0; n <= 200; n++) drawer.openNote(`n/${n}.md`, 'text')
+    await until(() => textOf(find(drawer, 'status')) === 'Draw refused: invalid')
+  })
+
   // D-659: a note history refuses for good is told on that note until a change of it commits
   it('shows a note history never took as not in history with the reason, until a change of it commits', async () => {
     const { fake, drawer } = core()
@@ -234,5 +243,20 @@ describe('the texts the view shows', () => {
     expect(parts.join('')).toBe('a'.repeat(SHOWN - 1))
     expect(parts.filter(lone)).toEqual([])
     expect(cutLine(tree, 'old')).toBe('2 more characters left out')
+  })
+
+  // The bridge measures a draw call's plain data, the UTF-8 bytes of each string, against 1 MiB. Its JSON text, six
+  // characters a control character, is held to the same, as the SDK's weigh counts the larger of the two
+  it('cuts both sides further so the draw call stays under 1 MiB, by the bridge\'s measure and as JSON', () => {
+    const call = (tree: UiNode) => JSON.stringify({ v: 1, kind: 'call', id: 1, verb: 'view.draw', args: { instance: 'v1', ops: [{ op: 'tree', root: tree }] } })
+    const control = picked('\u0001'.repeat(SHOWN), '\u0001'.repeat(SHOWN))
+    expect(call(control).length).toBeLessThanOrEqual(MiB)
+    expect(parseDrawerCall(call(control))).not.toBeNull()
+    expect(cutLine(control, 'old')).toMatch(/^[0-9]+ more characters left out$/)
+    expect(cutLine(control, 'now')).toMatch(/^[0-9]+ more characters left out$/)
+    // Three bytes a unit, the most UTF-8 takes, still fits whole
+    const wide = picked('中'.repeat(SHOWN), '中'.repeat(SHOWN))
+    expect(parseDrawerCall(call(wide))).not.toBeNull()
+    expect(chunks(wide, 'now').join('')).toBe('中'.repeat(SHOWN))
   })
 })

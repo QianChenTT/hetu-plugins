@@ -1,6 +1,6 @@
 import { type PluginContext, Refused } from '@hetu/sdk'
 import type { Committer } from './committer.ts'
-import { type LogEntry, type Picked, viewOf } from './view.ts'
+import { type LogEntry, type Picked, refusedView, viewOf } from './view.ts'
 
 type Ctx = Pick<PluginContext, 'ui' | 'editor' | 'history' | 'try'>
 
@@ -101,9 +101,13 @@ export class Viewer {
     await this.draw()
   }
 
+  // A draw the drawer refuses leaves the view as it was, so a line saying why is drawn in its place
   private async draw(): Promise<void> {
     const parked = this.note === null ? null : this.committer.parked(this.notes.get(this.note) ?? '')
     const tree = viewOf({ notes: this.notes, note: this.note, commits: this.commits, picked: this.picked, parked, status: this.status })
-    for (const view of this.views) await this.ctx.try(this.ctx.ui.views.draw(view, tree))
+    for (const view of this.views) {
+      const drawn = await this.ctx.try(this.ctx.ui.views.draw(view, tree))
+      if (!drawn.ok) await this.ctx.try(this.ctx.ui.views.draw(view, refusedView(drawn.refused.code)))
+    }
   }
 }
