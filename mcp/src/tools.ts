@@ -72,7 +72,7 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
       const note = await agent.luoshu.read({ path: text(args, 'path') })
       if (note.version !== args.base_version) throw new Refused('stale', 'luoshu.read')
       // luoshu.read gives bytes that aren't UTF-8 as U+FFFD, which writing the text back would change outside the edit
-      if (note.text.includes('�')) throw new Unmet(NOT_TEXT)
+      if (note.text.includes('\uFFFD')) throw new Unmet(NOT_TEXT)
       const old = text(args, 'old_text')
       const at = note.text.indexOf(old)
       if (at === -1) throw new Unmet('Not found: old_text is not in the note')

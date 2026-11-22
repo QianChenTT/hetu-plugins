@@ -253,7 +253,7 @@ describe('edit_note', () => {
 
   // luoshu.read gives bytes that aren't UTF-8 as U+FFFD, so writing the text back would change them outside the edit
   it('answers a note holding U+FFFD as a tool error and writes nothing', async () => {
-    const agent = agentClient({ 'a.md': 'one two � three' })
+    const agent = agentClient({ 'a.md': 'one two \uFFFD three' })
     expect(await tool(agent, 'edit_note', edit())).toEqual({
       error: 'Not text: the note holds bytes hetu reads as U+FFFD, which an edit would overwrite. It can only be written whole with write_note',
     })
