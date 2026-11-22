@@ -141,7 +141,7 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     },
   },
   request_access: {
-    description: 'Ask the human in hetu to let this agent read, write, see the history of or lease notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes. write also asks to record the agent\'s writes in history. edit_note needs read as well as write. lock lets lease_notes lease them',
+    description: 'Ask the human in hetu to let this agent read, write, see the history of or lease notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes. write also asks to record the agent\'s writes in history. edit_note needs read as well as write. lock lets lease_notes lease them, which keeps others off a note while this agent writes it, so this agent needs write on it too',
     params: {
       access: { type: 'array', description: 'What to ask for', items: { type: 'string', enum: Object.keys(ASKED) }, minItems: 1, maxItems: 4 },
       paths: { type: 'array', description: 'The notes it covers, each a path or a pattern such as projects/**', items: { type: 'string' }, minItems: 1, maxItems: 8 },
