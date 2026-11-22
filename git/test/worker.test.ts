@@ -345,4 +345,67 @@ describe('the git worker', () => {
     expect(messages.filter(message => message === MESSAGES.dropped)).toHaveLength(1)
     for (const note of notes) expect(await textAt(fake, note, (await log(fake, note))[0]!.commit)).toBe('three')
   })
+  it('keeps the due time of a change heard while a commit that fails was in flight', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    let release = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let tries = 0
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        tries++
+        if (tries > 1) return real(args, options)
+        await gate
+        throw new Refused('timeout', 'history.commit')
+      },
+    })
+    await fake.start(spec)
+    await fake.luoshu.write('n/a.md', 'one')
+    await heard(made, 'n/a.md')
+    clock.advance(QUIET_MS)
+    await until(() => tries === 1)
+    // Due QUIET_MS after this change, not after the failure 10 s later
+    await fake.luoshu.write('n/a.md', 'two')
+    await heard(made, 'n/a.md')
+    clock.advance(10_000)
+    release()
+    await tick(30)
+    clock.advance(QUIET_MS - 10_000)
+    await tick(30)
+    expect(tries).toBe(2)
+    await until(async () => (await log(fake)).length === 1)
+  })
+
+  it('waits at stop for a change from outside hetu heard while the stop commit was in flight', async () => {
+    const fake = core()
+    const gates = new Map<string, () => void>()
+    const opened = new Map(Object.values(MESSAGES).map(message => [message, new Promise<void>(resolve => { gates.set(message, resolve) })]))
+    const messages: string[] = []
+    const { spec, made } = plugin({
+      clock: new TestClock(),
+      commit: real => async (args, options) => {
+        messages.push(args.message)
+        await opened.get(args.message)
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    await fake.luoshu.write('n/a.md', 'one')
+    await heard(made, 'n/a.md')
+    let stopped = false
+    const stopping = fake.stop().then(() => { stopped = true })
+    await until(() => messages.includes(MESSAGES.stop))
+    await fake.luoshu.write('n/b.md', 'from the disk', { outside: true })
+    await until(() => (fake.stored('storage', 'pending') as string[]).includes('n/b.md'))
+    gates.get(MESSAGES.stop)!()
+    await until(() => messages.includes(MESSAGES.outside))
+    // The stop commit is done and the outside one still in flight, so stop still waits
+    await tick(50)
+    expect(stopped).toBe(false)
+    gates.get(MESSAGES.outside)!()
+    await stopping
+    expect((await log(fake)).map(commit => commit.message)).toEqual([MESSAGES.outside, MESSAGES.stop])
+    expect(fake.stored('storage', 'pending')).toEqual([])
+  })
 })
