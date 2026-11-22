@@ -14,7 +14,7 @@ export const MESSAGES: Record<Cause, string> = {
   quiet: 'Edited in hetu',
   outside: 'Changed outside hetu',
   stop: 'Edited in hetu, committed at stop',
-  start: 'Edited in hetu before the last stop',
+  start: 'Edited in hetu, committed at start',
   dropped: 'Edited in hetu, committed after missed events',
 }
 
@@ -86,6 +86,8 @@ export class Committer {
   private readonly failures = new Map<string, number>()
   // Changes from outside hetu heard and not yet committed, gathered for OUTSIDE_MS. Saved with what waits
   private readonly outsideSoon = new Set<string>()
+  // Paths whose outside commit failed and wait to be tried again, which keep the outside message until the human edits
+  private readonly outsideAgain = new Set<string>()
   private outsideTimer: ReturnType<typeof setTimeout> | null = null
   private readonly watchers: (() => void)[] = []
   private committing: Promise<void> = Promise.resolve()
@@ -164,7 +166,10 @@ export class Committer {
     if (path === undefined) return
     this.heardOf.add(path)
     if (event.topic === 'luoshu.outside') this.outsideLater(path)
-    else this.apply({ pending: changed(this.pending, path, this.clock.now()), commits: [] })
+    else {
+      this.outsideAgain.delete(path)
+      this.apply({ pending: changed(this.pending, path, this.clock.now()), commits: [] })
+    }
   }
 
   // Once stopping, an outside change is committed at once, as stop waits for what is queued
@@ -187,9 +192,19 @@ export class Committer {
   // A step made from the set as it is now replaces it before any await, so no change heard meanwhile is lost
   private apply(step: Step): void {
     this.pending = step.pending
-    for (const commit of step.commits) this.queue(commit)
+    for (const commit of step.commits) for (const part of this.relabeled(commit)) this.queue(part)
     this.arm()
     this.save()
+  }
+
+  // A quiet commit's paths whose outside commit failed go in a commit of their own that says so
+  private relabeled(commit: Commit): Commit[] {
+    if (commit.cause !== 'quiet') return [commit]
+    const again = commit.paths.filter(path => this.outsideAgain.has(path))
+    if (again.length === 0) return [commit]
+    for (const path of again) this.outsideAgain.delete(path)
+    const rest = commit.paths.filter(path => !again.includes(path))
+    return [...(rest.length > 0 ? [{ paths: rest, cause: commit.cause }] : []), { paths: again, cause: 'outside' }]
   }
 
   private queue(commit: Commit): void {
@@ -239,7 +254,9 @@ export class Committer {
         for (const path of commit.paths) {
           if (tries >= TRIES) this.parkedFor.set(path, made === null ? 'failed' : why(made.refused))
           else this.parkedFor.delete(path)
-          if (!this.pending.has(path)) this.pending = changed(this.pending, path, this.clock.now())
+          if (this.pending.has(path)) continue
+          this.pending = changed(this.pending, path, this.clock.now())
+          if (commit.cause === 'outside') this.outsideAgain.add(path)
         }
         this.arm()
       }

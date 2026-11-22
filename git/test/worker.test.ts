@@ -177,6 +177,32 @@ describe('the git worker', () => {
     expect(first![0] - wrote).toBeLessThan(OUTSIDE_MS)
   })
 
+  it('keeps the outside message on a failed outside commit tried again and drops it once the human edits', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    let refusals = 1
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        if (refusals > 0) {
+          refusals--
+          throw new Refused('timeout', 'history.commit')
+        }
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    await fake.luoshu.write('n/a.md', 'from the disk', { outside: true })
+    await fake.luoshu.write('n/b.md', 'from the disk', { outside: true })
+    await until(() => refusals === 0 && made.committer!.waiting().length === 2)
+    await fake.luoshu.write('n/b.md', 'typed')
+    await heard(made, 'n/b.md')
+    clock.advance(QUIET_MS)
+    await until(async () => (await log(fake, 'n/a.md')).length === 1 && (await log(fake, 'n/b.md')).length === 1)
+    expect((await log(fake, 'n/a.md'))[0]!.message).toBe(MESSAGES.outside)
+    expect((await log(fake, 'n/b.md'))[0]!.message).toBe(MESSAGES.quiet)
+  })
+
   it('commits a change from outside hetu at once and names the plugin as the committer', async () => {
     const fake = core()
     const clock = new TestClock()
@@ -428,6 +454,17 @@ describe('the git worker', () => {
     clock.advance(QUIET_MS)
     await until(async () => (await log(fake, 'n/link.md')).length === 1)
     await until(() => made.committer!.parked('n/link.md') === null && made.committer!.waiting().length === 0)
+  })
+
+  // History shows these as each commit's message. start also takes what a crash or a failed stop commit left
+  it('words each commit by why it was made', () => {
+    expect(MESSAGES).toEqual({
+      quiet: 'Edited in hetu',
+      outside: 'Changed outside hetu',
+      stop: 'Edited in hetu, committed at stop',
+      start: 'Edited in hetu, committed at start',
+      dropped: 'Edited in hetu, committed after missed events',
+    })
   })
 
   it('names each refusal history may give as a reason storage keeps', () => {
