@@ -26,6 +26,11 @@ const ASK_REFUSED: Readonly<Record<string, string>> = Object.freeze({
 const path = { type: 'string', description: 'The note\'s path in the notes folder, such as projects/plan.md' } as const
 const exactPaths = { type: 'array', description: 'The notes\' exact paths, such as projects/plan.md', items: { type: 'string' }, minItems: 1, maxItems: 64 } as const
 
+// The lock takes a pattern or a folder as one literal name, which covers none of the notes under it, so a lease names
+// notes alone
+const GLOB = /[*?[\]{}]/u
+const NOT_EXACT = 'paths must be notes\' exact paths, with no * ? [ ] { } and no / at the end'
+
 const MINUTE = 60_000
 // The lock module's own cap, so a lease is never asked for longer than the lock holds one
 const MOST_MINUTES = 30
@@ -102,7 +107,7 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     run: (agent, args) => agent.history.log({ path: text(args, 'path'), ...(args.limit === undefined ? {} : { limit: args.limit as number }) }),
   },
   lease_notes: {
-    description: 'Lease notes for this agent alone: until the lease ends no other agent or plugin and not the human\'s editor writes, removes or moves them, unless the human takes one over in hetu. paths are the notes\' exact paths, up to 64, leased all or none. minutes is how long, 10 when left out and at most 30, a longer time cut to 30. Answers granted with the minutes and until, the time it ends. To renew, lease the same notes again: the lease then ends minutes from that call, sooner than before when fewer are named. A note another holder leases answers locked. Leasing needs lock from the human, which request_access asks for',
+    description: 'Lease notes for this agent alone: until the lease ends no other agent or plugin and not the human\'s editor writes, removes or moves them, unless the human takes one over in hetu. paths are the notes\' exact paths, never a folder or a pattern, up to 64, leased all or none. minutes is how long, 10 when left out and at most 30, a longer time cut to 30. Answers granted with the minutes and until, the time it ends. To renew, lease the same notes again: the lease then ends minutes from that call, sooner than before when fewer are named. A note another holder leases answers locked. Leasing needs lock from the human, which request_access asks for',
     params: {
       paths: exactPaths,
       minutes: { type: 'integer', description: 'How long the lease lasts, 10 when left out and at most 30', minimum: 1, optional: true },
@@ -110,6 +115,7 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     readOnly: false,
     async run(agent, args) {
       const paths = args.paths as string[]
+      if (paths.some(at => GLOB.test(at) || at.endsWith('/'))) throw new Unmet(`Invalid arguments: ${NOT_EXACT}`)
       const minutes = Math.min((args.minutes as number | undefined) ?? 10, MOST_MINUTES)
       // Read before the call, so until is never later than the lock's own end
       const from = Date.now()

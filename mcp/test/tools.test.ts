@@ -162,6 +162,8 @@ describe('note_history', () => {
   })
 })
 
+const NOT_EXACT = 'paths must be notes\' exact paths, with no * ? [ ] { } and no / at the end'
+
 describe('a tool\'s arguments', () => {
   it.each([
     ['read_note', {}, 'path is required'],
@@ -179,6 +181,13 @@ describe('a tool\'s arguments', () => {
     ['lease_notes', { paths: [] }, 'paths must be a list of 1 to 64 texts'],
     ['lease_notes', { paths: Array.from({ length: 65 }, (_, i) => `n${i}.md`) }, 'paths must be a list of 1 to 64 texts'],
     ['release_notes', { paths: 'a.md' }, 'paths must be a list of 1 to 64 texts'],
+    // The lock takes a pattern or a folder as one literal name, which would cover none of the notes the agent meant
+    ['lease_notes', { paths: ['a.md', 'projects/*'] }, NOT_EXACT],
+    ['lease_notes', { paths: ['a.md', 'projects/**'] }, NOT_EXACT],
+    ['lease_notes', { paths: ['a.md', 'a?.md'] }, NOT_EXACT],
+    ['lease_notes', { paths: ['a.md', 'a[1].md'] }, NOT_EXACT],
+    ['lease_notes', { paths: ['a.md', '{a,b}.md'] }, NOT_EXACT],
+    ['lease_notes', { paths: ['a.md', 'projects/'] }, NOT_EXACT],
   ])('answers %s with %j as a tool error and calls nothing', async (name, args, problem) => {
     const agent = agentClient({ 'a.md': 'x' })
     expect(await tool(agent, name, args)).toEqual({ error: `Invalid arguments: ${problem}` })
