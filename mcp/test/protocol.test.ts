@@ -61,6 +61,28 @@ describe('a request with its version in _meta, served alone', () => {
     expect(answered(request(4, 'server/discover'))).toEqual({ status: 400, body: error(4, -32602, 'Invalid params') })
   })
 
+  // A client of 2025-11-25 sends no key of MCP's in _meta and names a version of the handshake in its header
+  it.each([
+    ['_meta with capabilities alone', { _meta: { 'io.modelcontextprotocol/clientCapabilities': {} } }, {}],
+    ['_meta as null', { _meta: null }, {}],
+    ['_meta as a list', { _meta: [] }, {}],
+    ['no _meta and a header naming 2026-07-28', {}, { 'mcp-protocol-version': '2026-07-28' }],
+    ['no _meta and a header naming a version unknown', {}, { 'mcp-protocol-version': '2099-01-01' }],
+  ])('answers tools/list with %s 400 as invalid params and not as a handshake request', (_name, params, headers) => {
+    expect(answered(request(6, 'tools/list', params), headers)).toEqual({ status: 400, body: error(6, -32602, 'Invalid params') })
+  })
+
+  it('serves a handshake request with a header naming its version and _meta with no key of MCP\'s', () => {
+    const asked = request(7, 'tools/list', { _meta: { progressToken: 1 } })
+    expect(answered(asked, { 'mcp-protocol-version': '2025-06-18' })).toEqual({ status: 200, body: { jsonrpc: '2.0', id: 7, result: { tools: [] } } })
+  })
+
+  // A client of a later revision that sees any other error takes hetu for a server of the handshake
+  it('answers a version unknown -32022 before it asks for the capabilities', () => {
+    const asked = request(8, 'server/discover', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2099-01-01' } })
+    expect(answered(asked)).toEqual({ status: 400, body: error(8, -32022, 'Unsupported protocol version', { supported, requested: '2099-01-01' }) })
+  })
+
   it.each(['ping', 'resources/list', 'prompts/list', 'logging/setLevel', 'tools/call'])('answers %s 404 as a method not found', method => {
     expect(answered(modern(5, method))).toEqual({ status: 404, body: error(5, -32601, 'Method not found') })
   })

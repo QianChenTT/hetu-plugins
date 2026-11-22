@@ -13,12 +13,13 @@ const CAPABILITIES = Object.freeze({ tools: {} })
 // The same for every client and changed only by a new mcp, so any cache may keep it for five minutes
 const KEEP = Object.freeze({ ttlMs: 300000, cacheScope: 'public' })
 
+const MCP_PREFIX = 'io.modelcontextprotocol/'
 const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion'
 const CAPABILITIES_KEY = 'io.modelcontextprotocol/clientCapabilities'
 const SERVER_KEY = 'io.modelcontextprotocol/serverInfo'
 
 // The handler's args: the body as the agent sent it and its mcp- headers, none over the pipe. A notification gets
-// no answer, so its body is none. A request whose _meta names a version is served alone as 2026-07-28 has it, any
+// no answer, so its body is none. A request showing anything of 2026-07-28 is served alone as that version has it, any
 // other as after the handshake of 2025-11-25. A header is checked against the body only when the door passed it,
 // since the pipe passes none
 export function respond(args: unknown): Answer {
@@ -30,17 +31,28 @@ export function respond(args: unknown): Answer {
   if ('notification' in message) return { status: 202, body: null }
   const { request } = message
   if (headers['mcp-method'] !== undefined && headers['mcp-method'] !== request.method) return errorAnswer(400, request.id, HEADER_MISMATCH)
-  const meta = isObject(request.params._meta) ? request.params._meta : {}
-  if (request.method !== 'initialize' && Object.hasOwn(meta, VERSION_KEY)) return served(request, meta, headers)
-  return handshaken(request)
+  const header = headers['mcp-protocol-version']
+  return servedAlone(request, header) ? served(request, header) : handshaken(request)
 }
 
-function served(request: Request, meta: Record<string, unknown>, headers: Record<string, string>): Answer {
+// Anything of 2026-07-28: _meta that is no object or holds a key of MCP's, or a header naming a version the handshake
+// never agrees to. A client of 2025-11-25 shows none of them
+function servedAlone(request: Request, header: string | undefined): boolean {
+  if (request.method === 'initialize') return false
+  const meta = request.params._meta
+  if (meta !== undefined && (!isObject(meta) || Object.keys(meta).some(key => key.startsWith(MCP_PREFIX)))) return true
+  return header !== undefined && !HANDSHAKE_VERSIONS.includes(header)
+}
+
+// The version is checked before the capabilities, so a client of a later revision hears -32022, which keeps it from
+// taking hetu for a server of the handshake
+function served(request: Request, header: string | undefined): Answer {
+  const meta = isObject(request.params._meta) ? request.params._meta : {}
   const version = meta[VERSION_KEY]
-  const header = headers['mcp-protocol-version']
+  if (typeof version !== 'string') return errorAnswer(400, request.id, INVALID_PARAMS)
   if (header !== undefined && header !== version) return errorAnswer(400, request.id, HEADER_MISMATCH)
-  if (typeof version !== 'string' || !isObject(meta[CAPABILITIES_KEY])) return errorAnswer(400, request.id, INVALID_PARAMS)
   if (!VERSIONS.includes(version)) return errorAnswer(400, request.id, UNSUPPORTED_VERSION, { supported: VERSIONS, requested: version })
+  if (!isObject(meta[CAPABILITIES_KEY])) return errorAnswer(400, request.id, INVALID_PARAMS)
   const complete = (result: Record<string, unknown>) => resultAnswer(request.id, { resultType: 'complete', ...result, _meta: { [SERVER_KEY]: SERVER } })
   if (request.method === 'server/discover') return complete({ supportedVersions: VERSIONS, capabilities: CAPABILITIES, ...KEEP })
   if (request.method === 'tools/list') return complete({ tools: [], ...KEEP })

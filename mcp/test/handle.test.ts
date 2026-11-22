@@ -26,9 +26,10 @@ describe('mcp.handle through the core', () => {
     expect(await fake.call('mcp.handle', initialized, handler)).toEqual({ ok: true, result: { status: 202, body: null } })
   })
 
+  // The same grant as the handler's, so only the from list refuses it, with not-granted and no reason
   it('is refused to any other plugin, even one granted the call', async () => {
     const fake = await started()
     const reply = await fake.call('mcp.handle', initialized, { ...handler, as: 'other' })
-    expect(reply.ok).toBe(false)
+    expect(reply).toEqual({ ok: false, refusal: { code: 'not-granted', action: 'mcp.handle' } })
   })
 })
