@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -70,8 +70,13 @@ describe('the pack', () => {
     expect(await pluginFolders(folder)).toEqual(['one', 'two'])
   })
 
+  // Each folder at the root holding a hetu-plugin.json, hetu's own left out, whichever plugins the repository holds
   it('finds this repository\'s plugins', async () => {
-    expect(await pluginFolders(root)).toEqual(['file-explorer', 'hidden-marks', 'layout', 'search'])
+    const folders = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name)
+    const held = await Promise.all(folders.map(async name => (await readdir(path.join(root, name))).includes('hetu-plugin.json')))
+    const plugins = folders.filter((name, i) => held[i] && name !== 'hetu').sort()
+    expect(plugins.length).toBeGreaterThan(0)
+    expect(await pluginFolders(root)).toEqual(plugins)
   })
 
   it('takes a plugin\'s manifest and what is in its dist and nothing else, under the folder\'s name', async () => {
