@@ -17,6 +17,10 @@ export const MESSAGES: Record<Cause, string> = {
   dropped: 'Edited in hetu, committed after missed events',
 }
 
+// Changes from outside hetu heard within this long of the first share a commit, so a pull or a sync that rewrites many
+// notes makes few. Real time, as it gathers events that arrive together, not a wait a test moves
+export const OUTSIDE_MS = 50
+
 // A commit refused this many times in a row for a reason that may pass is split as a permanent refusal is, so one note
 // that keeps failing never holds back the rest of its batch
 export const TRIES = 3
@@ -79,6 +83,9 @@ export class Committer {
   private parkedFor = new Map<string, string>()
   // The failed commits in a row of each path, for a refusal that may pass or a throw, until a commit of it lands
   private readonly failures = new Map<string, number>()
+  // Changes from outside hetu heard and not yet committed, gathered for OUTSIDE_MS. Saved with what waits
+  private readonly outsideSoon = new Set<string>()
+  private outsideTimer: ReturnType<typeof setTimeout> | null = null
   private readonly watchers: (() => void)[] = []
   private committing: Promise<void> = Promise.resolve()
   private saving: Promise<void> = Promise.resolve()
@@ -155,8 +162,25 @@ export class Committer {
     const { path } = event
     if (path === undefined) return
     this.heardOf.add(path)
-    if (event.topic === 'luoshu.outside') this.apply(outside(this.pending, [path]))
+    if (event.topic === 'luoshu.outside') this.outsideLater(path)
     else this.apply({ pending: changed(this.pending, path, this.clock.now()), commits: [] })
+  }
+
+  // Once stopping, an outside change is committed at once, as stop waits for what is queued
+  private outsideLater(path: string): void {
+    this.outsideSoon.add(path)
+    if (this.stopping) this.outsideNow()
+    else if (this.outsideTimer === null) this.outsideTimer = setTimeout(() => this.outsideNow(), OUTSIDE_MS)
+    this.save()
+  }
+
+  private outsideNow(): void {
+    if (this.outsideTimer !== null) clearTimeout(this.outsideTimer)
+    this.outsideTimer = null
+    if (this.outsideSoon.size === 0) return
+    const paths = [...this.outsideSoon]
+    this.outsideSoon.clear()
+    this.apply(outside(this.pending, paths))
   }
 
   // A step made from the set as it is now replaces it before any await, so no change heard meanwhile is lost
@@ -250,7 +274,7 @@ export class Committer {
   }
 
   private async writePending(): Promise<void> {
-    const value = [...new Set([...this.pending.keys(), ...[...this.outstanding].flatMap(commit => commit.paths)])].sort()
+    const value = [...new Set([...this.pending.keys(), ...this.outsideSoon, ...[...this.outstanding].flatMap(commit => commit.paths)])].sort()
     const text = JSON.stringify(value)
     if (text !== this.lastSaved) {
       const set = await this.ctx.try(this.ctx.storage.set({ key: PENDING, value })).catch(() => null)
@@ -273,6 +297,7 @@ export class Committer {
     this.retry?.()
     this.retry = null
     if (!this.started) return
+    this.outsideNow()
     this.apply(stop(this.pending, this.clock.now(), this.held))
     let last: Promise<void>
     do {

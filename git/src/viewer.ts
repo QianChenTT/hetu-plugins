@@ -2,7 +2,12 @@ import { type PluginContext, Refused } from '@hetu/sdk'
 import type { Committer } from './committer.ts'
 import { LOG_LIMIT, type LogEntry, type Picked, refusedView, viewOf } from './view.ts'
 
-type Ctx = Pick<PluginContext, 'ui' | 'editor' | 'history' | 'try'>
+type Ctx = Pick<PluginContext, 'ui' | 'editor' | 'history' | 'try' | 'onStop'>
+
+// The log is read again this long after the last commit heard, and at least once each MAX_RELOAD_MS while commits keep
+// coming, so a burst of commits costs one read and not one each
+export const RELOAD_MS = 100
+const MAX_RELOAD_MS = 1000
 
 // The git view of one run: the note open in the editor that it shows, last opened unless the human picks another of the
 // open notes, its commits through history.log and a picked commit's text through history.read. Restore is an edit in
@@ -16,6 +21,8 @@ export class Viewer {
   private commits: readonly LogEntry[] = []
   private picked: Picked | null = null
   private status: string | null = null
+  private reload: ReturnType<typeof setTimeout> | null = null
+  private firstAsked = 0
 
   constructor(ctx: Ctx, committer: Pick<Committer, 'parked' | 'watch'>) {
     this.ctx = ctx
@@ -37,7 +44,11 @@ export class Viewer {
     })
     this.ctx.editor.on('opened', event => void this.refreshNotes('instance' in event ? event.instance : null))
     this.ctx.editor.on('closed', event => void this.refreshNotes(null, 'instance' in event ? event.instance : null))
-    this.committer.watch(() => void this.load())
+    this.committer.watch(() => this.loadSoon())
+    this.ctx.onStop(() => {
+      if (this.reload !== null) clearTimeout(this.reload)
+      this.reload = null
+    })
     await this.refreshNotes(null)
   }
 
@@ -48,6 +59,16 @@ export class Viewer {
     if (instance !== null && this.notes.has(instance)) await this.show(instance)
     else if (this.note === null || !this.notes.has(this.note)) await this.show([...this.notes.keys()].at(-1) ?? null)
     else await this.draw()
+  }
+
+  private loadSoon(): void {
+    const now = Date.now()
+    if (this.reload === null) this.firstAsked = now
+    else clearTimeout(this.reload)
+    this.reload = setTimeout(() => {
+      this.reload = null
+      void this.load()
+    }, Math.max(0, Math.min(RELOAD_MS, this.firstAsked + MAX_RELOAD_MS - now)))
   }
 
   private async show(instance: string | null): Promise<void> {

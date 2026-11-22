@@ -4,7 +4,7 @@ import { type FakeCore, fakeCore, type FakeCoreOptions } from '@hetu/sdk/testing
 import { afterEach, describe, expect, it } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
 import { refusalCodes } from '../../hetu/core/api/envelope.ts'
-import { type Clock, Committer, type CommitterOptions, MESSAGES, parkedOf, why } from '../src/committer.ts'
+import { type Clock, Committer, type CommitterOptions, MESSAGES, OUTSIDE_MS, parkedOf, why } from '../src/committer.ts'
 import { QUIET_MS } from '../src/schedule.ts'
 
 const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
@@ -123,6 +123,58 @@ describe('the git worker', () => {
     expect(await textAt(fake, 'n/b.md', commit!.commit)).toBe('three')
     expect(made.committer!.waiting()).toEqual([])
     await until(() => JSON.stringify(fake.stored('storage', 'pending')) === '[]')
+  })
+
+  // A pull or a sync rewrites many notes at once. Each change from outside hetu committed alone would queue a commit per
+  // note in front of every other history caller
+  it('commits a burst of changes from outside hetu in a few commits', async () => {
+    const fake = core()
+    const sent: string[][] = []
+    const { spec } = plugin({
+      clock: new TestClock(),
+      commit: real => async (args, options) => {
+        sent.push([...args.paths])
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    const notes = Array.from({ length: 20 }, (_, n) => `n/${String(n).padStart(2, '0')}.md`)
+    await Promise.all(notes.map(note => fake.luoshu.write(note, 'pulled', { outside: true })))
+    await until(async () => (await Promise.all(notes.map(note => log(fake, note)))).every(commits => commits.length === 1))
+    expect(sent.length).toBeLessThanOrEqual(3)
+    expect(sent.flat().sort()).toEqual(notes)
+  })
+
+  it('commits at stop a change from outside hetu still gathered with others', async () => {
+    const fake = core()
+    const { spec } = plugin({ clock: new TestClock() })
+    await fake.start(spec)
+    await fake.luoshu.write('n/a.md', 'pulled', { outside: true })
+    await fake.stop()
+    expect((await log(fake)).map(commit => commit.message)).toEqual([MESSAGES.outside])
+    expect(fake.stored('storage', 'pending')).toEqual([])
+  })
+
+  // A crash while changes from outside hetu are gathered loses none of them
+  it('saves a change from outside hetu with what waits before its commit is queued', async () => {
+    const fake = core()
+    const saved: [number, unknown][] = []
+    const { spec } = plugin({
+      clock: new TestClock(),
+      storage: real => ({
+        ...real,
+        set: async args => {
+          if (args.key === 'pending') saved.push([performance.now(), args.value])
+          return real.set(args)
+        },
+      }),
+    })
+    await fake.start(spec)
+    const wrote = performance.now()
+    await fake.luoshu.write('n/a.md', 'pulled', { outside: true })
+    await until(async () => (await log(fake)).length === 1)
+    const first = saved.find(([, value]) => (value as string[]).includes('n/a.md'))
+    expect(first![0] - wrote).toBeLessThan(OUTSIDE_MS)
   })
 
   it('commits a change from outside hetu at once and names the plugin as the committer', async () => {

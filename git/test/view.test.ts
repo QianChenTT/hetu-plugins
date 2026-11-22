@@ -55,11 +55,16 @@ function core(manifest: unknown = manifestPath): { fake: FakeCore, drawer: FakeD
 }
 
 // The view and the committer as the worker starts them, on a clock the test moves
-function git(clock: Clock = new TestClock()) {
+// logged hears each history.log the view makes
+function git(clock: Clock = new TestClock(), logged?: () => void) {
   return definePlugin({
     start: async ctx => {
       const made = new Committer(ctx, { clock })
-      await new Viewer(ctx, made).start()
+      const log: typeof ctx.history.log = (args, options) => {
+        logged?.()
+        return ctx.history.log(args, options)
+      }
+      await new Viewer({ ...ctx, history: { ...ctx.history, log } }, made).start()
       await made.start()
     },
   })
@@ -141,6 +146,35 @@ describe('the git view', () => {
     drawer.openNote('n/a.md', 'text 200')
     await until(() => textOf(find(drawer, 'more')) === 'Only the newest 200 commits are shown')
     expect(rows(drawer)).toHaveLength(200)
+  })
+
+  it('reads the log once for a burst of commits rather than once a commit', async () => {
+    const { fake, drawer } = core()
+    let logs = 0
+    await commit(fake, 'n/a.md', 'one')
+    await fake.start(git(new TestClock(), () => { logs++ }))
+    drawer.openNote('n/a.md', 'one')
+    await until(() => rows(drawer).length === 1)
+    const before = logs
+    for (let n = 0; n < 10; n++) {
+      await fake.luoshu.write(`n/x${n}.md`, 'pulled', { outside: true })
+      await tick(60)
+    }
+    await tick(300)
+    expect(logs - before).toBeLessThanOrEqual(3)
+  })
+
+  it('still reads the log while commits keep coming closer together than the wait', async () => {
+    const { fake, drawer } = core()
+    await commit(fake, 'n/a.md', 'one')
+    await fake.start(git())
+    drawer.openNote('n/a.md', 'one')
+    await until(() => rows(drawer).length === 1)
+    for (let n = 0; n < 20; n++) {
+      await fake.luoshu.write('n/a.md', `pulled ${n}`, { outside: true })
+      await tick(60)
+    }
+    expect(rows(drawer).length).toBeGreaterThan(1)
   })
 
   it('shows the note last opened and another when the human picks it', async () => {
