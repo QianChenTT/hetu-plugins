@@ -56,7 +56,7 @@ async function until(check: () => boolean | Promise<boolean>, ms = 3000): Promis
   }
 }
 
-// The git worker on its own clock, with history.commit swapped when the test names one. resynced hears each
+// The note history worker on its own clock, with history.commit swapped when the test names one. resynced hears each
 // events.dropped the worker hears
 type Commit = PluginContext['history']['commit']
 type Events = PluginContext['events']
@@ -100,7 +100,7 @@ async function heard(made: { committer: Committer | null }, note: string): Promi
   await until(() => made.committer?.waiting().includes(note) === true)
 }
 
-describe('the git worker', () => {
+describe('the note history worker', () => {
   it('makes one commit of a burst, 30 s after its last change', async () => {
     const fake = core()
     const clock = new TestClock()

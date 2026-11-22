@@ -16,7 +16,7 @@ function changes(...made: [string, number][]): Pending {
 
 const paths = (commits: readonly Commit[]) => commits.map(commit => [...commit.paths])
 
-describe('what the git view commits and when', () => {
+describe('what the note history view commits and when', () => {
   it('holds hetu\'s cap on the paths of one commit', () => {
     expect(MAX_COMMIT_PATHS).toBe(hetuPaths)
   })

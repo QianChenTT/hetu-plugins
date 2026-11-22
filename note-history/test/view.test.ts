@@ -13,7 +13,7 @@ import { Viewer } from '../src/viewer.ts'
 
 const manifestPath = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
 const declared = JSON.parse(readFileSync(manifestPath, 'utf8')) as { capabilities: unknown[] }
-// The git view's grant with luoshu.write added, so a restore that writes would reach the disk and a test would see it
+// The note history view's grant with luoshu.write added, so a restore that writes would reach the disk and a test would see it
 const withWrite = { ...declared, capabilities: [...declared.capabilities, { type: 'luoshu.write', paths: ['**'] }] }
 
 const committer = [{ type: 'history' as const, access: 'commit' as const, paths: ['**'] }]
@@ -56,7 +56,7 @@ function core(manifest: unknown = manifestPath): { fake: FakeCore, drawer: FakeD
 
 // The view and the committer as the worker starts them, on a clock the test moves
 // logged hears each history.log the view makes
-function git(clock: Clock = new TestClock(), logged?: () => void) {
+function noteHistory(clock: Clock = new TestClock(), logged?: () => void) {
   return definePlugin({
     start: async ctx => {
       const made = new Committer(ctx, { clock })
@@ -110,13 +110,13 @@ async function log(fake: FakeCore, note: string): Promise<HistoryCommit[]> {
   return (reply.result as { commits: HistoryCommit[] }).commits
 }
 
-describe('the git view', () => {
+describe('the note history view', () => {
   it('lists the open note\'s commits newest first, each with its time, author and committer', async () => {
     const { fake, drawer } = core()
     await commit(fake, 'n/a.md', 'one')
     await commit(fake, 'n/a.md', 'two', 'han')
     await commit(fake, 'n/b.md', 'other')
-    await fake.start(git())
+    await fake.start(noteHistory())
     await until(() => textOf(find(drawer, 'empty')) !== undefined)
     drawer.openNote('n/a.md', 'two')
     await until(() => rows(drawer).length === 2)
@@ -137,7 +137,7 @@ describe('the git view', () => {
     expect(LOG_LIMIT).toBe(MAX_LOG_PAGE)
     const { fake, drawer } = core()
     for (let n = 0; n < 199; n++) await commit(fake, 'n/a.md', `text ${n}`)
-    await fake.start(git())
+    await fake.start(noteHistory())
     drawer.openNote('n/a.md', 'text 198')
     await until(() => rows(drawer).length === 199)
     expect(find(drawer, 'more')).toBeUndefined()
@@ -152,7 +152,7 @@ describe('the git view', () => {
     const { fake, drawer } = core()
     let logs = 0
     await commit(fake, 'n/a.md', 'one')
-    await fake.start(git(new TestClock(), () => { logs++ }))
+    await fake.start(noteHistory(new TestClock(), () => { logs++ }))
     drawer.openNote('n/a.md', 'one')
     await until(() => rows(drawer).length === 1)
     const before = logs
@@ -167,7 +167,7 @@ describe('the git view', () => {
   it('still reads the log while commits keep coming closer together than the wait', async () => {
     const { fake, drawer } = core()
     await commit(fake, 'n/a.md', 'one')
-    await fake.start(git())
+    await fake.start(noteHistory())
     drawer.openNote('n/a.md', 'one')
     await until(() => rows(drawer).length === 1)
     for (let n = 0; n < 20; n++) {
@@ -182,7 +182,7 @@ describe('the git view', () => {
     await commit(fake, 'n/a.md', 'one')
     await commit(fake, 'n/b.md', 'other')
     await commit(fake, 'n/b.md', 'other two')
-    await fake.start(git())
+    await fake.start(noteHistory())
     const a = drawer.openNote('n/a.md', 'one')
     drawer.openNote('n/b.md', 'other two')
     await until(() => rows(drawer).length === 2)
@@ -194,7 +194,7 @@ describe('the git view', () => {
     const { fake, drawer } = core()
     await commit(fake, 'n/a.md', 'first line\nsecond')
     await commit(fake, 'n/a.md', 'now')
-    await fake.start(git())
+    await fake.start(noteHistory())
     drawer.openNote('n/a.md', 'now, edited')
     await until(() => rows(drawer).length === 2)
     const [, oldest] = await log(fake, 'n/a.md')
@@ -209,7 +209,7 @@ describe('the git view', () => {
     const { fake, drawer } = core(withWrite)
     await commit(fake, 'n/a.md', 'old text')
     await commit(fake, 'n/a.md', 'on disk')
-    await fake.start(git())
+    await fake.start(noteHistory())
     const note = drawer.openNote('n/a.md', 'on disk, typed')
     await until(() => rows(drawer).length === 2)
     const [, oldest] = await log(fake, 'n/a.md')
@@ -228,7 +228,7 @@ describe('the git view', () => {
     await commit(fake, 'n/a.md', 'a old')
     await commit(fake, 'n/a.md', 'a now')
     await commit(fake, 'n/b.md', 'b now')
-    await fake.start(git())
+    await fake.start(noteHistory())
     const b = drawer.openNote('n/b.md', 'b now')
     drawer.openNote('n/a.md', 'a now')
     await until(() => rows(drawer).length === 2)
@@ -249,7 +249,7 @@ describe('the git view', () => {
   it('restores nothing on a note it can\'t edit and says why', async () => {
     const { fake, drawer } = core({ ...declared, capabilities: declared.capabilities.filter(granted => (granted as { type: string }).type !== 'ui.edit') })
     await commit(fake, 'n/a.md', 'old text')
-    await fake.start(git())
+    await fake.start(noteHistory())
     const note = drawer.openNote('n/a.md', 'typed')
     await until(() => rows(drawer).length === 1)
     click(drawer, `c${(await log(fake, 'n/a.md'))[0]!.commit}`)
@@ -262,7 +262,7 @@ describe('the git view', () => {
   // A pick takes at most 200 options, so 201 open notes make a tree the drawer refuses whole
   it('says so when the drawer refuses a draw, rather than stop updating', async () => {
     const { fake, drawer } = core()
-    await fake.start(git())
+    await fake.start(noteHistory())
     await until(() => textOf(find(drawer, 'empty')) !== undefined)
     drawer.refuseNext('view.draw', 'throttled')
     drawer.openNote('n/a.md', 'text')
@@ -278,7 +278,7 @@ describe('the git view', () => {
 
   it('cuts the open notes to what the select takes and keeps the note shown among them', async () => {
     const { fake, drawer } = core()
-    await fake.start(git())
+    await fake.start(noteHistory())
     const long = `n/${'x'.repeat(300)}.md`
     const first = drawer.openNote(long, 'text')
     for (let n = 0; n < 200; n++) drawer.openNote(`n/${n}.md`, 'text')
@@ -297,7 +297,7 @@ describe('the git view', () => {
   it('shows a note history never took as not in history with the reason, until a change of it commits', async () => {
     const { fake, drawer } = core()
     const clock = new TestClock()
-    await fake.start(git(clock))
+    await fake.start(noteHistory(clock))
     drawer.openNote('n/big.md', 'big')
     await until(() => textOf(find(drawer, 'empty')) === undefined)
     await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
@@ -313,12 +313,12 @@ describe('the git view', () => {
 
   it('still shows a note history never took after a restart', async () => {
     const { fake, drawer } = core()
-    await fake.start(git())
+    await fake.start(noteHistory())
     drawer.openNote('n/big.md', 'big')
     await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
     await tick(50)
     await fake.stop()
-    await fake.start(git())
+    await fake.start(noteHistory())
     await until(() => textOf(find(drawer, 'parked')) === 'Not in history: too large')
   })
 })
