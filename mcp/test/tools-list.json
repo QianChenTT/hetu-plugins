@@ -43,7 +43,7 @@
   },
   {
     "name": "edit_note",
-    "description": "Replace one exact piece of a note's text. Read the note first and pass its version as base_version. old_text has to be in the note exactly once, with enough of the text around it to be. A note changed since base_version is refused as stale. hetu records each edit in its history under this agent's name and commit says recorded, nothing to record or not recorded with the reason",
+    "description": "Replace one exact piece of a note's text. Read the note first and pass its version as base_version. old_text has to be in the note exactly once, with enough of the text around it to be. A note changed since base_version is refused as stale. It needs read as well as write. hetu records each edit in its history under this agent's name and commit says recorded, nothing to record or not recorded with the reason",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -73,7 +73,7 @@
   },
   {
     "name": "request_access",
-    "description": "Ask the human in hetu to let this agent read, write or see the history of notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes and write lets hetu record the agent's writes in history",
+    "description": "Ask the human in hetu to let this agent read, write or see the history of notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes. write also asks to record the agent's writes in history. edit_note needs read as well as write",
     "inputSchema": {
       "type": "object",
       "properties": {

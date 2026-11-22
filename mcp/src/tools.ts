@@ -12,6 +12,7 @@ const ASKED: Readonly<Record<string, readonly Data[]>> = Object.freeze({
   write: [{ type: 'luoshu.write' }, { type: 'history', access: 'commit' }],
   history: [{ type: 'history', access: 'read' }],
 })
+const NOT_TEXT = 'Not text: the note holds bytes hetu reads as U+FFFD, which an edit would overwrite. It can only be written whole with write_note'
 const WAITING = 'Call request_access again with the same access and paths in a while to learn the answer. An ask nobody answers lapses after 5 minutes'
 // core.identityAsk's refusals in words: throttled after the human's Cancel or while another ask waits, not-granted for
 // a revoked pair and invalid for items no Confirm could add
@@ -59,7 +60,7 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     },
   },
   edit_note: {
-    description: 'Replace one exact piece of a note\'s text. Read the note first and pass its version as base_version. old_text has to be in the note exactly once, with enough of the text around it to be. A note changed since base_version is refused as stale. hetu records each edit in its history under this agent\'s name and commit says recorded, nothing to record or not recorded with the reason',
+    description: 'Replace one exact piece of a note\'s text. Read the note first and pass its version as base_version. old_text has to be in the note exactly once, with enough of the text around it to be. A note changed since base_version is refused as stale. It needs read as well as write. hetu records each edit in its history under this agent\'s name and commit says recorded, nothing to record or not recorded with the reason',
     params: {
       path,
       old_text: { type: 'string', description: 'The text to replace, exactly as the note holds it', minLength: 1 },
@@ -70,6 +71,8 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     async run(agent, args) {
       const note = await agent.luoshu.read({ path: text(args, 'path') })
       if (note.version !== args.base_version) throw new Refused('stale', 'luoshu.read')
+      // luoshu.read gives bytes that aren't UTF-8 as U+FFFD, which writing the text back would change outside the edit
+      if (note.text.includes('�')) throw new Unmet(NOT_TEXT)
       const old = text(args, 'old_text')
       const at = note.text.indexOf(old)
       if (at === -1) throw new Unmet('Not found: old_text is not in the note')
@@ -87,7 +90,7 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     run: (agent, args) => agent.history.log({ path: text(args, 'path'), ...(args.limit === undefined ? {} : { limit: args.limit as number }) }),
   },
   request_access: {
-    description: 'Ask the human in hetu to let this agent read, write or see the history of notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes and write lets hetu record the agent\'s writes in history',
+    description: 'Ask the human in hetu to let this agent read, write or see the history of notes. access names what and paths the notes, each a path or a pattern such as projects/**. Answers granted when the agent holds it all already, else waiting while the human decides. Ask once and call again with the same access and paths to learn the answer. read covers list_notes. write also asks to record the agent\'s writes in history. edit_note needs read as well as write',
     params: {
       access: { type: 'array', description: 'What to ask for', items: { type: 'string', enum: Object.keys(ASKED) }, minItems: 1, maxItems: 3 },
       paths: { type: 'array', description: 'The notes it covers, each a path or a pattern such as projects/**', items: { type: 'string' }, minItems: 1, maxItems: 8 },
