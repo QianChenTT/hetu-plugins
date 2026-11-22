@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { crc32, inflateRawSync } from 'node:zlib'
@@ -140,7 +141,7 @@ for (const id of ['one', 'two']) {
     'two/hetu-plugin.json': '{"id":"two"}',
   })
 
-  it('builds every plugin from an empty dist and zips each one\'s manifest and dist to release/', async () => {
+  it('builds every plugin from an empty dist and zips each one\'s manifest and dist to release/ beside its SHA256SUMS', async () => {
     const folder = await plugins()
     const written = await pack(folder, 'hetu-plugins-v1.0.0')
     expect(written.file).toBe(path.join(folder, 'release', 'hetu-plugins-v1.0.0.zip'))
@@ -151,12 +152,16 @@ for (const id of ['one', 'two']) {
       ['two/dist/worker.js', 'built two'],
       ['two/hetu-plugin.json', '{"id":"two"}'],
     ])
+    const sums = await readFile(path.join(folder, 'release', 'SHA256SUMS'), 'utf8')
+    expect(sums).toBe(`${createHash('sha256').update(await readFile(written.file)).digest('hex')}  hetu-plugins-v1.0.0.zip\n`)
+    expect(written.sha256).toBe(sums.slice(0, 64))
   })
 
-  it('refuses when a plugin\'s build wrote nothing and leaves no zip of that name, an earlier one taken away', async () => {
+  it('refuses when a plugin\'s build wrote nothing and leaves no zip of that name or sums, earlier ones taken away', async () => {
     const folder = await plugins()
     await mkdir(path.join(folder, 'release'))
     await writeFile(path.join(folder, 'release', 'hetu-plugins.zip'), 'an earlier zip')
+    await writeFile(path.join(folder, 'release', 'SHA256SUMS'), 'earlier sums')
     process.env.HETU_PACK_TEST_SKIP = 'two'
     try {
       await expect(pack(folder, 'hetu-plugins')).rejects.toThrow('two has no dist')
@@ -164,6 +169,7 @@ for (const id of ['one', 'two']) {
       delete process.env.HETU_PACK_TEST_SKIP
     }
     await expect(readFile(path.join(folder, 'release', 'hetu-plugins.zip'))).rejects.toThrow('ENOENT')
+    await expect(readFile(path.join(folder, 'release', 'SHA256SUMS'))).rejects.toThrow('ENOENT')
   })
 
   it('refuses a failed build', async () => {

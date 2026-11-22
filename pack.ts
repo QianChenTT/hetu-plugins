@@ -103,12 +103,14 @@ export function zip(files: readonly { name: string, data: Uint8Array }[]): Buffe
 }
 
 // Every plugin under root built by root's build.ts from an empty dist, so a file an earlier build left there never
-// ships, then the zip at root/release/<name>.zip. A zip of that name from an earlier run is taken away first, so one
-// is there only when every plugin packed
+// ships, then the zip at root/release/<name>.zip with release/SHA256SUMS beside it in sha256sum's format. A zip of
+// that name and the sums from an earlier run are taken away first, so either is there only when every plugin packed
 export async function pack(root: string, name: string): Promise<{ file: string, folders: string[], files: number, bytes: number, sha256: string }> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new Error(`${name} is not a zip name of letters, digits, dots, dashes and underscores`)
   const file = path.join(root, 'release', `${name}.zip`)
+  const sums = path.join(root, 'release', 'SHA256SUMS')
   await rm(file, { force: true })
+  await rm(sums, { force: true })
   const folders = await pluginFolders(root)
   for (const folder of folders) await rm(path.join(root, folder, 'dist'), { recursive: true, force: true })
   const built = spawnSync(process.execPath, [path.join(root, 'build.ts')], { cwd: root, stdio: 'inherit' })
@@ -117,7 +119,9 @@ export async function pack(root: string, name: string): Promise<{ file: string, 
   const bytes = zip(files)
   await mkdir(path.dirname(file), { recursive: true })
   await writeFile(file, bytes)
-  return { file, folders, files: files.length, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }
+  const sha256 = createHash('sha256').update(bytes).digest('hex')
+  await writeFile(sums, `${sha256}  ${name}.zip\n`)
+  return { file, folders, files: files.length, bytes: bytes.length, sha256 }
 }
 
 if (import.meta.main) {
