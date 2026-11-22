@@ -7,6 +7,7 @@
   },
   "scripts": {
     "build": "node build.ts",
+    "pack": "node pack.ts",
     "test": "node hetu/node_modules/vitest/vitest.mjs run",
     "typecheck": "node hetu/node_modules/typescript/bin/tsc --noEmit -p ."
   },

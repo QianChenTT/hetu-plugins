@@ -1,0 +1,73 @@
+name: Release
+
+# On a tag v*: every plugin built against hetu at the commit the submodule pins and one zip of each plugin's
+# hetu-plugin.json and dist/ attached to the tag's release, which is made if the tag has none
+on:
+  push:
+    tags: ['v*']
+
+# Nothing by default. Each job asks for exactly what it needs
+permissions: {}
+
+# One release at a time. A release under way is never cancelled half done
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  # The zip built with a token that can only read. Nothing is published here
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read # the checkout
+    steps:
+      # hetu one level deep, never recursively, so no submodule of hetu's is ever fetched
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # hetu's packages as its own lock pins them, which the SDK and hidden-marks' bundle take. Install scripts are
+      # skipped
+      - name: install hetu's packages
+        working-directory: hetu
+        run: npm ci --ignore-scripts
+      - name: install packages
+        run: npm ci --ignore-scripts
+      # Each dist emptied, every plugin built and its manifest checked, then the zip
+      - name: build and pack
+        env:
+          TAG: ${{ github.ref_name }}
+        run: npm run pack -- "hetu-plugins-$TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hetu-plugins-release
+          path: release/hetu-plugins-${{ github.ref_name }}.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  # The release written apart from the build, so the token that writes to the repo never meets npm or the build
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # make the release or add the zip to it
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hetu-plugins-release
+          path: release
+      # An asset already on the release is never replaced, so a second run fails rather than swap the zip
+      - name: attach the zip to the tag's release
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" "hetu-plugins-$TAG.zip" --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "hetu-plugins-$TAG.zip" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "Each plugin's hetu-plugin.json and dist/, built from $GITHUB_SHA"
+          fi
