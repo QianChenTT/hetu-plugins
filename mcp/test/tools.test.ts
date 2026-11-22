@@ -264,7 +264,7 @@ describe('edit_note', () => {
 describe('request_access', () => {
   const ask = (access: unknown, paths: unknown = ['projects/**']) => ({ access, paths })
 
-  // read covers list_notes too, and a write is committed to history after it, so write asks for the commit with it
+  // read covers list_notes too while a write is committed to history after it, so write asks for the commit with it
   it.each([
     [['read'], [{ type: 'luoshu.read', paths: ['projects/**'] }]],
     [['write'], [{ type: 'luoshu.write', paths: ['projects/**'] }, { type: 'history', access: 'commit', paths: ['projects/**'] }]],
