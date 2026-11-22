@@ -36,7 +36,13 @@ async function filesUnder(root: string, relative: string): Promise<string[]> {
 // must hold something, so a plugin never built is refused rather than shipped without its code
 export async function packedFiles(root: string, folder: string): Promise<Packed[]> {
   const manifest = await readFile(path.join(root, folder, 'hetu-plugin.json'))
-  const id = (JSON.parse(manifest.toString('utf8')) as { id?: unknown }).id
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(manifest.toString('utf8'))
+  } catch (error) {
+    throw new Error(`${folder}/hetu-plugin.json is not JSON: ${(error as Error).message}`)
+  }
+  const id = typeof parsed === 'object' && parsed !== null ? (parsed as { id?: unknown }).id : undefined
   if (id !== folder) throw new Error(`${folder} holds the plugin ${String(id)}, not one named by its folder`)
   // dist itself is looked at without following it, as filesUnder looks at each entry inside it
   const found = await lstat(path.join(root, folder, 'dist')).catch((error: NodeJS.ErrnoException) => {

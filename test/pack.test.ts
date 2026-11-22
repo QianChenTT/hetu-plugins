@@ -97,6 +97,11 @@ describe('the pack', () => {
     await expect(packedFiles(folder, 'one')).rejects.toThrow('one has no dist')
   })
 
+  it('names the folder of a manifest that is no JSON', async () => {
+    const folder = await tree({ 'one/hetu-plugin.json': '{"id":', 'one/dist/worker.js': 'worker' })
+    await expect(packedFiles(folder, 'one')).rejects.toThrow('one/hetu-plugin.json is not JSON')
+  })
+
   it('refuses a plugin whose folder is not named by its id', async () => {
     const folder = await tree({ 'one/hetu-plugin.json': '{"id":"other"}', 'one/dist/worker.js': 'worker' })
     await expect(packedFiles(folder, 'one')).rejects.toThrow('one holds the plugin other')
