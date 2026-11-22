@@ -27,9 +27,10 @@ const path = { type: 'string', description: 'The note\'s path in the notes folde
 const exactPaths = { type: 'array', description: 'The notes\' exact paths, such as projects/plan.md', items: { type: 'string' }, minItems: 1, maxItems: 64 } as const
 
 // The lock takes a pattern or a folder as one literal name, which covers none of the notes under it, so a lease names
-// notes alone
-const GLOB = /[*?[\]{}]/u
-const NOT_EXACT = 'paths must be notes\' exact paths, with no * ? [ ] { } and no / at the end'
+// notes alone. A pattern is what hetu's grants read as one: a scope's one special character is *, ** being a whole
+// segment of them and every other character naming itself. hetu exports no test for it, so it is spelled here
+const PATTERN = '*'
+const NOT_EXACT = 'paths must be notes\' exact paths, with no * and no / at the end'
 
 const MINUTE = 60_000
 // The lock module's own cap, so a lease is never asked for longer than the lock holds one
@@ -115,7 +116,7 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     readOnly: false,
     async run(agent, args) {
       const paths = args.paths as string[]
-      if (paths.some(at => GLOB.test(at) || at.endsWith('/'))) throw new Unmet(`Invalid arguments: ${NOT_EXACT}`)
+      if (paths.some(at => at.includes(PATTERN) || at.endsWith('/'))) throw new Unmet(`Invalid arguments: ${NOT_EXACT}`)
       const minutes = Math.min((args.minutes as number | undefined) ?? 10, MOST_MINUTES)
       // Read before the call, so until is never later than the lock's own end
       const from = Date.now()

@@ -146,6 +146,14 @@ describe('lease_notes and release_notes', () => {
     expect(agent.made).toEqual([{ action: 'lock.set', args: { paths: ['a.md', 'b.md'], ms: asked * 60_000 } }])
   })
 
+  // hetu's grants read * alone as a pattern, so every other character names itself
+  it('leases a name holding ? [ ] { } as it is', async () => {
+    const agent = agentClient()
+    const paths = ['a?.md', 'a[1].md', '{a,b}.md']
+    expect(await tool(agent, 'lease_notes', { paths })).toMatchObject({ data: { lease: 'granted', paths } })
+    expect(agent.made).toEqual([{ action: 'lock.set', args: { paths, ms: 10 * 60_000 } }])
+  })
+
   it('releases through lock.clear on the agent\'s client', async () => {
     const agent = agentClient()
     expect(await tool(agent, 'release_notes', { paths: ['a.md'] })).toEqual({ data: { lease: 'released', paths: ['a.md'] } })
@@ -162,7 +170,7 @@ describe('note_history', () => {
   })
 })
 
-const NOT_EXACT = 'paths must be notes\' exact paths, with no * ? [ ] { } and no / at the end'
+const NOT_EXACT = 'paths must be notes\' exact paths, with no * and no / at the end'
 
 describe('a tool\'s arguments', () => {
   it.each([
@@ -184,9 +192,7 @@ describe('a tool\'s arguments', () => {
     // The lock takes a pattern or a folder as one literal name, which would cover none of the notes the agent meant
     ['lease_notes', { paths: ['a.md', 'projects/*'] }, NOT_EXACT],
     ['lease_notes', { paths: ['a.md', 'projects/**'] }, NOT_EXACT],
-    ['lease_notes', { paths: ['a.md', 'a?.md'] }, NOT_EXACT],
-    ['lease_notes', { paths: ['a.md', 'a[1].md'] }, NOT_EXACT],
-    ['lease_notes', { paths: ['a.md', '{a,b}.md'] }, NOT_EXACT],
+    ['lease_notes', { paths: ['a.md', 'a*.md'] }, NOT_EXACT],
     ['lease_notes', { paths: ['a.md', 'projects/'] }, NOT_EXACT],
   ])('answers %s with %j as a tool error and calls nothing', async (name, args, problem) => {
     const agent = agentClient({ 'a.md': 'x' })

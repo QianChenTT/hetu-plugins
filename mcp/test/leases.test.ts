@@ -149,11 +149,19 @@ describe('lease_notes and release_notes', () => {
 
   it('refuses a pattern or a folder, leasing none of the others and nothing under it', async () => {
     const { fake } = await started()
-    const error = 'Invalid arguments: paths must be notes\' exact paths, with no * ? [ ] { } and no / at the end'
+    const error = 'Invalid arguments: paths must be notes\' exact paths, with no * and no / at the end'
     expect(await lease(fake, 1, { paths: ['projects/a.md', 'projects/*'] })).toEqual({ error })
     expect(await lease(fake, 1, { paths: ['projects/'] })).toEqual({ error })
     expect(await write(fake, 2, 'projects/a.md')).toBe('written')
     expect(await write(fake, 2, 'projects/b.md')).toBe('written')
+  })
+
+  it('leases a name holding ? [ ] { } as that one note', async () => {
+    const { fake } = await started()
+    const paths = ['projects/a?.md', 'projects/a[1].md', 'projects/{a,b}.md']
+    expect(await lease(fake, 1, { paths })).toEqual(granted(10, ...paths))
+    expect(await lease(fake, 2, { paths: ['projects/a[1].md'] })).toEqual(LOCKED)
+    expect(await lease(fake, 2, { paths: ['projects/a.md', 'projects/a1.md'] })).toEqual(granted(10, 'projects/a.md', 'projects/a1.md'))
   })
 
   it('renews only when taken again, with its own minutes, a write renewing nothing', async () => {
