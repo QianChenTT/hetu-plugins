@@ -3,7 +3,7 @@
 // A step takes each committed path out of pending before history.commit answers. So the caller puts a failed commit's
 // paths back and never writes back a step's pending once a change came in after it
 
-import { actionPathProblem } from '../../hetu/core/api/actions.ts'
+import { actionPathProblem } from '@hetu/sdk'
 
 // A note is committed this long after its last change, so a burst of saves makes one commit
 export const QUIET_MS = 30_000
