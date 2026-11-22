@@ -1,7 +1,7 @@
 // A tool's arguments as one table, from which come both the JSON Schema tools/list shows and the check on each call,
 // so the two can't differ
 export type Param =
-  | { type: 'string', description: string, optional?: true }
+  | { type: 'string', description: string, optional?: true, minLength?: 1 }
   | { type: 'integer', description: string, optional?: true, minimum: number, maximum: number }
 export type Params = Readonly<Record<string, Param>>
 export type Args = Record<string, string | number | undefined>
@@ -23,6 +23,7 @@ export function checked(params: Params, given: Record<string, unknown>): { args:
     if (value === undefined && param.optional === true) continue
     if (value === undefined) return { problem: `${name} is required` }
     if (param.type === 'string' && typeof value !== 'string') return { problem: `${name} must be a string` }
+    if (param.type === 'string' && param.minLength === 1 && value === '') return { problem: `${name} must not be empty` }
     if (param.type === 'integer' && !(Number.isSafeInteger(value) && (value as number) >= param.minimum && (value as number) <= param.maximum)) {
       return { problem: `${name} must be an integer from ${param.minimum} to ${param.maximum}` }
     }

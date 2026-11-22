@@ -8,8 +8,8 @@ export const COMMIT = 'c'.repeat(40)
 const versionOf = (n: number) => n.toString(16).padStart(64, '0')
 
 // The client a handle call carries for the agent, in memory: notes with a version each, a history log for every path
-// and any action refused with the code named or broken. Every call lands in made, refused or not
-export function agentClient(notes: Record<string, string> = {}, options: { log?: Commit[], refuse?: Record<string, string>, throws?: string, commit?: string | null } = {}) {
+// and any action refused with the code named or broken. changedAfterRead is a note's text once it was read Every call lands in made, refused or not
+export function agentClient(notes: Record<string, string> = {}, options: { log?: Commit[], refuse?: Record<string, string>, throws?: string, commit?: string | null, changedAfterRead?: string } = {}) {
   const made: Made[] = []
   const held = new Map(Object.entries(notes).map(([path, text], n) => [path, { text, version: versionOf(n + 1) }]))
   let written = 100
@@ -25,6 +25,8 @@ export function agentClient(notes: Record<string, string> = {}, options: { log?:
       read: step('luoshu.read', ({ path }) => {
         const note = held.get(path as string)
         if (note === undefined) throw new Refused('not-found', 'luoshu.read')
+        // Someone else's write landing between this read and the next write
+        if (options.changedAfterRead !== undefined) held.set(path as string, { text: options.changedAfterRead, version: versionOf(written++) })
         return { path, ...note }
       }),
       list: step('luoshu.list', () => ({ paths: [...held.keys()].sort(), next: null })),

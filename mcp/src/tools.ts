@@ -40,11 +40,29 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
       const at = text(args, 'path')
       const base = args.base_version === undefined ? {} : { baseVersion: text(args, 'base_version') }
       const { version } = await agent.luoshu.write({ path: at, text: text(args, 'text'), ...base })
-      // A commit made on the agent's call names the agent's label as its author
-      const committed = await settled(agent.history.commit({ paths: [at], message: `write_note ${at}` }))
-      if ('reason' in committed) return { path: at, version, commit: { outcome: 'not recorded', reason: committed.reason } }
-      const id = committed.value.commit
-      return { path: at, version, commit: id === null ? { outcome: 'nothing to record' } : { outcome: 'recorded', commit: id } }
+      return { path: at, version, commit: await recorded(agent, at, 'write_note') }
+    },
+  },
+  edit_note: {
+    description: 'Replace one exact piece of a note\'s text. Read the note first and pass its version as base_version. old_text has to be in the note exactly once, with enough of the text around it to be. A note changed since base_version is refused as stale. hetu records each edit in its history under this agent\'s name and commit says recorded, nothing to record or not recorded with the reason',
+    params: {
+      path,
+      old_text: { type: 'string', description: 'The text to replace, exactly as the note holds it', minLength: 1 },
+      new_text: { type: 'string', description: 'The text to put in its place' },
+      base_version: { type: 'string', description: 'The version read_note gave' },
+    },
+    readOnly: false,
+    async run(agent, args) {
+      const note = await agent.luoshu.read({ path: text(args, 'path') })
+      if (note.version !== args.base_version) throw new Refused('stale', 'luoshu.read')
+      const old = text(args, 'old_text')
+      const at = note.text.indexOf(old)
+      if (at === -1) throw new Unmet('Not found: old_text is not in the note')
+      if (note.text.indexOf(old, at + 1) !== -1) throw new Unmet('Not one place: old_text is in the note more than once. Give more of the text around it')
+      const edited = note.text.slice(0, at) + text(args, 'new_text') + note.text.slice(at + old.length)
+      // The version read, so a write landing since refuses this one as stale and stands
+      const { version } = await agent.luoshu.write({ path: note.path, text: edited, baseVersion: note.version })
+      return { path: note.path, version, commit: await recorded(agent, note.path, 'edit_note') }
     },
   },
   note_history: {
@@ -54,6 +72,17 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
     run: (agent, args) => agent.history.log({ path: text(args, 'path'), ...(args.limit === undefined ? {} : { limit: args.limit as number }) }),
   },
 })
+
+// A tool's own refusal, its message the tool error
+class Unmet extends Error {}
+
+// A commit made on the agent's call names the agent's label as its author
+async function recorded(agent: Client, at: string, tool: string): Promise<Data> {
+  const committed = await settled(agent.history.commit({ paths: [at], message: `${tool} ${at}` }))
+  if ('reason' in committed) return { outcome: 'not recorded', reason: committed.reason }
+  const id = committed.value.commit
+  return id === null ? { outcome: 'nothing to record' } : { outcome: 'recorded', commit: id }
+}
 
 // A history call made after the note's own landed, whose refusal or failure leaves the note's answer standing with
 // the history part saying why
@@ -98,6 +127,7 @@ export async function called(agent: Client, name: string, given: Record<string, 
   try {
     return outcome(JSON.stringify(await tool.run(agent, check.args)), false)
   } catch (error) {
+    if (error instanceof Unmet) return outcome(error.message, true)
     if (!(error instanceof Refused)) return outcome('Failed: hetu could not finish the call', true)
     return outcome(`Refused: ${error.code}${Object.hasOwn(HINTS, error.code) ? HINTS[error.code] : ''}`, true)
   }

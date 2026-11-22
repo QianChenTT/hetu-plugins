@@ -24,7 +24,7 @@ async function tool(agent: ReturnType<typeof agentClient>, name: unknown, args?:
 }
 
 describe('the tools mcp lists', () => {
-  it('are the four written in mcp, as the snapshot holds them, in both eras', async () => {
+  it('are the ones written in mcp, as the snapshot holds them, in both eras', async () => {
     const snapshot = JSON.parse(await readFile(path.join(import.meta.dirname, 'tools-list.json'), 'utf8')) as unknown
     const modern = answered({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { _meta: meta } })
     expect(modern).toEqual({ status: 200, body: { jsonrpc: '2.0', id: 1, result: { resultType: 'complete', tools: snapshot, _meta: serverInfo, ttlMs: 300000, cacheScope: 'public' } } })
@@ -202,6 +202,61 @@ describe('the Mcp-Name header', () => {
     expect(await answeredFor(agent.client, call('read_note', { path: 'a.md' }), { 'mcp-name': header })).toEqual({
       status: 400, body: { jsonrpc: '2.0', id: 1, error: { code: -32020, message: 'Header mismatch' } },
     })
+    expect(agent.made).toEqual([])
+  })
+})
+
+describe('edit_note', () => {
+  const edit = (args: Record<string, unknown> = {}) => ({ path: 'a.md', old_text: 'two', new_text: '2', base_version: version(1), ...args })
+
+  it('replaces the one place the old text is, writes over the version it read and commits, all on the agent\'s client', async () => {
+    const agent = agentClient({ 'a.md': 'one two three' })
+    expect(await tool(agent, 'edit_note', edit())).toEqual({ data: { path: 'a.md', version: version(100), commit: { outcome: 'recorded', commit: COMMIT } } })
+    expect(agent.made).toEqual([
+      { action: 'luoshu.read', args: { path: 'a.md' } },
+      { action: 'luoshu.write', args: { path: 'a.md', text: 'one 2 three', baseVersion: version(1) } },
+      { action: 'history.commit', args: { paths: ['a.md'], message: 'edit_note a.md' } },
+    ])
+  })
+
+  it('puts the new text in as it is, with no pattern read in it', async () => {
+    const agent = agentClient({ 'a.md': 'one two three' })
+    await tool(agent, 'edit_note', edit({ new_text: '$& $1 $$' }))
+    expect(agent.held.get('a.md')?.text).toBe('one $& $1 $$ three')
+  })
+
+  const stale = 'Refused: stale. The note changed since base_version or exists while it was left out. Read it again and write with its version'
+
+  it('answers an edit from a version older than the note\'s stale and writes nothing', async () => {
+    const agent = agentClient({ 'a.md': 'one two three' })
+    expect(await tool(agent, 'edit_note', edit({ base_version: version(9) }))).toEqual({ error: stale })
+    expect(agent.made.map(made => made.action)).toEqual(['luoshu.read'])
+  })
+
+  // The write carries the version read, so another write landing after the read refuses it and is kept
+  it('answers an edit whose note changed after its read stale and keeps the newer text', async () => {
+    const agent = agentClient({ 'a.md': 'one two three' }, { changedAfterRead: 'one two three four' })
+    expect(await tool(agent, 'edit_note', edit())).toEqual({ error: stale })
+    expect(agent.held.get('a.md')?.text).toBe('one two three four')
+    expect(agent.made.map(made => made.action)).toEqual(['luoshu.read', 'luoshu.write'])
+  })
+
+  it.each([
+    ['isn\'t in the note', 'four', 'Not found: old_text is not in the note'],
+    ['is in the note twice', 'o', 'Not one place: old_text is in the note more than once. Give more of the text around it'],
+    ['overlaps itself in the note', 'aa', 'Not one place: old_text is in the note more than once. Give more of the text around it'],
+  ])('answers old text that %s as a tool error and writes nothing', async (_name, old, error) => {
+    const agent = agentClient({ 'a.md': 'one two aaa' })
+    expect(await tool(agent, 'edit_note', edit({ old_text: old }))).toEqual({ error })
+    expect(agent.made.map(made => made.action)).toEqual(['luoshu.read'])
+  })
+
+  it.each([
+    [{ old_text: '' }, 'old_text must not be empty'],
+    [{ base_version: undefined }, 'base_version is required'],
+  ])('answers %j as a tool error and calls nothing', async (args, problem) => {
+    const agent = agentClient({ 'a.md': 'one two three' })
+    expect(await tool(agent, 'edit_note', edit(args))).toEqual({ error: `Invalid arguments: ${problem}` })
     expect(agent.made).toEqual([])
   })
 })
