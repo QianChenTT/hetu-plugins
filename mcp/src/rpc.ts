@@ -1,4 +1,4 @@
-// One JSON-RPC 2.0 message as MCP sends it, read by hand, and the answer mcp-http-handler passes back: a status it
+// One JSON-RPC 2.0 message as MCP sends it, read by hand with the answer mcp-http-handler passes back: a status it
 // takes and a body of one line of JSON or none
 
 export type Status = 200 | 202 | 400 | 404
@@ -41,7 +41,7 @@ function written(status: Status, message: Record<string, unknown>): string | nul
   return utf8.encode(body).byteLength <= MAX_ANSWER_BYTES ? body : null
 }
 
-// An error with the id of the request when it could be read, and with none when it couldn't
+// An error with the id of the request when it could be read and with none when it couldn't
 export function errorAnswer(status: Status, id: Id | undefined, code: number, data?: unknown): Answer {
   const error = { code, message: MESSAGES[code], ...(data === undefined ? {} : { data }) }
   const body = written(status, { ...(id === undefined ? {} : { id }), error })
