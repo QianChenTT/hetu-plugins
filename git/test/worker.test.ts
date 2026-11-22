@@ -591,6 +591,7 @@ describe('the git worker', () => {
     }))
     await fake.stop()
     await fake.luoshu.write('n/a.md', 'kept')
+    await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
     const clock = new TestClock()
     let refusing = true
     const sets: [string, unknown][] = []
@@ -651,6 +652,21 @@ describe('the git worker', () => {
     clock.advance(1)
     await until(async () => (await log(fake, 'n/a.md')).length === 1)
     await until(() => JSON.stringify(fake.stored('storage', 'pending')) === '[]')
+  })
+
+  // A note removed while the plugin was off is never heard of, so the reason kept for it would stay for good
+  it('forgets at start the reason kept for a note removed since', async () => {
+    const fake = core()
+    await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
+    await fake.start(definePlugin({
+      start: async ctx => { await ctx.storage.set({ key: 'parked', value: [['n/big.md', 'too large'], ['n/gone.md', 'too large']] }) },
+    }))
+    await fake.stop()
+    const { spec, made } = plugin({ clock: new TestClock() })
+    await fake.start(spec)
+    await until(() => made.committer!.parked('n/gone.md') === null)
+    expect(made.committer!.parked('n/big.md')).toBe('too large')
+    await until(() => JSON.stringify(fake.stored('storage', 'parked')) === '[["n/big.md","too large"]]')
   })
 
   it('reads kept reasons that aren\'t a list of a path and a reason history gives as none', async () => {

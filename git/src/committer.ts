@@ -62,7 +62,7 @@ const realClock: Clock = {
 // held says whether a lock holds a note now. Always false until the lock step asks lock.held
 export type CommitterOptions = { clock?: Clock, held?: Held }
 
-type Ctx = Pick<PluginContext, 'events' | 'history' | 'storage' | 'onStop' | 'try'>
+type Ctx = Pick<PluginContext, 'events' | 'history' | 'luoshu' | 'storage' | 'onStop' | 'try'>
 
 // The git view's worker: hears the luoshu, keeps what waits in its storage and commits through history, one commit
 // after another
@@ -151,8 +151,20 @@ export class Committer {
   // The kept reasons once read, a reason this run already holds kept over the stored one
   private takeParked(kept: unknown): void {
     this.readParked = true
-    for (const [path, reason] of parkedOf(kept)) if (!this.parkedFor.has(path)) this.parkedFor.set(path, reason)
+    const read = parkedOf(kept)
+    for (const [path, reason] of read) if (!this.parkedFor.has(path)) this.parkedFor.set(path, reason)
     this.lastParked = kept === null || kept === undefined ? '[]' : JSON.stringify(kept)
+    if (read.size > 0) void this.forgetRemoved([...read.keys()]).catch(threw)
+  }
+
+  // A note removed while the plugin was off is never heard of, so the reason kept for it is dropped once a read finds
+  // no such note
+  private async forgetRemoved(paths: readonly string[]): Promise<void> {
+    for (const path of paths) {
+      const read = await this.ctx.try(this.ctx.luoshu.read({ path })).catch(() => null)
+      if (read?.ok === false && read.refused.code === 'not-found') this.parkedFor.delete(path)
+    }
+    this.save()
   }
 
   // Every note it knows of is committed but one a dropped commit not yet sent will read, and nothing when none is left
