@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { MAX_ANSWER_BYTES } from '../src/rpc.ts'
 import { agentClient, COMMIT, type Commit } from './fakes.ts'
 import { answered, answeredFor } from './helpers.ts'
 
@@ -41,7 +42,7 @@ describe('read_note', () => {
   it('reads the note and names the last change history recorded for it, both on the agent\'s client', async () => {
     const agent = agentClient({ 'a.md': 'one\ntwo' }, { log: [last, { ...last, author: 'hetu' }] })
     expect(await tool(agent, 'read_note', { path: 'a.md' })).toEqual({
-      data: { path: 'a.md', version: version(1), text: 'one\ntwo', last_recorded_change: { author: last.author, date: last.date, message: last.message } },
+      data: { path: 'a.md', version: version(1), text: 'one\ntwo', last_recorded_change: { outcome: 'found', author: last.author, date: last.date, message: last.message } },
     })
     expect(agent.made).toEqual([
       { action: 'luoshu.read', args: { path: 'a.md' } },
@@ -50,11 +51,18 @@ describe('read_note', () => {
   })
 
   it.each([
-    ['history holds no commit for it', {}],
-    ['the agent may not read history', { refuse: { 'history.log': 'not-granted' } }],
-  ])('names no last change when %s', async (_name, options) => {
+    ['none when history holds no commit for it', {}, { outcome: 'none' }],
+    ['not read when the agent may not read history', { refuse: { 'history.log': 'not-granted' } }, { outcome: 'not read', reason: 'not-granted' }],
+    ['not read when the history call broke', { throws: 'history.log' }, { outcome: 'not read', reason: 'failed' }],
+  ])('gives the note and says the last change is %s', async (_name, options, change) => {
     const agent = agentClient({ 'a.md': 'x' }, options)
-    expect(await tool(agent, 'read_note', { path: 'a.md' })).toMatchObject({ data: { text: 'x', last_recorded_change: null } })
+    expect(await tool(agent, 'read_note', { path: 'a.md' })).toEqual({ data: { path: 'a.md', version: version(1), text: 'x', last_recorded_change: change } })
+  })
+
+  // The answer goes back as JSON within the handler's 4 MiB, with the text a second time escaped
+  it('answers a note too large to send back as a tool error', async () => {
+    const agent = agentClient({ 'a.md': 'é'.repeat(MAX_ANSWER_BYTES / 2) })
+    expect(await tool(agent, 'read_note', { path: 'a.md' })).toEqual({ error: 'Too large: the answer would pass the 4 MiB hetu can send back' })
   })
 
   it.each([
@@ -88,7 +96,7 @@ describe('list_notes', () => {
 describe('write_note', () => {
   it('writes over the version read and then commits the note to history, both on the agent\'s client', async () => {
     const agent = agentClient({ 'a.md': 'x' })
-    expect(await tool(agent, 'write_note', { path: 'a.md', text: 'y', base_version: version(1) })).toEqual({ data: { path: 'a.md', version: version(100), commit: COMMIT } })
+    expect(await tool(agent, 'write_note', { path: 'a.md', text: 'y', base_version: version(1) })).toEqual({ data: { path: 'a.md', version: version(100), commit: { outcome: 'recorded', commit: COMMIT } } })
     expect(agent.made).toEqual([
       { action: 'luoshu.write', args: { path: 'a.md', text: 'y', baseVersion: version(1) } },
       { action: 'history.commit', args: { paths: ['a.md'], message: 'write_note a.md' } },
@@ -98,7 +106,7 @@ describe('write_note', () => {
 
   it('creates a note with no base version', async () => {
     const agent = agentClient()
-    expect(await tool(agent, 'write_note', { path: 'n/b.md', text: '' })).toMatchObject({ data: { path: 'n/b.md', commit: COMMIT } })
+    expect(await tool(agent, 'write_note', { path: 'n/b.md', text: '' })).toMatchObject({ data: { path: 'n/b.md', commit: { outcome: 'recorded', commit: COMMIT } } })
     expect(agent.made[0]).toEqual({ action: 'luoshu.write', args: { path: 'n/b.md', text: '' } })
   })
 
@@ -110,9 +118,14 @@ describe('write_note', () => {
     expect(agent.made.map(made => made.action)).toEqual(['luoshu.write'])
   })
 
-  it('keeps a write whose commit is refused and says no commit was made', async () => {
-    const agent = agentClient({ 'a.md': 'x' }, { refuse: { 'history.commit': 'not-granted' } })
-    expect(await tool(agent, 'write_note', { path: 'a.md', text: 'y', base_version: version(1) })).toEqual({ data: { path: 'a.md', version: version(100), commit: null } })
+  it.each([
+    ['nothing to record when history held the note as written', { commit: null }, { outcome: 'nothing to record' }],
+    ['not recorded when the commit is refused', { refuse: { 'history.commit': 'not-granted' } }, { outcome: 'not recorded', reason: 'not-granted' }],
+    ['not recorded when the commit call broke', { throws: 'history.commit' }, { outcome: 'not recorded', reason: 'failed' }],
+  ])('keeps the write as it landed and says the commit is %s', async (_name, options, commit) => {
+    const agent = agentClient({ 'a.md': 'x' }, options)
+    expect(await tool(agent, 'write_note', { path: 'a.md', text: 'y', base_version: version(1) })).toEqual({ data: { path: 'a.md', version: version(100), commit } })
+    expect(agent.held.get('a.md')?.text).toBe('y')
   })
 })
 
@@ -165,7 +178,7 @@ describe('a tools/call MCP can\'t serve', () => {
     const plain = (name: string) => ({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name, arguments: { path: 'a.md' } } })
     expect(await answeredFor(agent.client, plain('read_note'))).toEqual({
       status: 200,
-      body: { jsonrpc: '2.0', id: 3, result: { content: [{ type: 'text', text: JSON.stringify({ path: 'a.md', version: version(1), text: 'x', last_recorded_change: null }) }], isError: false } },
+      body: { jsonrpc: '2.0', id: 3, result: { content: [{ type: 'text', text: JSON.stringify({ path: 'a.md', version: version(1), text: 'x', last_recorded_change: { outcome: 'none' } }) }], isError: false } },
     })
     expect(await answeredFor(agent.client, plain('nope'))).toEqual({ status: 200, body: { jsonrpc: '2.0', id: 3, error: { code: -32602, message: 'Invalid params' } } })
   })

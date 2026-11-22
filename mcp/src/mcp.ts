@@ -3,7 +3,7 @@ import {
   type Answer, errorAnswer, HEADER_MISMATCH, INVALID_PARAMS, INVALID_REQUEST, isObject, METHOD_NOT_FOUND, parse, type Request,
   resultAnswer, type Status, UNSUPPORTED_VERSION,
 } from './rpc.ts'
-import { called, toolList } from './tools.ts'
+import { called, TOO_LARGE, toolList } from './tools.ts'
 
 // The versions a request may name in its _meta, served with no handshake, newest first
 const VERSIONS = Object.freeze(['2026-07-28', '2025-11-25'])
@@ -70,7 +70,8 @@ function served(request: Request, header: string | undefined, agent: Client): An
   if (header !== undefined && header !== version) return errorAnswer(400, request.id, HEADER_MISMATCH)
   if (!VERSIONS.includes(version)) return errorAnswer(400, request.id, UNSUPPORTED_VERSION, { supported: VERSIONS, requested: version })
   if (!isObject(meta[CAPABILITIES_KEY])) return errorAnswer(400, request.id, INVALID_PARAMS)
-  const complete = (result: Record<string, unknown>) => resultAnswer(request.id, { resultType: 'complete', ...result, _meta: { [SERVER_KEY]: SERVER } })
+  const shaped = (result: Record<string, unknown>) => ({ resultType: 'complete', ...result, _meta: { [SERVER_KEY]: SERVER } })
+  const complete = (result: Record<string, unknown>, tooLarge?: Record<string, unknown>) => resultAnswer(request.id, shaped(result), tooLarge && shaped(tooLarge))
   if (request.method === 'server/discover') {
     return complete({ supportedVersions: VERSIONS, capabilities: CAPABILITIES, instructions: INSTRUCTIONS, ...KEEP })
   }
@@ -91,7 +92,7 @@ function handshaken(request: Request, agent: Client): Answer | Promise<Answer> {
   }
   if (method === 'ping') return resultAnswer(id, {})
   if (method === 'tools/list') return listed(request, 200, () => resultAnswer(id, { tools: toolList }))
-  if (method === 'tools/call') return toolCall(request, agent, 200, result => resultAnswer(id, result))
+  if (method === 'tools/call') return toolCall(request, agent, 200, (result, tooLarge) => resultAnswer(id, result, tooLarge))
   if (method === 'server/discover') return errorAnswer(400, id, INVALID_PARAMS)
   return errorAnswer(200, id, METHOD_NOT_FOUND)
 }
@@ -101,9 +102,9 @@ function listed(request: Request, errors: Status, answer: () => Answer): Answer 
   return request.params.cursor === undefined ? answer() : errorAnswer(errors, request.id, INVALID_PARAMS)
 }
 
-async function toolCall(request: Request, agent: Client, errors: Status, wrap: (result: Record<string, unknown>) => Answer): Promise<Answer> {
+async function toolCall(request: Request, agent: Client, errors: Status, wrap: (result: Record<string, unknown>, tooLarge: Record<string, unknown>) => Answer): Promise<Answer> {
   const { name, arguments: given = {} } = request.params
   if (typeof name !== 'string' || !isObject(given)) return errorAnswer(errors, request.id, INVALID_PARAMS)
   const result = await called(agent, name, given)
-  return result === null ? errorAnswer(errors, request.id, INVALID_PARAMS) : wrap(result)
+  return result === null ? errorAnswer(errors, request.id, INVALID_PARAMS) : wrap(result, TOO_LARGE)
 }

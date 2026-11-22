@@ -32,7 +32,7 @@ describe('the worker', () => {
     expect(read.status).toBe(200)
     expect(JSON.parse(read.body).result.isError).toBe(false)
     const written = await handle(call, { body: body('write_note', { path: 'a.md', text: 'y', base_version: agent.held.get('a.md')?.version }), headers: {} }) as { body: string }
-    expect(JSON.parse(JSON.parse(written.body).result.content[0].text).commit).toBe(COMMIT)
+    expect(JSON.parse(JSON.parse(written.body).result.content[0].text).commit).toEqual({ outcome: 'recorded', commit: COMMIT })
     expect(agent.made.map(made => made.action)).toEqual(['luoshu.read', 'history.log', 'luoshu.write', 'history.commit'])
     expect(touched).toEqual([])
   })

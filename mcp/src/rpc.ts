@@ -48,10 +48,11 @@ export function errorAnswer(status: Status, id: Id | undefined, code: number, da
   return body === null ? errorAnswer(status, id, INTERNAL_ERROR) : { status, body }
 }
 
-// A result past the cap answers an internal error, since no part of it can go
-export function resultAnswer(id: Id, result: Record<string, unknown>): Answer {
+// A result past the cap answers instead the one given for that, or an internal error, since no part of it can go
+export function resultAnswer(id: Id, result: Record<string, unknown>, tooLarge?: Record<string, unknown>): Answer {
   const body = written(200, { id, result })
-  return body === null ? errorAnswer(200, id, INTERNAL_ERROR) : { status: 200, body }
+  if (body !== null) return { status: 200, body }
+  return tooLarge === undefined ? errorAnswer(200, id, INTERNAL_ERROR) : resultAnswer(id, tooLarge)
 }
 
 // MCP takes one message to a body and no batch. An id is a string or an integer and never null, params an object
