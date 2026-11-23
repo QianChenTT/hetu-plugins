@@ -1,7 +1,7 @@
 import { type Client, Refused } from '@hetu/sdk'
 import { type Args, checked, inputSchema, type Params } from './schema.ts'
 
-// Each tool mcp lists, written here by hand. run gets the client of the handle call alone, whose every call carries
+// Each tool mcp lists, written here by hand. run gets the client of the door.handle call alone, whose every call carries
 // the agent's label and so is judged for the agent's pair too, never mcp's own ctx with its whole grant
 type Data = Record<string, unknown>
 type Tool = { description: string, params: Params, readOnly: boolean, run(agent: Client, args: Args): Promise<Data> }
@@ -121,7 +121,7 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
       // Read before the call, so until is never later than the lock's own end
       const from = Date.now()
       try {
-        // On the handle call's client, so the lock is held by the agent's own chain and judged for its pair
+        // On the door.handle call's client, so the lock is held by the agent's own chain and judged for its pair
         const { ms } = await agent.lock.set({ paths, ms: minutes * MINUTE })
         return { lease: 'granted', paths, minutes: Math.floor(ms / MINUTE), until: new Date(from + ms).toISOString() }
       } catch (error) {
@@ -205,7 +205,7 @@ const HINTS: Readonly<Record<string, string>> = Object.freeze({
 
 const outcome = (text: string, isError: boolean) => ({ content: [{ type: 'text', text }], isError })
 
-// What answers in place of a result past the handler's cap
+// What answers in place of a result past the door's cap
 export const TOO_LARGE = Object.freeze(outcome('Too large: the answer would pass the 4 MiB hetu can send back', true))
 
 // A tool's result, its data as one text block of JSON. A bad argument, a refusal or a call that broke is a tool error

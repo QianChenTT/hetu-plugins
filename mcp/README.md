@@ -2,23 +2,17 @@
 
 The MCP server of hetu: the plugin agents reach through hetu's door to read, write and lease the human's notes. It speaks MCP by hand with no MCP library. A request naming 2026-07-28 or 2025-11-25 in its `_meta` is served on its own and `initialize` agrees to 2025-11-25 or 2025-06-18 for a client of the handshake. Every request is answered on behalf of the agent that sent it
 
-It runs sandboxed like any plugin. hetu's `mcp-http-handler` holds the door and hands each MCP message to `mcp.handle` with the agent's label for `mcp` to answer. Every call `mcp` makes for an agent goes on that handle call's own client, so the gate judges it against `mcp`'s grants and the agent's own grants both. A handle call that names no agent is refused `invalid`
+It runs sandboxed like any plugin and holds the role `door.handle`, which hetu gives one plugin at a time. hetu's door is core code: it checks each request and passes its body and `mcp-` headers on as one `door.handle` call on behalf of the agent's label. The core delivers that call to `mcp` alone, only from the door's own process. `mcp` answers a status (200, 202, 400 or 404) and a body of one line of JSON or none, which the door writes back. Every call `mcp` makes for an agent goes on that call's own client, so the gate judges it against `mcp`'s grants and the agent's own grants both. A call that names no agent is refused `invalid`
 
 ## Installing
 
-`mcp` is meant to be installed from hetu's plugins folder like a community plugin: its built folder (`hetu-plugin.json` and `dist/`) copied in, then approved once in hetu's trusted window, which records the folder's hash and checks the files against it before every start
-
-Not built yet at the hetu this repo pins:
-
-- hetu reserves the id `mcp` for a first-party copy, so the plugins folder refuses this build until that reservation goes
-- hetu reads no plugin zip yet, so a release's zip has to be unpacked into the folder by hand
-- `mcp-http-handler` calls the plugin with the id `mcp` by name. Claiming the role the handler calls (`agents.handle`) waits for hetu's side
+`mcp` is installed from hetu's plugins folder like a community plugin: its built folder (`hetu-plugin.json` and `dist/`) copied in, then approved once in hetu's trusted window, which records the folder's hash and checks the files against it before every start. It needs a hetu of API version 5, the first with `door.handle`. The door and the pipe open while `mcp` runs and close when it stops
 
 The approval shows every grant in the manifest. `lock.set` on every note puts `mcp` in the highest risk class, Powerful
 
 ## Connecting an agent
 
-An agent reaches hetu through the stdio shim: it starts `hetu.exe --mcp-stdio`, which relays its stdin and stdout to the local pipe `mcp-http-handler` serves and starts hetu when it isn't running. The shim reads one JSON message a line, each at most 512 KiB. The first line has to name the client with `clientInfo.name`, as `initialize` and `server/discover` do. The client's name becomes its id and each connection gets a label `<client id>#<n>` of its own. The human confirms a client once a run of hetu
+An agent reaches hetu through the stdio shim: it starts `hetu.exe --mcp-stdio`, which relays its stdin and stdout to the local pipe hetu's door serves and starts hetu when it isn't running. The shim reads one JSON message a line, each at most 512 KiB. The first line has to name the client with `clientInfo.name`, as `initialize` and `server/discover` do. The client's name becomes its id and each connection gets a label `<client id>#<n>` of its own. The human confirms a client once a run of hetu
 
 Claude Code, in a project's `.mcp.json` or with `claude mcp add`:
 
@@ -101,9 +95,9 @@ A lease is a lock hetu's lock module holds for the agent's own session, its whol
 
 ## Code
 
-- `src/worker.ts`: the plugin, serving `handle` to `mcp-http-handler` alone
+- `src/worker.ts`: the plugin, serving the role `door.handle` the door calls
 - `src/mcp.ts`: the two eras of MCP, the methods and the version checks
-- `src/rpc.ts`: one JSON-RPC message read by hand, its errors and the answer within the handler's cap
+- `src/rpc.ts`: one JSON-RPC message read by hand, its errors and the answer within the door's cap
 - `src/tools.ts`: the tools, their descriptions and their answers
 - `src/schema.ts`: each tool's arguments as one table, giving both the JSON Schema `tools/list` shows and the check on each call
 - `test/leases.test.ts` runs the lease tools on the SDK's fake core with its real router, gate and lock. The other tests use a plain fake client

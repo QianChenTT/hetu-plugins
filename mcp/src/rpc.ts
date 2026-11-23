@@ -1,4 +1,4 @@
-// One JSON-RPC 2.0 message as MCP sends it, read by hand with the answer mcp-http-handler passes back: a status it
+// One JSON-RPC 2.0 message as MCP sends it, read by hand with the answer hetu's door passes back: a status it
 // takes and a body of one line of JSON or none
 
 export type Status = 200 | 202 | 400 | 404
@@ -24,7 +24,7 @@ const MESSAGES: Readonly<Record<number, string>> = Object.freeze({
   [UNSUPPORTED_VERSION]: 'Unsupported protocol version',
 })
 
-// The handler's cap on an answer's body in bytes, past which it answers 502 for the whole call
+// The door's cap on an answer's body in bytes, past which it answers 502 for the whole call
 export const MAX_ANSWER_BYTES = 4 * 1024 * 1024
 
 export type Request = { id: Id, method: string, params: Record<string, unknown> }

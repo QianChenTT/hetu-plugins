@@ -2,11 +2,11 @@
   "id": "mcp",
   "name": "MCP",
   "version": "0.1.0",
-  "api": "^4",
+  "api": "^5",
   "entries": { "worker": "dist/worker.js" },
   "requires": ["luoshu"],
-  "provides": { "actions": { "handle": { "from": ["mcp-http-handler"] } } },
   "capabilities": [
+    { "type": "door.handle" },
     { "type": "luoshu.list", "paths": ["**"] },
     { "type": "luoshu.read", "paths": ["**"] },
     { "type": "luoshu.write", "paths": ["**"] },

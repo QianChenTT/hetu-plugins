@@ -21,10 +21,10 @@ const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion'
 const CAPABILITIES_KEY = 'io.modelcontextprotocol/clientCapabilities'
 const SERVER_KEY = 'io.modelcontextprotocol/serverInfo'
 
-// The handler's args: the body as the agent sent it and its mcp- headers, none over the pipe. A notification gets
+// door.handle's args: the body as the agent sent it and its mcp- headers, none over the pipe. A notification gets
 // no answer, so its body is none. A request showing anything of 2026-07-28 is served alone as that version has it, any
 // other as after the handshake of 2025-11-25. A header is checked against the body only when the door passed it,
-// since the pipe passes none. agent is the handle call's own client, the one tools/call may reach
+// since the pipe passes none. agent is the door.handle call's own client, the one tools/call may reach
 export function respond(args: unknown, agent: Client): Answer | Promise<Answer> {
   if (!isObject(args) || typeof args.body !== 'string' || !isObject(args.headers)) return errorAnswer(400, undefined, INVALID_REQUEST)
   if (!Object.values(args.headers).every(value => typeof value === 'string')) return errorAnswer(400, undefined, INVALID_REQUEST)
