@@ -50,6 +50,10 @@ const inlineStyles: Readonly<Record<string, MarkStyle>> = Object.freeze({
 // Markers hidden whole, each one of the element its parent is
 const hiddenNodes = new Set(['EmphasisMark', 'StrikethroughMark', 'HighlightMark', 'LinkMark', 'CodeInfo', 'LinkTitle', 'CodeMark'])
 
+// A callout's marker as Obsidian writes it at the start of a quote: [!type], a fold sign - or + and the spaces before
+// the title, which stays visible
+const CALLOUT = /^\[![^\]\s]+\][-+]?[ \t]*/
+
 // How long one call may parse to reach the ranges asked for. Whatever isn't parsed yet comes on a later call
 const PARSE_MS = 50
 
@@ -104,7 +108,14 @@ export function hiddenMarks(
     elementOf(owner).marks.push({ kind: 'line', from: state.doc.lineAt(at).from, style, group: groupFor(owner) })
   }
   const text = (from: number, to: number) => state.doc.sliceString(from, to)
-  const end = ranges.reduce((most, range) => Math.max(most, range.to), 0)
+  // A callout's [!type] after the quote marker on the quote's first line, with its fold sign and the space before the
+  // title, hidden in the quote marker's one range so the caret meets a single marker. 0 on any other line
+  const calloutLength = (quote: SyntaxNode, at: number) => {
+    const first = state.doc.lineAt(quote.from)
+    if (quote.name !== 'Blockquote' || at > first.to) return 0
+    return CALLOUT.exec(text(at, first.to))?.[0].length ?? 0
+  }
+  const end =ranges.reduce((most, range) => Math.max(most, range.to), 0)
   const tree = ensureSyntaxTree(state, end, PARSE_MS) ?? syntaxTree(state)
 
   for (const { from, to } of ranges) {
@@ -144,10 +155,13 @@ export function hiddenMarks(
           case 'Escape':
             hide(node, node.from, node.from + 1, 'open')
             break
-          case 'QuoteMark':
-            hide(quoteOf(node), node.from, text(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to, 'open')
-            line(quoteOf(node), node.from, 'quote')
+          case 'QuoteMark': {
+            const quote = quoteOf(node)
+            const after = text(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to
+            hide(quote, node.from, after + calloutLength(quote, after), 'open')
+            line(quote, node.from, 'quote')
             break
+          }
           case 'ListMark':
             if (parent.parent?.name === 'BulletList' && !showing(parent)) elementOf(node).marks.push({ kind: 'widget', from: node.from, to: node.to, text: '•', group: groupFor(parent) })
             break

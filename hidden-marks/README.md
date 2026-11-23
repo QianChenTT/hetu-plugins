@@ -8,6 +8,8 @@ The format keys are its own bindings until a shortcuts plugin holds the table: M
 
 Its settings are an item in the status row, not a view taking a place in the layout, whose button opens a popover with a box for each element that hides: bold, italic, strikethrough, inline code, highlight, headings, bullets, quotes, horizontal rules, links' targets and code fences, each ticked at first. An unticked element keeps its style and shows its markdown. The choice is kept in the plugin's storage and every open note is marked again
 
+A callout, a quote whose first line starts `> [!type]` as Obsidian writes it, has its `[!type]`, its fold sign `-` or `+` and the spaces after them hidden in the same range as the quote marker, so the caret meets one marker. Its title stays visible and its lines are drawn as a quote. A callout is a quote in the settings: unticking quotes shows its markdown too
+
 The editor page keeps only the markdown language. A switches file from when hidden marks ran in the page and naming it in `off` is read with the id dropped
 
 - `hetu-plugin.json`: the manifest the plugins manager checks and the fake core grants
