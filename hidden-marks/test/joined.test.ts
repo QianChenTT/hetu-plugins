@@ -459,3 +459,35 @@ describe('answer 9: the settings choose which elements hide', () => {
     await choose(true, 'x bold y\nx link y')
   })
 })
+
+describe('callouts', () => {
+  const CALLOUT = '> [!note]- Title\n> body'
+
+  it("hides the [!type] and fold sign, the title and body shown", async () => {
+    const note = await opened(CALLOUT)
+    expect(note.visible).toBe('Title\nbody')
+  })
+
+  it('keeps the marker hidden at every place the cursor can be put on the first line', async () => {
+    const note = await opened(CALLOUT)
+    for (let pos = 0; pos <= 16; pos++) {
+      note.click(pos)
+      expect(note.visible).toBe('Title\nbody')
+    }
+  })
+
+  it('shows the whole callout on an Alt+click in its title and leaves the cursor there', async () => {
+    const note = await opened(CALLOUT)
+    note.altClick(13)
+    expect(note.visible).toBe(CALLOUT)
+    expect(note.head).toBe(13)
+  })
+
+  it('keeps text typed in the title in the title, the marker still hidden', async () => {
+    const note = await opened(CALLOUT)
+    note.click(16)
+    await note.type('s')
+    expect(note.text).toBe('> [!note]- Titles\n> body')
+    expect(note.visible).toBe('Titles\nbody')
+  })
+})

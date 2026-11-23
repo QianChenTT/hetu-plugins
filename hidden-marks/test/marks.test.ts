@@ -216,3 +216,55 @@ describe('an element the human chose to show', () => {
     expect(hides(shownOf('```\ncode\n```', 'fence'))).toEqual([])
   })
 })
+
+describe('a callout', () => {
+  it("hides [!type] with the quote marker and the space before the title, the title kept and the line a quote", () => {
+    expect(sorted(marksOf('> [!note] Title\n> body'))).toEqual([
+      { kind: 'hide', from: 0, to: 10, group: 'g0Blockquote', edge: 'open' },
+      { kind: 'line', from: 0, style: 'quote', group: 'g0Blockquote' },
+      { kind: 'hide', from: 16, to: 18, group: 'g0Blockquote', edge: 'open' },
+      { kind: 'line', from: 16, style: 'quote', group: 'g0Blockquote' },
+    ])
+  })
+
+  it.each([
+    ['a fold sign -', '> [!tip]- Folded', 10],
+    ['a fold sign +', '> [!tip]+ Open', 10],
+    ['no title', '> [!warning]', 12],
+    ['no space after the quote marker', '>[!info] T', 9],
+    ['a type with a dash', '> [!my-type] T', 13],
+  ])('hides the marker whole with %s', (_case, text, to) => {
+    expect(hides(marksOf(text))).toEqual([{ kind: 'hide', from: 0, to, group: 'g0Blockquote', edge: 'open' }])
+  })
+
+  // A [!type] that is no callout's is the link the parser reads it as, its brackets hidden as before
+  it('hides only the first line\'s marker, a later [!type] left a link', () => {
+    const marks = hides(marksOf('> a\n> [!note] b'))
+    expect(marks).toContainEqual({ kind: 'hide', from: 4, to: 6, group: 'g0Blockquote', edge: 'open' })
+    expect(marks).toContainEqual({ kind: 'hide', from: 6, to: 7, group: 'g6Link', edge: 'open' })
+  })
+
+  it('hides the marker of a callout inside a quote in the inner quote\'s range', () => {
+    expect(hides(marksOf('> > [!note] T'))).toEqual([
+      { kind: 'hide', from: 0, to: 2, group: 'g0Blockquote', edge: 'open' },
+      { kind: 'hide', from: 2, to: 12, group: 'g2Blockquote', edge: 'open' },
+    ])
+  })
+
+  it.each([
+    ['an empty type', '> [!] T'],
+    ['a space in the type', '> [!a b] T'],
+    ['no bang', '> [note] T'],
+    ['text before it', '> x [!note] T'],
+    ['a link after it', '> [!note](u) T'],
+  ])('leaves a line with %s a plain quote', (_case, text) => {
+    const marks = hides(marksOf(text))
+    expect(marks.filter(mark => mark.group === 'g0Blockquote')).toEqual([{ kind: 'hide', from: 0, to: 2, group: 'g0Blockquote', edge: 'open' }])
+  })
+
+  it('shows its markdown while quotes are unticked, the lines still drawn as a quote', () => {
+    const state = stateOf('> [!note] T')
+    const marks = hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart, new Set(['quote'])).flatMap(element => element.marks)
+    expect(marks).toEqual([{ kind: 'line', from: 0, style: 'quote', group: 'g0Blockquote' }])
+  })
+})
