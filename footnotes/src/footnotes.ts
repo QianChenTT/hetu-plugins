@@ -78,9 +78,9 @@ function separator(text: string): string {
   return DEFINITION.test(last) ? after : `${after}\n`
 }
 
-// A numbered footnote put in: [^n] at pos and [^n]: on a line of its own at the end of the note, and where the cursor
-// goes after it, at the end of the new definition
-export function insertFootnote(text: string, pos: number, notes: readonly Footnote[]): { changes: ChangeJson, cursor: number } {
+// A numbered footnote put in: [^n] at pos and [^n]: on a line of its own at the end of the note, its id, and where the
+// cursor goes after it, after the reference, as the definitions are hidden in the editor and written in the view
+export function insertFootnote(text: string, pos: number, notes: readonly Footnote[]): { changes: ChangeJson, cursor: number, id: string } {
   const n = nextNumber(notes)
   const reference = `[^${n}]`
   // The separator as the text reads with the reference in, so a reference into an empty note still gets its blank line
@@ -88,7 +88,23 @@ export function insertFootnote(text: string, pos: number, notes: readonly Footno
   const changes: ChangeJson = pos === text.length
     ? [pos, [0, ...(reference + definition).split('\n')]]
     : [pos, [0, reference], text.length - pos, [0, ...definition.split('\n')]]
-  return { changes: changes.filter(part => part !== 0), cursor: text.length + reference.length + definition.length }
+  return { changes: changes.filter(part => part !== 0), cursor: pos + reference.length, id: String(n) }
+}
+
+// The block of definitions that ends the note, from the end of the last line holding anything else to the end of the
+// text, so the caret rests after that line. Null when the note ends in no definition or holds nothing but definitions
+export function definitionsBlock(text: string): { from: number, to: number } | null {
+  const lines = text.split('\n')
+  // Where the line looked at ends, walking up from the last
+  let end = text.length
+  let defined = false
+  for (let at = lines.length - 1; at >= 0; at--) {
+    const line = lines[at]!
+    if (line.trim() !== '' && !DEFINITION.test(line)) return defined ? { from: end, to: text.length } : null
+    if (line.trim() !== '') defined = true
+    end -= line.length + 1
+  }
+  return null
 }
 
 // A footnote's definition text replaced, or a definition put at the end of the note for one with none. A line break in

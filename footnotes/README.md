@@ -1,14 +1,14 @@
 # footnotes
 
-Footnotes, a sandboxed plugin built on `@hetu/sdk`. Its view lists the footnotes `[^id]` of the note open in the editor, each with its definition `[^id]: text` in an input the human changes in place. The definitions stay at the end of the note file, where git, agents and Obsidian read them
+Footnotes, a sandboxed plugin built on `@hetu/sdk`. Its view lists the footnotes `[^id]` of the note open in the editor, each with its definition `[^id]: text` in an input the human changes in place. The definitions stay at the end of the note file, where git, agents and Obsidian read them, and are hidden in the editor: the block of definitions that ends the note is one hidden range from the end of the last line holding anything else, so the caret rests after that line and the drawer's rules for hidden text hold. A note holding nothing but definitions shows them. Ctrl+/ shows the real text
 
-It holds `ui.read` and `ui.edit` on every note, `ui.command` for its key and `ui.view`. Nothing of the luoshu: it reads only a note the human opened, through `editor.read`, and changes it only through `editor.edit`, which the human then saves
+It holds `ui.read` and `ui.edit` on every note, `ui.decoration` to hide the definitions, `ui.command` for its key and `ui.view`. Nothing of the luoshu: it reads only a note the human opened, through `editor.read`, and changes it only through `editor.edit`, which the human then saves
 
 A footnote is listed in the order first referenced, then one defined and never referenced in the order defined, with `not in the text` after its id. A reference or definition in inline code or a fenced block is none. The first definition of an id wins, as in Obsidian. A definition is one line: a line break typed in the view becomes a space. A definition past 4000 characters is drawn cut with its input off, so an edit never cuts it. Up to 500 footnotes are listed
 
 The plugin keeps a copy of the open note's text, read with `editor.read` and kept in step with each change list `editor.changed` brings, read again when a version is missed. A change in a row's input goes when the input is left or Enter is pressed, as an edit made for the version the copy holds, which the drawer refuses as stale once the human typed there. A refusal shows in the view and the note is read again. A footnote with no definition gets one at the end of the note
 
-Mod-Shift-f is its own binding until a shortcuts plugin holds the table. It puts the next number past every numbered footnote as `[^n]` at the cursor and `[^n]: ` on a line of its own at the end of the note, after a blank line for a note's first definition, with the cursor after it to type the text, as Obsidian's Insert footnote does. A key the human typed past is refused as stale and puts nothing in
+Mod-Shift-f is its own binding until a shortcuts plugin holds the table. It puts the next number past every numbered footnote as `[^n]` at the cursor and `[^n]: ` on a line of its own at the end of the note, after a blank line for a note's first definition, with the cursor after the reference and the new footnote's row marked in the view, where its definition is written, as the definitions are hidden in the editor. A key the human typed past is refused as stale and puts nothing in
 
 The view follows the note last opened, typed in or scrolled among those still open, as hetu tells only the layout which note is current. hetu's layout places the view in its bottom panel under the note at first
 

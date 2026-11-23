@@ -1,11 +1,13 @@
 import { definePlugin, type PluginContext, type UiEvent } from '@hetu/sdk'
 import { Current } from './current.ts'
-import { applyChanges, type ChangeJson, type Footnote, footnotes, insertFootnote, setDefinition } from './footnotes.ts'
+import { applyChanges, type ChangeJson, definitionsBlock, type Footnote, footnotes, insertFootnote, setDefinition } from './footnotes.ts'
 import { Ids, viewOf } from './view.ts'
 
 // The key that puts a numbered footnote in, the plugin's own binding until a shortcuts plugin holds the table
 export const INSERT_KEY = 'Mod-Shift-f'
 const INSERT = 'insert'
+// The set of marks hiding the definitions and the group they are in
+const DEFINITIONS = 'definitions'
 
 type ViewEvent = Extract<UiEvent, { topic: 'view.event' }>
 type CommandEvent = { command: string, instance: string | null, version?: number, selection?: { anchor: number, head: number }[] }
@@ -31,6 +33,8 @@ export class Footnotes {
   private status: string | null = null
   // The note the rows' ids and drafts belong to
   private shownNote: string | null = null
+  // The note and version the definitions were last hidden for
+  private hidden: { instance: string, version: number } | null = null
   private drawing = false
   private drawAgain = false
 
@@ -123,7 +127,8 @@ export class Footnotes {
     await this.paint()
   }
 
-  // The key in a note: [^n] at the cursor, [^n]: at the end of the note and the cursor there
+  // The key in a note: [^n] at the cursor, [^n]: at the end of the note, the cursor after the reference and the new
+  // footnote's row marked in the view, where its definition is written
   private async command(event: CommandEvent): Promise<void> {
     if (event.command !== INSERT || event.instance === null || event.version === undefined) return
     let copy = await this.textOf(event.instance)
@@ -134,10 +139,21 @@ export class Footnotes {
     // The human typed on since the key, so the cursor it came with no longer says where
     if (copy === null || copy.version !== event.version) return
     const pos = Math.min(event.selection?.[0]?.head ?? copy.text.length, copy.text.length)
-    const { changes, cursor } = insertFootnote(copy.text, pos, footnotes(copy.text))
+    const { changes, cursor, id } = insertFootnote(copy.text, pos, footnotes(copy.text))
     const edited = await this.ctx.try(this.ctx.editor.edit(event.instance, event.version, changes, { anchor: cursor, head: cursor }))
     this.status = edited.ok ? null : `Can’t put a footnote in: ${edited.refused.code}`
-    if (!edited.ok) await this.paint()
+    if (edited.ok) this.highlighted = id
+    await this.paint()
+  }
+
+  // Hides the block of definitions at the end of the note in the editor, the text left in the file. The drawer maps
+  // the range over changes made since and the caret rests after the line before it, as with any hidden text
+  private async hide(instance: string, copy: Copy): Promise<void> {
+    if (this.hidden?.instance === instance && this.hidden.version === copy.version) return
+    const block = definitionsBlock(copy.text)
+    const marks = block === null ? [] : [{ kind: 'hide' as const, from: block.from, to: block.to, group: DEFINITIONS, edge: 'close' as const }]
+    const hid = await this.ctx.try(this.ctx.editor.decorate(instance, copy.version, DEFINITIONS, marks))
+    if (hid.ok) this.hidden = { instance, version: copy.version }
   }
 
   // One draw at a time and one more after it when anything changed meanwhile
@@ -162,6 +178,7 @@ export class Footnotes {
         for (const instance of this.copies.keys()) if (instance !== note?.instance) this.copies.delete(instance)
         const copy = note === null ? null : await this.textOf(note.instance)
         const listed: Footnote[] = copy === null ? [] : footnotes(copy.text)
+        if (note !== null && copy !== null) await this.hide(note.instance, copy)
         const tree = viewOf({ note: note?.path ?? null, footnotes: listed, drafts: this.drafts, highlighted: this.highlighted, status: this.status, ids: this.ids })
         for (const instance of this.instances) await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
       } while (this.drawAgain)
