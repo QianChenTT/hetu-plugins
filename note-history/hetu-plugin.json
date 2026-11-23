@@ -1,0 +1,18 @@
+{
+  "id": "note-history",
+  "name": "Note history",
+  "version": "0.1.0",
+  "api": "^4",
+  "entries": { "worker": "dist/worker.js" },
+  "requires": ["luoshu", "history"],
+  "views": { "history": { "title": "History", "kind": "view" } },
+  "capabilities": [
+    { "type": "history", "access": "commit", "paths": ["**"] },
+    { "type": "history", "access": "read", "paths": ["**"] },
+    { "type": "luoshu.read", "paths": ["**"] },
+    { "type": "ui.edit", "paths": ["**"] },
+    { "type": "events.subscribe", "topics": ["luoshu.changed", "luoshu.outside"] },
+    { "type": "ui.view" },
+    { "type": "storage" }
+  ]
+}

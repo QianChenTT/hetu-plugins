@@ -1,0 +1,126 @@
+// What the note history view commits and when, as pure functions over what waits. No hetu call here: the worker calls history
+// with the commits they give and keeps what waits in its storage
+// A step takes each committed path out of pending before history.commit answers. So the caller puts a failed commit's
+// paths back and never writes back a step's pending once a change came in after it
+
+import { actionPathProblem } from '@hetu/sdk'
+
+// A note is committed this long after its last change, so a burst of saves makes one commit
+export const QUIET_MS = 30_000
+// Paths one history.commit takes (core/api/exec.ts). A test holds it to hetu's
+export const MAX_COMMIT_PATHS = 64
+
+// Why a commit is made, which the worker turns into its message
+export type Cause = 'quiet' | 'outside' | 'stop' | 'start' | 'dropped'
+export type Commit = { readonly paths: readonly string[], readonly cause: Cause }
+// Each note that waits and the time its commit is due
+export type Pending = ReadonlyMap<string, number>
+// Whether a note is held by a lock now. A held note is left to its lock and waits
+export type Held = (path: string) => boolean
+export type Step = { readonly pending: Pending, readonly commits: readonly Commit[] }
+
+export const none: Pending = new Map()
+
+// Refusals a commit meets again however often it is tried: a path history takes from no one, a grant gone or switched
+// off, a guard's no or a question for the human. failed is permanent only for a note or a call over its cap. Any other
+// refusal or error may pass later
+const PERMANENT: ReadonlySet<string> = new Set(['invalid', 'not-granted', 'switched-off', 'guard-refused', 'needs-confirm'])
+
+export function permanent(refused: { readonly code: string, readonly reason?: string }): boolean {
+  return PERMANENT.has(refused.code) || (refused.code === 'failed' && refused.reason === 'too-large')
+}
+
+// A commit of two paths or more cut in two, so a refusal that lasts is narrowed to the path behind it
+export function halves(commit: Commit): Commit[] {
+  const middle = Math.ceil(commit.paths.length / 2)
+  return [commit.paths.slice(0, middle), commit.paths.slice(middle)].map(paths => ({ paths, cause: commit.cause }))
+}
+
+// The paths in name order, cut into commits of at most MAX_COMMIT_PATHS
+function batches(paths: Iterable<string>, cause: Cause): Commit[] {
+  const sorted = [...new Set(paths)].sort()
+  const commits: Commit[] = []
+  for (let at = 0; at < sorted.length; at += MAX_COMMIT_PATHS) commits.push({ paths: sorted.slice(at, at + MAX_COMMIT_PATHS), cause })
+  return commits
+}
+
+// A change heard at now puts the note's commit off to QUIET_MS later
+export function changed(pending: Pending, path: string, now: number): Pending {
+  return new Map(pending).set(path, now + QUIET_MS)
+}
+
+// The notes due by now in one commit or more. A held note due is looked at again QUIET_MS later
+export function due(pending: Pending, now: number, held: Held): Step {
+  const next = new Map(pending)
+  const ready: string[] = []
+  for (const [path, at] of pending) {
+    if (at > now) continue
+    if (held(path)) next.set(path, now + QUIET_MS)
+    else {
+      ready.push(path)
+      next.delete(path)
+    }
+  }
+  return { pending: next, commits: batches(ready, 'quiet') }
+}
+
+// When the next note is due, null with none waiting
+export function wake(pending: Pending): number | null {
+  let first: number | null = null
+  for (const at of pending.values()) if (first === null || at < first) first = at
+  return first
+}
+
+// A change from outside hetu is committed at once, held or not, as the note is now, so it no longer waits
+export function outside(pending: Pending, paths: readonly string[]): Step {
+  const next = new Map(pending)
+  for (const path of paths) next.delete(path)
+  return { pending: next, commits: batches(paths, 'outside') }
+}
+
+// Every note that waits and each of more, whatever its time. A held note waits, one new to the set QUIET_MS from now
+function flush(pending: Pending, more: Iterable<string>, now: number, held: Held, cause: Cause): Step {
+  const next = new Map(pending)
+  for (const path of more) if (!next.has(path)) next.set(path, now + QUIET_MS)
+  const ready: string[] = []
+  for (const path of [...next.keys()]) {
+    if (held(path)) continue
+    ready.push(path)
+    next.delete(path)
+  }
+  return { pending: next, commits: batches(ready, cause) }
+}
+
+// At stop every note that waits is committed but a held one, which is kept to the next start
+export function stop(pending: Pending, now: number, held: Held): Step {
+  return flush(pending, [], now, held, 'stop')
+}
+
+// At start what was kept is committed, since its changes may be minutes old
+export function start(kept: unknown, now: number, held: Held): Step {
+  return resumed(none, kept, now, held)
+}
+
+// What was kept, read once a read of it passes, committed as at start. A path that already waits keeps its own time
+export function resumed(pending: Pending, kept: unknown, now: number, held: Held): Step {
+  const step = flush(none, [...restored(kept, now).keys()].filter(path => !pending.has(path)), now, held, 'start')
+  return { pending: new Map([...pending, ...step.pending]), commits: step.commits }
+}
+
+// Events were dropped, so a change may have gone unheard: every note it knows of is committed now. A commit of a note
+// that didn't change writes nothing
+export function dropped(pending: Pending, heardOf: Iterable<string>, now: number, held: Held): Step {
+  return flush(pending, heardOf, now, held, 'dropped')
+}
+
+// What waits as the worker keeps it in its storage, the paths alone
+export function saved(pending: Pending): string[] {
+  return [...pending.keys()].sort()
+}
+
+// The paths kept, due now. Anything but a list of strings is read as nothing waiting. A path the contract's own check
+// refuses is dropped, as history.commit refuses a whole commit for one such path
+export function restored(kept: unknown, now: number): Pending {
+  if (!Array.isArray(kept) || !kept.every(path => typeof path === 'string')) return none
+  return new Map(kept.filter(path => actionPathProblem(path) === null).map(path => [path, now]))
+}
