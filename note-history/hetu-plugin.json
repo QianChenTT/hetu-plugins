@@ -2,7 +2,7 @@
   "id": "note-history",
   "name": "Note history",
   "version": "0.1.0",
-  "api": "^4",
+  "api": "^5",
   "entries": { "worker": "dist/worker.js" },
   "requires": ["luoshu", "history"],
   "views": { "history": { "title": "History", "kind": "view" } },
