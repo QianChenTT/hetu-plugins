@@ -2,9 +2,9 @@
 
 Links, a sandboxed plugin built on `@hetu/sdk`. Its view lists, for the note open in the editor, the notes linking to it and the `[[wikilinks]]` it holds. A click on a row opens that note with `editor.open`. It requires the luoshu
 
-It holds `luoshu.read` on every note, which lists the notes too, `events.subscribe` on `luoshu.changed` and `ui.view`. No write, no `ui.read`, no `ui.edit`: it reads the notes as saved and never the text in the editor, so a link typed shows once the note is saved
+It holds `luoshu.read` on every note, which lists the notes too, `ui.view` and `events.subscribe` on `luoshu.changed` and `luoshu.outside`. No write, no `ui.read`, no `ui.edit`: it reads the notes as saved and never the text in the editor, so a link typed shows once the note is saved
 
-At each start it lists every note through every page of `luoshu.list`, a throttled page asked for again a second later for a minute in all, and reads each `.md` note 16 at a time. After that it reads each note `luoshu.changed` names, and a note gone or no longer its to read leaves the index. A resync reads every note it knows again. A note changed outside hetu is read at the next start, as it follows no `luoshu.outside`. The index lives in memory
+At each start it lists every note through every page of `luoshu.list`, a throttled page asked for again a second later for a minute in all, and reads each `.md` note 16 at a time. After that it reads each note `luoshu.changed` or `luoshu.outside` names, so a note git or another program changed is read too, and a note gone or no longer its to read leaves the index. A resync reads every note it knows again. The index lives in memory
 
 A wikilink is `[[target]]`, `[[target|alias]]`, `[[target#heading]]` or an embed `![[target]]` on one line, outside inline code and fenced blocks. A target resolves as Obsidian resolves it, case not counted: the path from the notes folder with or without `.md`, else for a bare name the note of that name nearest the top of the folder, else for a name with a folder the note whose path ends with it. A link to no note is drawn as text with `(no note)` and opens nothing. A note's links are listed once each in the order written, the notes linking to it in name order with the note itself left out, each list up to 200 rows
 

@@ -112,7 +112,7 @@ async function start(ctx: PluginContext): Promise<void> {
 
   // A path-less event names no note, so it waits for the resync that follows. A refused subscribe leaves the index as
   // the listing at start made it
-  await ctx.try(ctx.events.on('luoshu.changed', async event => {
+  await ctx.try(ctx.events.on(['luoshu.changed', 'luoshu.outside'], async event => {
     if (event.path === undefined || !event.path.toLowerCase().endsWith(NOTE)) return
     await refresh(event.path)
     draw()
