@@ -31,6 +31,10 @@ export class Images {
   private index = new ImageIndex()
   private copy: Copy | null = null
   private listing = true
+  // Why the last listing ended short, null when it listed every page
+  private listProblem: string | null = null
+  // Each listing's number, so one that ends after a newer one started keeps nothing
+  private listings = 0
   private shownNote: string | null = null
   private drawing = false
   private drawAgain = false
@@ -47,9 +51,10 @@ export class Images {
       const { instance, version } = event as unknown as ChangedEvent
       this.versions.set(instance, version)
     })
-    this.ctx.editor.on('closed', event => {
-      this.versions.delete((event as { instance: string }).instance)
-    })
+    // An instance id may come back for another note after the editor page reloads, so what was known of it goes
+    for (const topic of ['opened', 'closed'] as const) {
+      this.ctx.editor.on(topic, event => this.forget((event as { instance: string }).instance))
+    }
     this.current.start()
     this.ctx.ui.on('view.opened', event => {
       this.instances.add(event.instance)
@@ -64,7 +69,10 @@ export class Images {
     // An image added, changed or removed lists the images again. A path-less event waits for the resync that follows.
     // A refused subscribe leaves the images as listed at start
     await this.ctx.try(this.ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => {
-      if (event.path !== undefined && isImage(event.path)) this.listSoon()
+      if (event.path === undefined || !isImage(event.path)) return
+      // The same path may hold new bytes, which a new node id makes the drawer load
+      this.ids.renew(event.path)
+      this.listSoon()
     }, {
       onResync: () => this.listSoon(),
     }))
@@ -77,6 +85,11 @@ export class Images {
     void this.paint().catch(threw)
   }
 
+  private forget(instance: string): void {
+    this.versions.delete(instance)
+    if (this.copy?.instance === instance) this.copy = null
+  }
+
   private listSoon(): void {
     if (this.relist !== null) return
     this.relist = setTimeout(() => {
@@ -86,26 +99,35 @@ export class Images {
   }
 
   // Every page of the listing, which shows only the image files the grant reaches, a throttled page asked for again.
-  // Any other refusal keeps what was listed before
+  // Any other refusal keeps what was listed before and says so in the view. A listing a newer one overtook keeps nothing
   private async listImages(): Promise<void> {
+    const mine = ++this.listings
     const paths: string[] = []
     let after: string | undefined
-    for (let waited = 0; ;) {
-      const page = await this.ctx.try(this.ctx.luoshu.list(after === undefined ? {} : { after }))
-      if (!page.ok) {
-        if (page.refused.code !== 'throttled' || waited >= WAIT_MS) break
-        await new Promise(resolve => setTimeout(resolve, RETRY_MS))
-        waited += RETRY_MS
-        continue
+    try {
+      for (let waited = 0; ;) {
+        const page = await this.ctx.try(this.ctx.luoshu.list(after === undefined ? {} : { after }))
+        if (mine !== this.listings) return
+        if (!page.ok) {
+          if (page.refused.code !== 'throttled' || waited >= WAIT_MS) {
+            this.listProblem = `Can’t list the images: ${page.refused.code}`
+            return
+          }
+          await new Promise(resolve => setTimeout(resolve, RETRY_MS))
+          waited += RETRY_MS
+          continue
+        }
+        paths.push(...page.value.paths)
+        if (page.value.next === null) {
+          this.index = new ImageIndex(paths)
+          this.listProblem = null
+          return
+        }
+        after = page.value.next
       }
-      paths.push(...page.value.paths)
-      if (page.value.next === null) {
-        this.index = new ImageIndex(paths)
-        break
-      }
-      after = page.value.next
+    } finally {
+      if (mine === this.listings) this.listing = false
     }
-    this.listing = false
   }
 
   // The open note's text, read again when the editor told of a newer version or another note is open. Null when the
@@ -143,9 +165,13 @@ export class Images {
           path: this.index.resolve(embed, note.path),
           outside: embed.kind === 'markdown' && isOutside(embed.target),
         }))
-        const status = note !== null && text === null ? `Can’t read ${note.path}` : this.listing ? 'Listing the images' : null
+        const status = note !== null && text === null ? `Can’t read ${note.path}` : this.listing ? 'Listing the images' : this.listProblem
         const tree = viewOf({ note: note?.path ?? null, images, status, ids: this.ids })
-        for (const instance of this.instances) await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
+        for (const instance of this.instances) {
+          const drew = await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
+          // A tree the drawer refuses is a bug in images, which would leave the view blank with no word why
+          if (!drew.ok && drew.refused.code === 'invalid') console.error('images: the drawer refused the view', drew.refused)
+        }
       } while (this.drawAgain)
     } finally {
       this.drawing = false

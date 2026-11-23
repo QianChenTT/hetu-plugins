@@ -44,6 +44,11 @@ export class Ids {
     return id
   }
 
+  // Gives an image a new id, so the drawer loads it again: the file changed on disk under the same path
+  renew(path: string): void {
+    this.byPath.delete(path)
+  }
+
   // Drops the ids of images no longer drawn
   keep(paths: ReadonlySet<string>): void {
     for (const path of this.byPath.keys()) if (!paths.has(path)) this.byPath.delete(path)
@@ -72,17 +77,24 @@ export function viewOf(look: Look): UiNode {
   if (look.note === null) {
     children.push({ id: 'empty', kind: 'text', text: 'Open a note to see its images', style: { ...NOTE } })
   } else {
-    const total = look.images.length
+    // Embeds that resolve to one file show it once and count once
+    const seen = new Set<string>()
+    const images = look.images.filter(image => {
+      if (image.path === null) return true
+      if (seen.has(image.path)) return false
+      seen.add(image.path)
+      return true
+    })
+    const total = images.length
     const title = total > MAX_SHOWN ? `Images (first ${MAX_SHOWN} of ${total})` : `Images (${total})`
     children.push({ id: 'header', kind: 'text', text: title, style: { ...HEADER } })
     if (total === 0) children.push({ id: 'none', kind: 'text', text: 'None', style: { ...NOTE } })
-    look.images.slice(0, MAX_SHOWN).forEach((image, at) => {
+    images.slice(0, MAX_SHOWN).forEach((image, at) => {
       if (image.path === null) {
         const why = image.outside ? 'not in the notes folder' : 'no image'
         children.push({ id: `missing-${at}`, kind: 'text', text: shown(`${image.embed.target} (${why})`), style: { ...MISSING } })
         return
       }
-      if (drawn.has(image.path)) return
       drawn.add(image.path)
       const id = look.ids.id(image.path)
       const alt = shown(image.embed.alt ?? caption(image.path))
