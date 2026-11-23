@@ -20,6 +20,6 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["build.ts", "pack.ts", "vitest.config.ts", "test", "file-explorer", "layout", "hidden-marks", "search", "mcp", "note-history", "links", "footnotes", "images"],
+  "include": ["build.ts", "pack.ts", "notices.ts", "vitest.config.ts", "test", "file-explorer", "layout", "hidden-marks", "search", "mcp", "note-history", "links", "footnotes", "images"],
   "exclude": ["**/dist"]
 }
