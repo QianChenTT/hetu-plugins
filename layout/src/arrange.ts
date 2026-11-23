@@ -56,9 +56,9 @@ export function rank(views: readonly LayoutView[], arrangement: Arrangement): La
   })
 }
 
-// Views that read with the note, placed under it at first: hetu-plugins' footnotes and links. A manifest names no
-// place, so the layout keeps the list
-export const UNDER_THE_NOTE: ReadonlySet<string> = new Set(['footnotes/footnotes', 'links/links'])
+// Views that read with the note, placed under it at first: hetu-plugins' footnotes, images and links. A manifest names
+// no place, so the layout keeps the list
+export const UNDER_THE_NOTE: ReadonlySet<string> = new Set(['footnotes/footnotes', 'images/images', 'links/links'])
 
 // Each new view goes to the bottom when it reads with the note, else to the side holding fewer, left on a tie. A view
 // the human placed never moves. Items stay in the status row

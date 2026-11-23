@@ -1,0 +1,21 @@
+{
+  "id": "images",
+  "name": "Images",
+  "version": "0.1.0",
+  "api": "^3",
+  "entries": { "worker": "dist/worker.js" },
+  "requires": ["luoshu"],
+  "views": { "images": { "title": "Images", "kind": "view" } },
+  "capabilities": [
+    { "type": "ui.read", "paths": ["**"] },
+    {
+      "type": "luoshu.read",
+      "paths": [
+        "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.avif", "**/*.bmp", "**/*.svg",
+        "**/*.PNG", "**/*.JPG", "**/*.JPEG", "**/*.GIF", "**/*.WEBP", "**/*.AVIF", "**/*.BMP", "**/*.SVG"
+      ]
+    },
+    { "type": "events.subscribe", "topics": ["luoshu.changed", "luoshu.outside"] },
+    { "type": "ui.view" }
+  ]
+}
