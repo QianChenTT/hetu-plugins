@@ -185,9 +185,9 @@ describe('the links view', () => {
     drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
     await until(() => has(drawer, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']))
     await fake.luoshu.write('other.md', 'pulled [[hub]]', { outside: true })
-    await until(() => has(drawer, 'backlinks', ['Linked from (3)', 'leaf · deep', 'other', 'spoke · notes']))
+    await until(() => has(drawer, 'backlinks', ['Linked from (3)', 'leaf · deep', 'spoke · notes', 'other']))
     await fake.luoshu.remove('deep/leaf.md', { outside: true })
-    await until(() => has(drawer, 'backlinks', ['Linked from (2)', 'other', 'spoke · notes']))
+    await until(() => has(drawer, 'backlinks', ['Linked from (2)', 'spoke · notes', 'other']))
   })
 
   it('reads every page of the listing at start', async () => {
