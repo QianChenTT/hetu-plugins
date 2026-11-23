@@ -1,6 +1,6 @@
 import { ChangeSet, Text } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
-import { applyChanges, footnotes, insertFootnote, MAX_FOOTNOTES, nextNumber, setDefinition } from '../src/footnotes.ts'
+import { applyChanges, definitionsBlock, footnotes, insertFootnote, MAX_FOOTNOTES, nextNumber, setDefinition } from '../src/footnotes.ts'
 
 // A change list applied as CodeMirror applies it, so the lists the plugin makes are the ones the drawer takes
 function cmApply(text: string, changes: unknown): string {
@@ -60,11 +60,12 @@ describe('a footnote put in', () => {
     ['under the last definition', 'a[^1] b\n\n[^1]: one', 7, 'a[^1] b[^2]\n\n[^1]: one\n[^2]: '],
     ['under the last definition with a line break after it', 'a[^1] b\n\n[^1]: one\n', 7, 'a[^1] b[^2]\n\n[^1]: one\n[^2]: '],
     ['after a blank line when the note ends in text', 'a\n', 1, 'a[^1]\n\n[^1]: '],
-  ])('goes %s, the cursor at the end of the definition', (_case, text, pos, after) => {
-    const { changes, cursor } = insertFootnote(text, pos, footnotes(text))
+  ])('goes %s, the cursor after the reference', (_case, text, pos, after) => {
+    const { changes, cursor, id } = insertFootnote(text, pos, footnotes(text))
     expect(cmApply(text, changes)).toBe(after)
     expect(applyChanges(text, changes)).toBe(after)
-    expect(cursor).toBe(after.length)
+    expect(cursor).toBe(pos + `[^${id}]`.length)
+    expect(after.slice(pos, cursor)).toBe(`[^${id}]`)
   })
 })
 
@@ -95,5 +96,27 @@ describe('a definition changed', () => {
 describe('a change list applied', () => {
   it('refuses a list made for another length', () => {
     expect(() => applyChanges('abc', [2])).toThrow()
+  })
+})
+
+describe('the block of definitions ending a note', () => {
+  it('runs from the end of the last line holding anything else to the end of the text', () => {
+    const text = 'Body[^1]\n\n[^1]: one\n[^2]: two\n'
+    expect(definitionsBlock(text)).toEqual({ from: 8, to: text.length })
+  })
+
+  it('takes blank lines between definitions into the block', () => {
+    const text = 'Body\n\n[^1]: one\n\n[^2]: two'
+    expect(definitionsBlock(text)).toEqual({ from: 4, to: text.length })
+  })
+
+  it('is none for a note ending in text, a definition above it left visible', () => {
+    expect(definitionsBlock('[^1]: one\n\nBody')).toBeNull()
+    expect(definitionsBlock('Body\n\n')).toBeNull()
+  })
+
+  it('is none for a note holding nothing but definitions, so it never looks empty', () => {
+    expect(definitionsBlock('[^1]: one\n[^2]: two')).toBeNull()
+    expect(definitionsBlock('')).toBeNull()
   })
 })

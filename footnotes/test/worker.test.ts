@@ -78,6 +78,7 @@ describe("footnotes' manifest", () => {
       capabilities: [
         { type: 'ui.read', paths: ['**'] },
         { type: 'ui.edit', paths: ['**'] },
+        { type: 'ui.decoration' },
         { type: 'ui.command' },
         { type: 'ui.view' },
       ],
@@ -197,16 +198,17 @@ describe('the footnotes view', () => {
 })
 
 describe('the key', () => {
-  it(`binds ${INSERT_KEY} and puts a numbered footnote at the cursor and its definition at the end, the cursor there`, async () => {
+  it(`binds ${INSERT_KEY} and puts a numbered footnote at the cursor and its definition at the end, the cursor after the reference and its row marked`, async () => {
     const { drawer } = await started()
     const a = drawer.openNote('a.md', NOTE)
     await until(() => rows(drawer).length === 2)
     expect(drawer.command('insert', a, [{ anchor: 5, head: 5 }])).toBe(true)
     const after = 'First[^3][^1] and second[^2].\n\n[^1]: One\n[^2]: Two\n[^3]: '
     await until(() => drawer.text(a) === after)
-    expect(drawer.selection(a)).toEqual({ anchor: after.length, head: after.length })
+    expect(drawer.selection(a)).toEqual({ anchor: 9, head: 9 })
     await until(() => rows(drawer).length === 3)
     expect(rows(drawer)[0]).toBe('[^3] = ')
+    await until(() => JSON.stringify(rowOf(drawer, '[^3]').style) !== JSON.stringify(rowOf(drawer, '[^1]').style))
   })
 
   it('puts the first footnote of a note after a blank line', async () => {
