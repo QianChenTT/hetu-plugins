@@ -1,13 +1,13 @@
 import { definePlugin, type LayoutState, type LayoutView, type PluginContext } from '@hetu/sdk'
 import { type Arrangement, type Column, columnViews, emptyArrangement, keyOf, place, rank, skeleton } from './arrange.ts'
-import { fit, fitItems, ITEM_MIN, type Side, sideMin } from './fit.ts'
+import { BOTTOM_MIN, fit, fitItems, ITEM_MIN, type Side, sideMin } from './fit.ts'
 
 // hetu's own layout, a plugin holding ui.layout. It hears the window's state from the drawer, places
 // every view, folds what doesn't fit and draws the skeleton. The drawer runs drags and resizes and tells it only the
 // result, which it keeps in its own storage as the human's arrangement
 
 const KEY = 'arrangement'
-const COLUMNS: readonly Column[] = ['left', 'main', 'right']
+const COLUMNS: readonly Column[] = ['left', 'main', 'right', 'bottom']
 
 function isColumn(value: string): value is Column {
   return (COLUMNS as readonly string[]).includes(value)
@@ -24,6 +24,10 @@ function arrangementOf(value: unknown): Arrangement {
       places[key] = { column: at.column, order: at.order, byHand: at.byHand === true }
     }
   }
+  const bottom = {
+    height: typeof held.bottom?.height === 'number' && held.bottom.height >= BOTTOM_MIN ? held.bottom.height : empty.bottom.height,
+    open: held.bottom?.open !== false,
+  }
   const width = (side: Side) => (typeof held.widths?.[side] === 'number' ? held.widths[side] : empty.widths[side])
   const recent: Record<string, number> = {}
   for (const [key, when] of Object.entries(held.recent ?? {})) if (typeof when === 'number') recent[key] = when
@@ -32,7 +36,8 @@ function arrangementOf(value: unknown): Arrangement {
   return {
     places,
     widths: { left: width('left'), right: width('right') },
-    active: { left: view(held.active?.left), right: view(held.active?.right), main: view(held.active?.main) },
+    bottom,
+    active: { left: view(held.active?.left), right: view(held.active?.right), main: view(held.active?.main), bottom: view(held.active?.bottom) },
     hidden: Array.isArray(held.hidden) ? held.hidden.filter((key): key is string => typeof key === 'string') : [],
     recent,
   }
@@ -115,6 +120,15 @@ export default definePlugin({
     })
 
     ctx.ui.on('layout.resized', event => {
+      // The bottom panel's split: what main shows, then the panel
+      if (event.node === 'rows') {
+        const size = event.sizes[1]
+        if (size === undefined) return
+        arrangement.bottom = { ...arrangement.bottom, height: Math.max(BOTTOM_MIN, Math.round(size)) }
+        save()
+        draw()
+        return
+      }
       if (event.node !== 'columns') return
       split.forEach((id, at) => {
         const size = event.sizes[at]
@@ -132,6 +146,12 @@ export default definePlugin({
         draw()
         return
       }
+      if (event.node === 'bottom-toggle' && event.type === 'click') {
+        arrangement.bottom = { ...arrangement.bottom, open: !arrangement.bottom.open }
+        save()
+        draw()
+        return
+      }
       const match = /^(t|rt)-([vn][0-9]+)$/.exec(event.node)
       if (match === null || event.type !== 'click') return
       const instance = match[2] as string
@@ -144,7 +164,9 @@ export default definePlugin({
       const column = view === undefined ? undefined : arrangement.places[keyOf(view)]?.column
       if (view === undefined || column === undefined) return
       arrangement.active[column] = keyOf(view)
-      if (match[1] === 'rt' && column !== 'main') opened = column
+      if (match[1] === 'rt' && (column === 'left' || column === 'right')) opened = column
+      // A tab of the folded panel opens it
+      if (column === 'bottom') arrangement.bottom = { ...arrangement.bottom, open: true }
       shown(keyOf(view))
       save()
       draw()
@@ -159,7 +181,8 @@ export default definePlugin({
       const column = arrangement.places[key]?.column
       if (column !== undefined) {
         arrangement.active[column] = key
-        if (column !== 'main' && folded.has(column)) opened = column
+        if ((column === 'left' || column === 'right') && folded.has(column)) opened = column
+        if (column === 'bottom') arrangement.bottom = { ...arrangement.bottom, open: true }
       }
       shown(key)
       save()

@@ -1,26 +1,36 @@
 import type { LayoutState, LayoutView, UiNode } from '@hetu/sdk'
-import { ITEM_MIN, MAIN_MIN, RAIL, type Side, SIDE_DEFAULT, sideMin } from './fit.ts'
+import { BOTTOM_DEFAULT, BOTTOM_MIN, EDITOR_MIN, ITEM_MIN, MAIN_MIN, RAIL, type Side, SIDE_DEFAULT, sideMin } from './fit.ts'
 
-// hetu's own layout: three columns, left, main and right, over a status row. A side shows one view at a time with the
-// others as tabs, main shows the current note or a view the human picked with every note and main view as tabs, and
-// the status row holds items in rank order. The human's arrangement is kept by view as owner/view, since instance ids
+// hetu's own layout: three columns, left, main and right, over a status row, and a bottom panel under what main shows.
+// A side and the bottom show one view at a time with the others as tabs, main shows the current note or a view the
+// human picked with every note and main view as tabs, and the status row holds items in rank order. The bottom panel
+// folds to its tab strip. The human's arrangement is kept by view as owner/view, since instance ids
 // change with each editor page. Titles are the drawer's: the layout places them and never learns a note's path or a
 // title set while running
 
-export type Column = Side | 'main'
+export type Column = Side | 'main' | 'bottom'
 export type Place = { column: Column, order: number, byHand: boolean }
 export type Arrangement = {
   places: Record<string, Place>
   widths: Record<Side, number>
+  // The bottom panel's height and whether it is open or folded to its tab strip
+  bottom: { height: number, open: boolean }
   // The view each column shows. main holds a view's key or an editor instance, null for the current note
-  active: { left: string | null, right: string | null, main: string | null }
+  active: { left: string | null, right: string | null, main: string | null, bottom: string | null }
   hidden: string[]
   // When each view was last shown by the human, as a counter
   recent: Record<string, number>
 }
 
 export function emptyArrangement(): Arrangement {
-  return { places: {}, widths: { left: SIDE_DEFAULT, right: SIDE_DEFAULT }, active: { left: null, right: null, main: null }, hidden: [], recent: {} }
+  return {
+    places: {},
+    widths: { left: SIDE_DEFAULT, right: SIDE_DEFAULT },
+    bottom: { height: BOTTOM_DEFAULT, open: true },
+    active: { left: null, right: null, main: null, bottom: null },
+    hidden: [],
+    recent: {},
+  }
 }
 
 export function keyOf(view: Pick<LayoutView, 'owner' | 'view'>): string {
@@ -46,15 +56,19 @@ export function rank(views: readonly LayoutView[], arrangement: Arrangement): La
   })
 }
 
-// Each new view goes to the side holding fewer, left on a tie. A view the human placed never moves. Items stay in the
-// status row
+// Views that read with the note, placed under it at first: hetu-plugins' footnotes and links. A manifest names no
+// place, so the layout keeps the list
+export const UNDER_THE_NOTE: ReadonlySet<string> = new Set(['footnotes/footnotes', 'links/links'])
+
+// Each new view goes to the bottom when it reads with the note, else to the side holding fewer, left on a tie. A view
+// the human placed never moves. Items stay in the status row
 export function place(arrangement: Arrangement, views: readonly LayoutView[]): Arrangement {
   const places = { ...arrangement.places }
   const keys = new Set(views.filter(view => view.kind === 'view').map(keyOf))
   const count = (column: Column) => Object.entries(places).filter(([key, at]) => keys.has(key) && at.column === column).length
   for (const key of keys) {
     if (places[key] !== undefined) continue
-    const column: Side = count('left') <= count('right') ? 'left' : 'right'
+    const column: Column = UNDER_THE_NOTE.has(key) ? 'bottom' : count('left') <= count('right') ? 'left' : 'right'
     places[key] = { column, order: count(column), byHand: false }
   }
   return { ...arrangement, places }
@@ -105,6 +119,44 @@ function rail(side: Side, views: readonly LayoutView[]): UiNode {
   }
 }
 
+// What main shows with the bottom panel under it: open, a resizable split whose top takes what the panel leaves, folded,
+// only the panel's tab strip. With no bottom view, what main shows alone
+function underTheNote(shown: UiNode, arrangement: Arrangement, views: readonly LayoutView[]): UiNode {
+  if (views.length === 0) return shown
+  const active = views.find(view => keyOf(view) === arrangement.active.bottom) ?? views[0]!
+  const { open } = arrangement.bottom
+  const toggle: UiNode = {
+    kind: 'button', id: 'bottom-toggle', text: open ? '▾' : '▴', tip: open ? 'Fold the panel' : 'Open the panel',
+    style: { 'margin-left': 'auto', width: '28px', border: '0', 'background-color': 'transparent', color: 'var(--hetu-color-muted)', cursor: 'pointer' },
+  }
+  const panel: UiNode = {
+    kind: 'box',
+    id: 'col-bottom',
+    zone: 'bottom',
+    style: { display: 'flex', 'flex-direction': 'column', 'min-height': '0', height: '100%', 'border-top': border },
+    children: [
+      { kind: 'box', id: 'tabs-bottom', style: tabStrip, children: [...views.map(view => tab(view.instance, view.instance, open && view === active)), toggle] },
+      ...(open ? [{ kind: 'slot', id: `s-${active.instance}`, instance: active.instance, style: { flex: '1', 'min-height': '0' } } as UiNode] : []),
+    ],
+  }
+  if (!open) {
+    return {
+      kind: 'box', id: 'under', style: { display: 'flex', 'flex-direction': 'column', flex: '1', 'min-height': '0' },
+      children: [shown, { ...panel, style: { ...panel.style, height: '28px', flex: '0 0 auto' } } as UiNode],
+    }
+  }
+  return {
+    kind: 'split',
+    id: 'rows',
+    direction: 'column',
+    resizable: true,
+    style: { flex: '1', 'min-height': '0' },
+    children: [shown, panel],
+    sizes: [0, arrangement.bottom.height],
+    min: [EDITOR_MIN, BOTTOM_MIN],
+  }
+}
+
 // The window's skeleton. folded holds the sides drawn as rails and the items behind the +n button, moreOpen whether
 // its popover shows
 export function skeleton(arrangement: Arrangement, state: LayoutState, folded: ReadonlySet<Side>, foldedItems: ReadonlySet<string>, moreOpen = false): UiNode {
@@ -116,6 +168,9 @@ export function skeleton(arrangement: Arrangement, state: LayoutState, folded: R
     ...state.editors.map(id => tab(id, id, mainView === undefined && (mainEditor ?? state.current) === id)),
     ...main.map(view => tab(view.instance, view.instance, view === mainView)),
   ]
+  const shownInMain: UiNode = mainView !== undefined
+    ? { kind: 'slot', id: `s-${mainView.instance}`, instance: mainView.instance, style: { flex: '1', 'min-height': '0' } }
+    : { kind: 'editor', id: 'editor', instance: mainEditor ?? 'current', style: { flex: '1', 'min-height': '0' } }
   const mainColumn: UiNode = {
     kind: 'box',
     id: 'col-main',
@@ -123,9 +178,7 @@ export function skeleton(arrangement: Arrangement, state: LayoutState, folded: R
     style: { display: 'flex', 'flex-direction': 'column', 'min-width': '0', height: '100%' },
     children: [
       { kind: 'box', id: 'tabs-main', style: tabStrip, children: mainTabs },
-      mainView !== undefined
-        ? { kind: 'slot', id: `s-${mainView.instance}`, instance: mainView.instance, style: { flex: '1', 'min-height': '0' } }
-        : { kind: 'editor', id: 'editor', instance: mainEditor ?? 'current', style: { flex: '1', 'min-height': '0' } },
+      underTheNote(shownInMain, arrangement, columnViews(arrangement, live, 'bottom')),
     ],
   }
 

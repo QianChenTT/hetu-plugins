@@ -15,6 +15,10 @@ export const UNFOLD_MARGIN = 48
 // A plugin's declared minimum counts at most this share of the window, or every plugin would claim a large one
 export const HINT_SHARE = 0.4
 export const ITEM_MIN = 80
+// The bottom panel under the note: its height at first, its least and the least it leaves what main shows
+export const BOTTOM_DEFAULT = 200
+export const BOTTOM_MIN = 80
+export const EDITOR_MIN = 120
 export const MORE_BUTTON = 40
 
 // What a side needs open: its views' largest minimum, each held to the share of the window

@@ -10,7 +10,7 @@ The plugin keeps a copy of the open note's text, read with `editor.read` and kep
 
 Mod-Shift-f is its own binding until a shortcuts plugin holds the table. It puts the next number past every numbered footnote as `[^n]` at the cursor and `[^n]: ` on a line of its own at the end of the note, after a blank line for a note's first definition, with the cursor after it to type the text, as Obsidian's Insert footnote does. A key the human typed past is refused as stale and puts nothing in
 
-The view follows the note last opened, typed in or scrolled among those still open, as hetu tells only the layout which note is current. It is a pane the layout places on the side holding fewer views, as the layout offers no place under the note
+The view follows the note last opened, typed in or scrolled among those still open, as hetu tells only the layout which note is current. hetu's layout places the view in its bottom panel under the note at first
 
 A click on a reference in the text, to show its row, comes with hetu's link mark: `Footnotes.highlight(id)` is the seam that marks a footnote's row until another note is open, called by nothing until the link mark tells the plugin of the click
 

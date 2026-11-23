@@ -8,7 +8,7 @@ At each start it lists every note through every page of `luoshu.list`, a throttl
 
 A wikilink is `[[target]]`, `[[target|alias]]`, `[[target#heading]]` or an embed `![[target]]` on one line, outside inline code and fenced blocks. A target resolves as Obsidian resolves it, case not counted: the path from the notes folder with or without `.md`, else for a bare name the note of that name nearest the top of the folder, else for a name with a folder the note whose path ends with it. A link to no note is drawn as text with `(no note)` and opens nothing. A note's links are listed once each in the order written, the notes linking to it in name order with the note itself left out, each list up to 200 rows
 
-hetu tells only the layout which note is current, so the view follows the note last opened, typed in or scrolled among those still open. A note closed is told only to a plugin that marked it, so the open notes are listed again when a note not known is heard of and when the view shows. The view is a pane the layout places on the side holding fewer views, as the layout offers no place under the note
+hetu tells only the layout which note is current, so the view follows the note last opened, typed in or scrolled among those still open. A note closed is told only to a plugin that marked it, so the open notes are listed again when a note not known is heard of and when the view shows. hetu's layout places the view in its bottom panel under the note at first
 
 - `hetu-plugin.json`: the manifest the plugins manager checks and the fake core grants, api 3 for `editor.open`
 - `src/links.ts`: the wikilinks of a note and the index resolving them
