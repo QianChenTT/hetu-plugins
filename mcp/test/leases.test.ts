@@ -1,23 +1,24 @@
 import path from 'node:path'
 import { type FakeCore, fakeCore } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { MAX_LOCKS_PER_ROOT } from '../../hetu/core/backend/lock/header.ts'
+import { MAX_LOCKS_PER_CLIENT, MAX_LOCKS_PER_ROOT } from '../../hetu/core/backend/lock/header.ts'
 import plugin from '../src/worker.ts'
+import { type Door, door } from './door.ts'
 
-// lease_notes and release_notes through the real router and lock of the SDK's fake core, each call made as
-// mcp-http-handler makes it: the root of a chain for the agent's label, so the gate judges the pair's grants as well
+// lease_notes and release_notes through the real router and lock of the SDK's fake core, each call made as hetu's door
+// makes it: door.handle on behalf of the agent's label, so the gate judges the pair's grants as well
 const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
 const MINUTE = 60_000
 
 type Grants = NonNullable<NonNullable<Parameters<FakeCore['call']>[2]>['grants']>
-
-// The handler holds plugin.call on mcp and nothing on the notes
-const HANDLER: Grants = [{ type: 'plugin.call', targets: ['mcp'] }]
 // What the human gave the agents' pair, claude-code, which each session's field shares up to its #
 const PAIR: Grants = [{ type: 'lock.set', paths: ['**'] }, { type: 'luoshu.read', paths: ['**'] }, { type: 'luoshu.write', paths: ['**'] }]
 
 const cores: FakeCore[] = []
+const doors = new Map<FakeCore, Door>()
 afterEach(async () => {
+  for (const through of doors.values()) through.close()
+  doors.clear()
   for (const core of cores.splice(0)) await core.close()
 })
 
@@ -28,6 +29,7 @@ async function started(): Promise<{ fake: FakeCore, clock: { now: number } }> {
   const fake = fakeCore({ manifest, notes, clock: () => clock.now })
   cores.push(fake)
   expect(await fake.start(plugin)).toEqual({ state: 'ready' })
+  doors.set(fake, door(fake, 'mcp'))
   return { fake, clock }
 }
 
@@ -40,7 +42,7 @@ const label = (n: Who) => (typeof n === 'number' ? `claude-code#${n}` : n)
 // One tools/call from the agent: the tool's data or its error text
 async function tool(fake: FakeCore, n: Who, name: string, args: unknown, pairGrants = PAIR): Promise<{ data?: unknown, error?: string }> {
   const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, _meta: meta } })
-  const reply = await fake.call('mcp.handle', { body, headers: {} }, { as: 'mcp-http-handler', grants: HANDLER, onBehalf: label(n), pairGrants })
+  const reply = await doors.get(fake)!.handle({ body, headers: {} }, label(n), pairGrants)
   if (!reply.ok) throw new Error(`handle was refused ${reply.refusal.code}`)
   const answer = (reply.result as { body: string }).body
   const { result } = JSON.parse(answer) as { result?: { content: { text: string }[], isError: boolean } }
@@ -75,7 +77,7 @@ const names = (count: number, from = 0) => Array.from({ length: count }, (_, i) 
 
 const LOCKED = { error: 'Locked: another agent or plugin leases at least one of these notes, so none was leased. Lease the others alone or try again later' }
 const NOT_GRANTED = { error: 'Not granted: this agent holds no lock in hetu on at least one of these notes, so none was leased. request_access with access lock asks the human for it' }
-const TOO_MANY = { error: 'Too many: hetu holds as many leases for agents as it takes. Release notes no longer needed or try again later' }
+const TOO_MANY = { error: 'Too many: this agent\'s client or all agents together hold as many leases as hetu takes. Release notes no longer needed or try again later' }
 const WRITE_LOCKED = 'Refused: locked. Another agent or plugin leases this note and writes it alone until the lease ends. Try again later'
 
 describe('lease_notes and release_notes', () => {
@@ -106,15 +108,25 @@ describe('lease_notes and release_notes', () => {
     expect(await write(fake, 1, 'projects/a.md')).toBe('written')
   })
 
-  it('leases up to 64 notes a call and answers too many once hetu holds every lease it takes for agents', async () => {
+  it('leases up to 64 notes a call and answers too many once one client or every agent holds as many leases as hetu takes', async () => {
     const { fake } = await started()
-    const sessions = MAX_LOCKS_PER_ROOT / 64
-    for (let n = 1; n <= sessions; n++) expect(await lease(fake, n, { paths: names(64, n * 64) })).toEqual(granted(10, ...names(64, n * 64)))
-    expect(await lease(fake, sessions + 1, { paths: ['projects/a.md'] })).toEqual(TOO_MANY)
+    const sessions = MAX_LOCKS_PER_CLIENT / 64
+    const clients = MAX_LOCKS_PER_ROOT / MAX_LOCKS_PER_CLIENT
+    let from = 0
+    const fill = async (client: string) => {
+      for (let n = 1; n <= sessions; n++, from += 64) {
+        expect(await lease(fake, `${client}#${n}`, { paths: names(64, from) })).toEqual(granted(10, ...names(64, from)))
+      }
+    }
+    await fill('claude-code')
+    // A client's sessions count together, so one more session of it is refused while another client still leases
+    expect(await lease(fake, `claude-code#${sessions + 1}`, { paths: ['projects/a.md'] })).toEqual(TOO_MANY)
+    for (let n = 2; n <= clients; n++) await fill(`agent${n}`)
+    expect(await lease(fake, 'late#1', { paths: ['projects/a.md'] })).toEqual(TOO_MANY)
     // Taking again what a session holds renews it and counts nothing more
-    expect(await lease(fake, 1, { paths: names(64, 64) })).toEqual(granted(10, ...names(64, 64)))
-    expect(await release(fake, 1, names(1, 64))).toEqual(released(...names(1, 64)))
-    expect(await lease(fake, sessions + 1, { paths: ['projects/a.md'] })).toEqual(granted(10, 'projects/a.md'))
+    expect(await lease(fake, 'claude-code#1', { paths: names(64, 0) })).toEqual(granted(10, ...names(64, 0)))
+    expect(await release(fake, 'claude-code#1', names(1, 0))).toEqual(released(...names(1, 0)))
+    expect(await lease(fake, 'late#1', { paths: ['projects/a.md'] })).toEqual(granted(10, 'projects/a.md'))
   })
 
   it('leases for 10 minutes unless told and at most 30, a longer time cut to 30', async () => {

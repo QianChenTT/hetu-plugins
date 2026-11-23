@@ -16,8 +16,8 @@ async function started(): Promise<{ handle: Handler, touched: string[] }> {
     },
   }) as PluginContext
   await plugin.spec.start(ctx)
-  expect([...handlers.keys()]).toEqual(['handle'])
-  return { handle: handlers.get('handle') as Handler, touched }
+  expect([...handlers.keys()]).toEqual(['door.handle'])
+  return { handle: handlers.get('door.handle') as Handler, touched }
 }
 
 const meta = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} }
@@ -37,7 +37,7 @@ describe('the worker', () => {
     expect(touched).toEqual([])
   })
 
-  it('refuses a handle call naming no agent invalid and calls nothing', async () => {
+  it('refuses a door.handle call naming no agent invalid and calls nothing', async () => {
     const { handle, touched } = await started()
     const agent = agentClient({ 'a.md': 'x' })
     const call = { ctx: agent.client } as unknown as IncomingCall
