@@ -118,17 +118,17 @@ export function hiddenMarks(
     elementOf(owner).marks.push({ kind: 'line', from: state.doc.lineAt(at).from, style, group: groupFor(owner) })
   }
   const text = (from: number, to: number) => state.doc.sliceString(from, to)
-  // A callout's [!type] after the quote's first quote marker: where it ends, with its fold sign and the spaces before
-  // the title, its type and whether a title follows. Null for a quote that is no callout. The parser reads [!type] as a
+  // A callout's [!type] after the quote's first quote marker: where it starts and ends, with its fold sign and the
+  // spaces before the title, its type and whether a title follows. Null for a quote that is no callout. The parser reads [!type] as a
   // link, which is left unmarked
-  const calloutOf = (quote: SyntaxNode): { end: number, type: string, titled: boolean } | null => {
+  const calloutOf = (quote: SyntaxNode): { start: number, end: number, type: string, titled: boolean } | null => {
     const marker = quote.firstChild
     if (quote.name !== 'Blockquote' || marker?.name !== 'QuoteMark') return null
     const at = text(marker.to, marker.to + 1) === ' ' ? marker.to + 1 : marker.to
     const rest = text(at, state.doc.lineAt(quote.from).to)
     const found = CALLOUT.exec(rest)
     if (found === null) return null
-    return { end: at + found[0].length, type: found[1]!, titled: rest.length > found[0].length }
+    return { start: at, end: at + found[0].length, type: found[1]!, titled: rest.length > found[0].length }
   }
   const end = ranges.reduce((most, range) => Math.max(most, range.to), 0)
   const tree = ensureSyntaxTree(state, end, PARSE_MS) ?? syntaxTree(state)
@@ -181,11 +181,16 @@ export function hiddenMarks(
             // The quote marker and the space after it, with a callout's marker on the quote's first line, in one range so
             // the caret meets a single marker
             const callout = quote.firstChild?.from === node.from ? calloutOf(quote) : null
-            hide(quote, node.from, callout?.end ?? (text(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to), 'open')
-            line(quote, node.from, 'quote')
-            // A callout with no title shows its type as the title, as Obsidian does, in a widget at the end of the marker
+            // A callout with no title shows its type as the title, as Obsidian does, in a widget over its [!type]. hetu's
+            // drawer draws a widget only over a range, so the quote marker is hidden apart
             const title = callout === null || callout.titled || showing(quote) ? null : titleOf(callout.type)
-            if (title !== null) elementOf(quote).marks.push({ kind: 'widget', from: callout!.end, to: callout!.end, text: title, group: groupFor(quote) })
+            if (title === null) {
+              hide(quote, node.from, callout?.end ?? (text(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to), 'open')
+            } else {
+              hide(quote, node.from, callout!.start, 'open')
+              elementOf(quote).marks.push({ kind: 'widget', from: callout!.start, to: callout!.end, text: title, group: groupFor(quote) })
+            }
+            line(quote, node.from, 'quote')
             break
           }
           case 'ListMark':
