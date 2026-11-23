@@ -1,0 +1,14 @@
+{
+  "id": "footnotes",
+  "name": "Footnotes",
+  "version": "0.1.0",
+  "api": "^3",
+  "entries": { "worker": "dist/worker.js" },
+  "views": { "footnotes": { "title": "Footnotes", "kind": "view" } },
+  "capabilities": [
+    { "type": "ui.read", "paths": ["**"] },
+    { "type": "ui.edit", "paths": ["**"] },
+    { "type": "ui.command" },
+    { "type": "ui.view" }
+  ]
+}
