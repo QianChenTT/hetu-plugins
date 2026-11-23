@@ -100,12 +100,13 @@ describe('the bottom panel', () => {
   const under = (instance: string, owner: string): LayoutView => ({ ...view(instance, owner), owner })
   const state: LayoutState = {
     width: 1200, height: 800, editors: ['n1'], current: 'n1', slots: {},
-    views: [view('v1', 'tree'), under('v2', 'footnotes'), under('v3', 'links')],
+    views: [view('v1', 'tree'), under('v2', 'footnotes'), under('v3', 'links'), under('v4', 'images')],
   }
 
-  it('takes footnotes and links at first and never moves a view the human placed', () => {
+  it('takes footnotes, images and links at first and never moves a view the human placed', () => {
     const placed = place(emptyArrangement(), state.views)
     expect(placed.places['footnotes/footnotes']?.column).toBe('bottom')
+    expect(placed.places['images/images']?.column).toBe('bottom')
     expect(placed.places['links/links']?.column).toBe('bottom')
     expect(placed.places['p/tree']?.column).toBe('left')
     const byHand = place({ ...emptyArrangement(), places: { 'links/links': { column: 'right', order: 0, byHand: true } } }, state.views)
@@ -121,7 +122,7 @@ describe('the bottom panel', () => {
     const panel = all.find(node => node.id === 'col-bottom')!
     expect(panel.zone).toBe('bottom')
     expect(nodes(panel).filter(node => node.kind === 'slot').map(node => (node as { instance: string }).instance)).toEqual(['v2'])
-    expect(nodes(panel).filter(node => node.kind === 'title').map(node => (node as { of: string }).of)).toEqual(['v2', 'v3'])
+    expect(nodes(panel).filter(node => node.kind === 'title').map(node => (node as { of: string }).of)).toEqual(['v2', 'v3', 'v4'])
   })
 
   it('shows the view the human picked there', () => {
