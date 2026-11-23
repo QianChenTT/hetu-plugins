@@ -76,7 +76,7 @@ A lease is a lock hetu's lock module holds for the agent's own session, its whol
 - Taking the same notes again renews the lease, ending its minutes from then, sooner than before when fewer are named. A write renews nothing
 - `release_notes` ends only this session's leases and answers the same for a note it doesn't lease
 - A lease that runs out frees its notes for any writer
-- At the hetu this repo pins the lock module holds at most 1024 locks for all agents together
+- The lock module holds at most 256 locks for one client, its sessions together, and 1024 for all agents together
 
 ## Refusals and what the agent does
 
@@ -88,7 +88,7 @@ A lease is a lock hetu's lock module holds for the agent's own session, its whol
 - `Invalid arguments: ...`: an argument doesn't fit the tool's schema, named in the message
 - `Locked` from `lease_notes`: another holder leases one of the notes, so none was leased. Lease the others alone or try again later
 - `Not granted` from `lease_notes`: no lock on one of the notes. `request_access` with `lock`
-- `Too many` from `lease_notes`: hetu holds as many leases for agents as it takes. Release notes no longer needed or try again later
+- `Too many` from `lease_notes`: this agent's client or all agents together hold as many leases as hetu takes. Release notes no longer needed or try again later
 - `Paused`, `Revoked` or `Invalid` from `request_access`: the human cancelled an ask in the last minute or another waits, the human revoked the client for the run, or the ask covers paths hetu takes no ask for
 - `Not text` from `edit_note`: the note holds bytes that aren't UTF-8 and can only be written whole
 - `Too large`: the answer would pass the 4 MiB hetu sends back

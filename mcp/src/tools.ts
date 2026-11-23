@@ -35,11 +35,12 @@ const NOT_EXACT = 'paths must be notes\' exact paths, with no * and no / at the 
 const MINUTE = 60_000
 // The lock module's own cap, so a lease is never asked for longer than the lock holds one
 const MOST_MINUTES = 30
-// lock.set's refusals in words, quota being the lock's cap on what one root holds, here every agent's leases together
+// lock.set's refusals in words, quota being either of the lock's caps: what one client holds with its sessions
+// together or what every agent holds together
 const LEASE_REFUSED: Readonly<Record<string, string>> = Object.freeze({
   locked: 'Locked: another agent or plugin leases at least one of these notes, so none was leased. Lease the others alone or try again later',
   'not-granted': 'Not granted: this agent holds no lock in hetu on at least one of these notes, so none was leased. request_access with access lock asks the human for it',
-  quota: 'Too many: hetu holds as many leases for agents as it takes. Release notes no longer needed or try again later',
+  quota: 'Too many: this agent\'s client or all agents together hold as many leases as hetu takes. Release notes no longer needed or try again later',
 })
 const text = (args: Args, name: string) => args[name] as string
 
