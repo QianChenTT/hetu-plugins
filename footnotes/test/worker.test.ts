@@ -45,7 +45,7 @@ const tree = (drawer: FakeDrawer) => (drawer.instances().length === 0 ? null : d
 // Each row as its label and the text in its input
 function rows(drawer: FakeDrawer): string[] {
   return nodes(tree(drawer)).filter(node => node.id.startsWith('row-')).map(row => {
-    const [label, input] = (row as { children: UiNode[] }).children as [{ text: string }, { value: string }]
+    const [label, input] = (row as { children: UiNode[] }).children as unknown as [{ text: string }, { value: string }]
     return `${label.text} = ${input.value}`
   })
 }
