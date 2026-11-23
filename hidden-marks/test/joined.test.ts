@@ -491,3 +491,28 @@ describe('callouts', () => {
     expect(note.visible).toBe('Titles\nbody')
   })
 })
+
+describe('a callout with no title', () => {
+  it('shows its type as the title, the marker hidden at every place the cursor can be put', async () => {
+    const note = await opened('> [!note]\n> body')
+    expect(note.visible).toBe('Note\nbody')
+    for (let pos = 0; pos <= 9; pos++) {
+      note.click(pos)
+      expect(note.visible).toBe('Note\nbody')
+    }
+  })
+
+  it('shows the whole callout on an Alt+click in its body', async () => {
+    const note = await opened('> [!note]\n> body')
+    note.altClick(13)
+    expect(note.visible).toBe('> [!note]\n> body')
+  })
+
+  it('takes a title typed after the marker in place of the type', async () => {
+    const note = await opened('> [!note]\n> body')
+    note.click(9)
+    await note.type(' T')
+    expect(note.text).toBe('> [!note] T\n> body')
+    expect(note.visible).toBe('T\nbody')
+  })
+})

@@ -230,7 +230,6 @@ describe('a callout', () => {
   it.each([
     ['a fold sign -', '> [!tip]- Folded', 10],
     ['a fold sign +', '> [!tip]+ Open', 10],
-    ['no title', '> [!warning]', 12],
     ['no space after the quote marker', '>[!info] T', 9],
     ['a type with a dash', '> [!my-type] T', 13],
   ])('hides the marker whole with %s', (_case, text, to) => {
@@ -266,5 +265,35 @@ describe('a callout', () => {
     const state = stateOf('> [!note] T')
     const marks = hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart, new Set(['quote'])).flatMap(element => element.marks)
     expect(marks).toEqual([{ kind: 'line', from: 0, style: 'quote', group: 'g0Blockquote' }])
+  })
+})
+
+describe("a callout's title", () => {
+  const widgets = (marks: Mark[]) => marks.filter(mark => mark.kind === 'widget')
+
+  it('shows the type as the title in a widget over [!type] when none is written, the quote marker hidden apart', () => {
+    expect(sorted(marksOf('> [!warning]\n> body')).filter(mark => mark.from < 12)).toEqual([
+      { kind: 'hide', from: 0, to: 2, group: 'g0Blockquote', edge: 'open' },
+      { kind: 'line', from: 0, style: 'quote', group: 'g0Blockquote' },
+      { kind: 'widget', from: 2, to: 12, text: 'Warning', group: 'g0Blockquote' },
+    ])
+    expect(widgets(marksOf('> [!tip]- '))).toEqual([{ kind: 'widget', from: 2, to: 10, text: 'Tip', group: 'g0Blockquote' }])
+  })
+
+  it('draws no widget for a callout with a title', () => {
+    expect(widgets(marksOf('> [!note] Title'))).toEqual([])
+  })
+
+  it('draws no widget for a type a widget would not draw', () => {
+    expect(widgets(marksOf('> [!a​b]'))).toEqual([])
+  })
+
+  it('cuts a long type', () => {
+    expect((widgets(marksOf(`> [!${'x'.repeat(100)}]`))[0] as { text: string }).text).toBe(`X${'x'.repeat(63)}`)
+  })
+
+  it('draws no widget while quotes are unticked, the marker shown', () => {
+    const state = stateOf('> [!note]')
+    expect(widgets(hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart, new Set(['quote'])).flatMap(element => element.marks))).toEqual([])
   })
 })
