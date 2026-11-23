@@ -1,9 +1,8 @@
 import path from 'node:path'
-import { type FakeCore, fakeCore } from '@hetu/sdk/testing'
+import { type FakeCore, fakeCore, type FakeDoor } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { MAX_LOCKS_PER_CLIENT, MAX_LOCKS_PER_ROOT } from '../../hetu/core/backend/lock/header.ts'
 import plugin from '../src/worker.ts'
-import { type Door, door } from './door.ts'
 
 // lease_notes and release_notes through the real router and lock of the SDK's fake core, each call made as hetu's door
 // makes it: door.handle on behalf of the agent's label, so the gate judges the pair's grants as well
@@ -15,7 +14,7 @@ type Grants = NonNullable<NonNullable<Parameters<FakeCore['call']>[2]>['grants']
 const PAIR: Grants = [{ type: 'lock.set', paths: ['**'] }, { type: 'luoshu.read', paths: ['**'] }, { type: 'luoshu.write', paths: ['**'] }]
 
 const cores: FakeCore[] = []
-const doors = new Map<FakeCore, Door>()
+const doors = new Map<FakeCore, FakeDoor>()
 afterEach(async () => {
   for (const through of doors.values()) through.close()
   doors.clear()
@@ -29,7 +28,7 @@ async function started(): Promise<{ fake: FakeCore, clock: { now: number } }> {
   const fake = fakeCore({ manifest, notes, clock: () => clock.now })
   cores.push(fake)
   expect(await fake.start(plugin)).toEqual({ state: 'ready' })
-  doors.set(fake, door(fake, 'mcp'))
+  doors.set(fake, fake.door())
   return { fake, clock }
 }
 

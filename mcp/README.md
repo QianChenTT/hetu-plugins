@@ -100,6 +100,6 @@ A lease is a lock hetu's lock module holds for the agent's own session, its whol
 - `src/rpc.ts`: one JSON-RPC message read by hand, its errors and the answer within the door's cap
 - `src/tools.ts`: the tools, their descriptions and their answers
 - `src/schema.ts`: each tool's arguments as one table, giving both the JSON Schema `tools/list` shows and the check on each call
-- `test/handle.test.ts` and `test/leases.test.ts` run `door.handle` and the lease tools on the SDK's fake core with its real router, gate and lock. The fake core plays no door for a role's holder under test, so `test/door.ts` registers one on its router as the utility process the core starts. The other tests use a plain fake client
+- `test/handle.test.ts` and `test/leases.test.ts` run `door.handle` and the lease tools on the SDK's fake core with its real router, gate and lock. The fake core's `door()` plays hetu's door for them, a port placed as the utility process the core starts. The other tests use a plain fake client
 
 `npm run build`, `npm test` and `npm run typecheck` at the repo's root take this folder with the others

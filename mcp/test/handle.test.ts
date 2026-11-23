@@ -1,18 +1,17 @@
 import path from 'node:path'
-import { type FakeCore, fakeCore } from '@hetu/sdk/testing'
+import { type FakeCore, fakeCore, type FakeDoor } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import plugin from '../src/worker.ts'
-import { type Door, door } from './door.ts'
 
 const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
 const cores: FakeCore[] = []
-const doors: Door[] = []
+const doors: FakeDoor[] = []
 
-async function started(): Promise<{ fake: FakeCore, through: Door }> {
+async function started(): Promise<{ fake: FakeCore, through: FakeDoor }> {
   const fake = fakeCore({ manifest, notes: { 'a.md': 'x' } })
   cores.push(fake)
   expect(await fake.start(plugin)).toEqual({ state: 'ready' })
-  const through = door(fake, 'mcp')
+  const through = fake.door()
   doors.push(through)
   return { fake, through }
 }
