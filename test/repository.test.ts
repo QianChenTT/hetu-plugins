@@ -36,8 +36,8 @@ describe('the repository', () => {
     expect(await read('.gitattributes')).toBe('* text=auto eol=lf\n')
   })
 
-  it('holds the file explorer, hidden marks, layout, mcp, note history and search as its plugins', async () => {
-    expect(await plugins()).toEqual(['file-explorer', 'hidden-marks', 'layout', 'mcp', 'note-history', 'search'])
+  it('holds the file explorer, hidden marks, layout, links, mcp, note history and search as its plugins', async () => {
+    expect(await plugins()).toEqual(['file-explorer', 'hidden-marks', 'layout', 'links', 'mcp', 'note-history', 'search'])
   })
 
   it('names each plugin\'s folder as the plugin\'s id', async () => {
