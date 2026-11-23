@@ -1,5 +1,5 @@
 import { definePlugin, type LayoutState, type LayoutView, type PluginContext } from '@hetu/sdk'
-import { type Arrangement, type Column, columnViews, emptyArrangement, keyOf, place, rank, skeleton } from './arrange.ts'
+import { type Arrangement, type Column, columnViews, dropView, emptyArrangement, keyOf, place, rank, skeleton, splitColumns, STRIP } from './arrange.ts'
 import { BOTTOM_MIN, fit, fitItems, ITEM_MIN, type Side, sideMin } from './fit.ts'
 
 // hetu's own layout, a plugin holding ui.layout. It hears the window's state from the drawer, places
@@ -84,13 +84,13 @@ export default definePlugin({
         const rankOf = side === opened ? -1 : Math.min(...views.map(view => order.get(view.instance) ?? Number.MAX_SAFE_INTEGER))
         return [{ side, min: sideMin(views, now.width), rank: rankOf }]
       })
-      folded = fit({ width: now.width, sides, folded })
+      // An empty side's drop strip takes its width before the columns get theirs
+      const strips = (['left', 'right'] as const).filter(side => columnViews(arrangement, now.views, side).length === 0).length * STRIP
+      folded = fit({ width: now.width - strips, sides, folded })
       const items = ranked.filter(view => view.kind === 'item' && !arrangement.hidden.includes(keyOf(view)))
       const foldedItems = new Set(fitItems(items.map(view => ({ key: view.instance, min: view.size.min ?? ITEM_MIN })), now.width - 16).folded)
       const tree = skeleton(arrangement, now, folded, foldedItems, moreOpen)
-      split = ((tree as { children?: { kind: string, children?: { id: string }[] }[] }).children?.[0]?.kind === 'split')
-        ? ((tree as { children: { children: { id: string }[] }[] }).children[0]?.children ?? []).map(child => child.id)
-        : []
+      split = splitColumns(tree)
       void ctx.try(ctx.ui.layout.draw(tree))
     }
 
@@ -106,14 +106,7 @@ export default definePlugin({
       const view = viewOf(event.instance)
       if (view === undefined || view.kind !== 'view' || !isColumn(event.zone) || state === null) return
       const key = keyOf(view)
-      const others = columnViews(arrangement, state.views, event.zone).filter(each => keyOf(each) !== key)
-      const at = Math.round(event.x * others.length)
-      const keys = [...others.slice(0, at).map(keyOf), key, ...others.slice(at).map(keyOf)]
-      const places = { ...arrangement.places }
-      keys.forEach((each, order) => {
-        places[each] = { column: event.zone as Column, order, byHand: each === key ? true : places[each]?.byHand ?? false }
-      })
-      arrangement = { ...arrangement, places, active: { ...arrangement.active, [event.zone]: key } }
+      arrangement = dropView(arrangement, state.views, key, event.zone, event.x)
       shown(key)
       save()
       draw()

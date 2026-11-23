@@ -74,6 +74,23 @@ export function place(arrangement: Arrangement, views: readonly LayoutView[]): A
   return { ...arrangement, places }
 }
 
+// A view dropped onto a column's zone, x from 0 to 1 across it: put among the column's views at that point and marked
+// placed by hand, shown there, and no longer what the column it left shows
+export function dropView(arrangement: Arrangement, views: readonly LayoutView[], key: string, zone: Column, x: number): Arrangement {
+  const from = arrangement.places[key]?.column
+  const others = columnViews(arrangement, views, zone).filter(each => keyOf(each) !== key)
+  const at = Math.round(x * others.length)
+  const keys = [...others.slice(0, at).map(keyOf), key, ...others.slice(at).map(keyOf)]
+  const places = { ...arrangement.places }
+  keys.forEach((each, order) => {
+    places[each] = { column: zone, order, byHand: each === key ? true : places[each]?.byHand ?? false }
+  })
+  const active = { ...arrangement.active }
+  if (from !== undefined && from !== zone && active[from] === key) active[from] = null
+  active[zone] = key
+  return { ...arrangement, places, active }
+}
+
 // The views of a column in their order, hidden ones left out, one instance per entry
 export function columnViews(arrangement: Arrangement, views: readonly LayoutView[], column: Column): LayoutView[] {
   return views
@@ -90,6 +107,15 @@ const tabStyle = (active: boolean) => ({
   display: 'flex', 'min-width': '0', width: '160px', 'max-width': '200px',
   'border-right': border, opacity: active ? '1' : '0.7',
 })
+
+// A column with no view in it, drawn as a thin strip holding its zone so a view can always be dragged back to it
+export const STRIP = 16
+function dropStrip(zone: 'left' | 'right' | 'bottom'): UiNode {
+  const dashed = '1px dashed var(--hetu-color-border)'
+  const edge: Record<string, string> = zone === 'left' ? { 'border-right': dashed } : zone === 'right' ? { 'border-left': dashed } : { 'border-top': dashed }
+  const size: Record<string, string> = zone === 'bottom' ? { height: `${STRIP}px`, 'min-height': `${STRIP}px` } : { width: `${STRIP}px`, 'min-width': `${STRIP}px`, height: '100%' }
+  return { kind: 'box', id: `drop-${zone}`, zone, style: { ...size, ...edge, 'background-color': 'var(--hetu-color-surface)' } }
+}
 
 function tab(id: string, of: string, active: boolean): UiNode {
   return { kind: 'box', id: `tab-${id}`, style: tabStyle(active), children: [{ kind: 'title', id: `t-${id}`, of, style: { flex: '1', 'min-width': '0' } }] }
@@ -120,9 +146,11 @@ function rail(side: Side, views: readonly LayoutView[]): UiNode {
 }
 
 // What main shows with the bottom panel under it: open, a resizable split whose top takes what the panel leaves, folded,
-// only the panel's tab strip. With no bottom view, what main shows alone
+// only the panel's tab strip. With no bottom view, what main shows over the bottom's drop strip
 function underTheNote(shown: UiNode, arrangement: Arrangement, views: readonly LayoutView[]): UiNode {
-  if (views.length === 0) return shown
+  if (views.length === 0) {
+    return { kind: 'box', id: 'under', style: { display: 'flex', 'flex-direction': 'column', flex: '1', 'min-height': '0' }, children: [shown, dropStrip('bottom')] }
+  }
   const active = views.find(view => keyOf(view) === arrangement.active.bottom) ?? views[0]!
   const { open } = arrangement.bottom
   const toggle: UiNode = {
@@ -191,18 +219,26 @@ export function skeleton(arrangement: Arrangement, state: LayoutState, folded: R
       : { node: sideColumn(side, views, arrangement.active[side]), size: arrangement.widths[side], min: sideMin(views, state.width) }]
   }
   const columns = [...sideOf('left'), { node: mainColumn, size: 0, min: MAIN_MIN }, ...sideOf('right')]
-  const body: UiNode = columns.length === 1
-    ? { ...mainColumn, style: { ...mainColumn.style, flex: '1', 'min-height': '0' } }
+  const split: UiNode = columns.length === 1
+    ? { ...mainColumn, style: { ...mainColumn.style, flex: '1', 'min-width': '0' } }
     : {
       kind: 'split',
       id: 'columns',
       direction: 'row',
       resizable: true,
-      style: { flex: '1', 'min-height': '0' },
+      style: { flex: '1', 'min-width': '0' },
       children: columns.map(column => column.node),
       sizes: columns.map(column => column.size),
       min: columns.map(column => column.min),
     }
+  // An empty side is a drop strip at its edge
+  const stripIfEmpty = (side: Side) => (columnViews(arrangement, live, side).length === 0 ? [dropStrip(side)] : [])
+  const body: UiNode = {
+    kind: 'box',
+    id: 'body',
+    style: { display: 'flex', 'flex-direction': 'row', flex: '1', 'min-height': '0' },
+    children: [...stripIfEmpty('left'), split, ...stripIfEmpty('right')],
+  }
 
   const items = live.filter(view => view.kind === 'item' && !arrangement.hidden.includes(keyOf(view)))
   const slotOf = (view: LayoutView): UiNode => ({
@@ -228,4 +264,12 @@ export function skeleton(arrangement: Arrangement, state: LayoutState, folded: R
     style: { display: 'flex', 'flex-direction': 'column', height: '100%' },
     children: items.length === 0 ? [body] : [body, status],
   }
+}
+
+// The ids of the columns the skeleton's split holds, in order, for a resize's sizes. None with one column
+export function splitColumns(tree: UiNode): string[] {
+  const kids = (node: UiNode) => (node as { children?: UiNode[] }).children ?? []
+  const find = (node: UiNode): UiNode | null => (node.id === 'columns' ? node : kids(node).map(find).find(found => found !== null) ?? null)
+  const columns = find(tree)
+  return columns === null ? [] : kids(columns).map(child => child.id)
 }
