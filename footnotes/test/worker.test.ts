@@ -245,3 +245,60 @@ describe('the seam for the link mark', () => {
     expect(JSON.stringify(rowOf(drawer, '[^2]').style)).toBe(plain)
   })
 })
+
+describe('the reference links', () => {
+  const links = (drawer: FakeDrawer, at: string) => drawer.marks.get(`${at} references`)
+
+  it('marks each reference outside the hidden definitions as a link named fn and its id', async () => {
+    const { drawer } = await started()
+    const a = drawer.openNote('a.md', NOTE)
+    await until(() => links(drawer, a) !== undefined)
+    expect(links(drawer, a)).toEqual([{ kind: 'link', from: 5, to: 9, id: 'fn1' }, { kind: 'link', from: 20, to: 24, id: 'fn2' }])
+  })
+
+  it("marks the footnote's row on a Ctrl+click on its reference and no other", async () => {
+    const { drawer } = await started()
+    const a = drawer.openNote('a.md', NOTE)
+    await until(() => rows(drawer).length === 2 && links(drawer, a) !== undefined)
+    const plain = JSON.stringify(rowOf(drawer, '[^1]').style)
+    expect(drawer.clickLink(a, 'fn2')).toBe(true)
+    await until(() => JSON.stringify(rowOf(drawer, '[^2]').style) !== plain)
+    expect(JSON.stringify(rowOf(drawer, '[^1]').style)).toBe(plain)
+    // A click on the text around a reference is no link and goes on as a plain one
+    expect(drawer.clickLink(a, 0)).toBe(false)
+  })
+
+  it('reads back an id that is not letters and digits from its link', async () => {
+    const { drawer } = await started()
+    const a = drawer.openNote('a.md', 'x[^my-note]\n\n[^my-note]: d')
+    await until(() => rows(drawer).length === 1 && links(drawer, a) !== undefined)
+    expect(links(drawer, a)).toEqual([{ kind: 'link', from: 1, to: 11, id: 'fx6d792d6e6f7465' }])
+    const plain = JSON.stringify(rowOf(drawer, '[^my-note]').style)
+    drawer.clickLink(a, 'fx6d792d6e6f7465')
+    await until(() => JSON.stringify(rowOf(drawer, '[^my-note]').style) !== plain)
+  })
+
+  // The view follows the note last opened, so a click in an older note makes it the one listed before marking the row
+  it('lists the clicked note when another was opened since and marks the row there', async () => {
+    const { drawer } = await started()
+    const a = drawer.openNote('a.md', NOTE)
+    await until(() => links(drawer, a) !== undefined)
+    drawer.openNote('b.md', 'b[^9]\n\n[^9]: nine')
+    await until(() => same(rows(drawer), ['[^9] = nine']))
+    drawer.clickLink(a, 'fn2')
+    await until(() => rows(drawer).length === 2 && JSON.stringify(rowOf(drawer, '[^2]').style) !== JSON.stringify(rowOf(drawer, '[^1]').style))
+  })
+
+  it('marks the references again for a version the human typed, a new one among them', async () => {
+    const { drawer } = await started()
+    const a = drawer.openNote('a.md', NOTE)
+    await until(() => links(drawer, a) !== undefined)
+    drawer.type(a, { from: 0, insert: 'Zero[^3] ' })
+    await until(() => links(drawer, a)?.length === 3)
+    expect(links(drawer, a)).toEqual([
+      { kind: 'link', from: 4, to: 8, id: 'fn3' },
+      { kind: 'link', from: 14, to: 18, id: 'fn1' },
+      { kind: 'link', from: 29, to: 33, id: 'fn2' },
+    ])
+  })
+})

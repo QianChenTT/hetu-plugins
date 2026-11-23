@@ -1,6 +1,8 @@
 import { ChangeSet, Text } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
-import { applyChanges, definitionsBlock, footnotes, insertFootnote, MAX_FOOTNOTES, nextNumber, setDefinition } from '../src/footnotes.ts'
+import {
+  applyChanges, definitionsBlock, footnoteOf, footnotes, insertFootnote, linkId, MAX_FOOTNOTES, MAX_LINKS, nextNumber, references, setDefinition,
+} from '../src/footnotes.ts'
 
 // A change list applied as CodeMirror applies it, so the lists the plugin makes are the ones the drawer takes
 function cmApply(text: string, changes: unknown): string {
@@ -118,5 +120,52 @@ describe('the block of definitions ending a note', () => {
   it('is none for a note holding nothing but definitions, so it never looks empty', () => {
     expect(definitionsBlock('[^1]: one\n[^2]: two')).toBeNull()
     expect(definitionsBlock('')).toBeNull()
+  })
+})
+
+describe('references', () => {
+  it('gives each reference as written from its [ to past its ], none in code and none on a definition\'s own label', () => {
+    const text = 'a[^1] `[^2]` b[^n]\n```\n[^3]\n```\n\n[^1]: see[^n]\n[^n]: x'
+    const found = references(text)
+    expect(found.map(({ id, from, to }) => ({ id, text: text.slice(from, to) }))).toEqual([
+      { id: '1', text: '[^1]' },
+      { id: 'n', text: '[^n]' },
+      { id: 'n', text: '[^n]' },
+    ])
+    expect(found[2]!.from).toBe(text.indexOf('see[^n]') + 3)
+  })
+
+  it('leaves out the references inside the range given, the hidden block of definitions', () => {
+    const text = 'a[^1]\n\n[^1]: see[^2]\n[^2]: x'
+    expect(references(text, definitionsBlock(text))).toEqual([{ id: '1', from: 1, to: 5 }])
+  })
+
+  it(`stops at ${MAX_LINKS}, the drawer's cap on a set of marks`, () => {
+    expect(references('[^1]'.repeat(MAX_LINKS + 3))).toHaveLength(MAX_LINKS)
+  })
+})
+
+describe('link ids', () => {
+  it('names a footnote of letters and digits fn and its id, as a mark id has to start with a lowercase letter', () => {
+    expect(linkId('1')).toBe('fn1')
+    expect(linkId('Note2')).toBe('fnNote2')
+    expect(footnoteOf('fn1')).toBe('1')
+    expect(footnoteOf('fnNote2')).toBe('Note2')
+  })
+
+  it('names any other id fx and its UTF-8 in hex and reads it back', () => {
+    for (const id of ['my-note', 'a_b', 'ü', '注']) {
+      const link = linkId(id)!
+      expect(link).toMatch(/^[a-z][a-zA-Z0-9]*$/)
+      expect(footnoteOf(link)).toBe(id)
+    }
+    expect(linkId('my-note')).toBe('fx6d792d6e6f7465')
+  })
+
+  it('gives no link to an id past the 64 characters of a mark id and reads no id it never gave', () => {
+    expect(linkId('a'.repeat(62))).toBe(`fn${'a'.repeat(62)}`)
+    expect(linkId('a'.repeat(63))).toBeNull()
+    expect(linkId('-'.repeat(32))).toBeNull()
+    for (const link of ['fn', 'fx', 'fx6', 'fxZZ', 'fxff', 'link1', 'fn-1']) expect(footnoteOf(link)).toBeNull()
   })
 })
