@@ -81,7 +81,7 @@ describe("links' manifest", () => {
       views: { links: { title: 'Links', kind: 'view' } },
       capabilities: [
         { type: 'luoshu.read', paths: ['**'] },
-        { type: 'events.subscribe', topics: ['luoshu.changed'] },
+        { type: 'events.subscribe', topics: ['luoshu.changed', 'luoshu.outside'] },
         { type: 'ui.view' },
       ],
     })
@@ -177,6 +177,17 @@ describe('the links view', () => {
     await fake.luoshu.remove('notes/spoke.md')
     await until(() => has(drawer, 'backlinks', ['Linked from (2)', 'leaf · deep', 'other']))
     expect(section(drawer, 'outgoing')).toEqual(['Links (3)', 'spoke (no note)', 'Missing', 'leaf · deep'])
+  })
+
+  it('updates on luoshu.outside: a note changed and removed outside hetu', async () => {
+    const { fake, drawer } = core({ notes: VAULT })
+    await fake.start(links)
+    drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
+    await until(() => has(drawer, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']))
+    await fake.luoshu.write('other.md', 'pulled [[hub]]', { outside: true })
+    await until(() => has(drawer, 'backlinks', ['Linked from (3)', 'leaf · deep', 'other', 'spoke · notes']))
+    await fake.luoshu.remove('deep/leaf.md', { outside: true })
+    await until(() => has(drawer, 'backlinks', ['Linked from (2)', 'other', 'spoke · notes']))
   })
 
   it('reads every page of the listing at start', async () => {
