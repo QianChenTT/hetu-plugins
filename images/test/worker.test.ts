@@ -147,10 +147,40 @@ describe('the images view', () => {
     expect(drawn(drawer)[2]).toBe('gone.png gone.png')
   })
 
-  it('lists no file outside its grant, so a note never resolves as an image', async () => {
-    const { fake, drawer } = core({ ...VAULT, 'notes/fake.png.md': 'a note' })
+  it('lists no file outside its grant, so an image of mixed case resolves to nothing', async () => {
+    const { fake, drawer } = core({ ...VAULT, 'shot.Png': 'png bytes' })
     await fake.start(images)
-    drawer.openNote('notes/trip.md', '![[fake.png.md]] ![[trip.md]]')
-    await until(() => texts(drawer).includes('Images (0)'))
+    drawer.openNote('plain.md', '![[shot.Png]] ![[beach.png]]')
+    await until(() => drawn(drawer).length === 1)
+    expect(texts(drawer)).toContain('shot.Png (no image)')
+  })
+
+  it('draws an image two embeds resolve to once and counts it once', async () => {
+    const { fake, drawer } = core()
+    await fake.start(images)
+    drawer.openNote('plain.md', '![[beach.png]] ![[media/beach.png]] ![](media/beach.png)')
+    await until(() => drawn(drawer).length === 1)
+    expect(texts(drawer)).toContain('Images (1)')
+  })
+
+  it('gives an image a new node id when its file changes, so the drawer loads it again', async () => {
+    const { fake, drawer } = core()
+    await fake.start(images)
+    drawer.openNote('notes/trip.md', VAULT['notes/trip.md'])
+    await until(() => drawn(drawer).length === 2)
+    const idOf = () => nodes(view(drawer)).find(node => node.kind === 'image' && node.path === 'media/beach.png')?.id
+    const before = idOf()
+    await fake.luoshu.write('media/beach.png', 'new png bytes')
+    await until(() => idOf() !== before)
+    expect(idOf()).toBeDefined()
+  })
+
+  it('says why the images could not be listed', async () => {
+    const { fake, drawer } = core()
+    fake.luoshu.refuseNext('failed')
+    await fake.start(images)
+    drawer.openNote('notes/trip.md', VAULT['notes/trip.md'])
+    await until(() => texts(drawer).includes('Can’t list the images: failed'))
+    expect(drawn(drawer)).toEqual([])
   })
 })
