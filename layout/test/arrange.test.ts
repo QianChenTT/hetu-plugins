@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LayoutState, LayoutView, UiNode } from '@hetu/sdk'
-import { type Arrangement, emptyArrangement, keyOf, place, rank, skeleton } from '../src/arrange.ts'
+import { type Arrangement, dropView, emptyArrangement, keyOf, place, rank, skeleton } from '../src/arrange.ts'
 
 const view = (instance: string, view: string, extra: Partial<LayoutView> = {}): LayoutView => ({
   instance, owner: 'p', view, kind: 'view', title: view, size: {}, priority: null, favorite: null, down: false, ...extra,
@@ -68,7 +68,8 @@ describe('the skeleton', () => {
 
   it('marks each column a zone for views and the columns a resizable split', () => {
     const all = nodes(skeleton(arrangement, state, new Set(), new Set()))
-    expect(all.flatMap(node => (node.zone === undefined ? [] : [node.zone])).sort()).toEqual(['left', 'main', 'right'])
+    // The bottom holds no view here, so it is a drop strip
+    expect(all.flatMap(node => (node.zone === undefined ? [] : [node.zone])).sort()).toEqual(['bottom', 'left', 'main', 'right'])
     const split = all.find(node => node.kind === 'split') as Extract<UiNode, { kind: 'split' }>
     expect(split.resizable).toBe(true)
     expect(split.sizes).toEqual([240, 0, 240])
@@ -141,9 +142,71 @@ describe('the bottom panel', () => {
     expect(all.some(node => node.kind === 'editor')).toBe(true)
   })
 
-  it('is drawn only while a view is placed there', () => {
+  it('is drawn only while a view is placed there, else as a drop strip', () => {
     const plain: LayoutState = { ...state, views: [view('v1', 'tree')] }
     const all = nodes(skeleton(place(emptyArrangement(), plain.views), plain, new Set(), new Set()))
     expect(all.some(node => node.id === 'col-bottom' || node.id === 'rows')).toBe(false)
+    expect(all.find(node => node.id === 'drop-bottom')).toMatchObject({ kind: 'box', zone: 'bottom' })
+  })
+})
+
+// A column with no view in it kept no zone, so a view dragged out of it could never go back
+describe('empty columns', () => {
+  const state: LayoutState = { width: 1200, height: 800, editors: ['n1'], current: 'n1', slots: {}, views: [view('v1', 'tree')] }
+
+  it('draw each empty side and the empty bottom as a drop strip holding its zone', () => {
+    const all = nodes(skeleton(emptyArrangement(), { ...state, views: [] }, new Set(), new Set()))
+    expect(all.flatMap(node => (node.zone === undefined ? [] : [node.zone])).sort()).toEqual(['bottom', 'left', 'main', 'right'])
+    for (const zone of ['left', 'right', 'bottom']) expect(all.find(node => node.id === `drop-${zone}`)).toMatchObject({ kind: 'box', zone })
+    expect(all.some(node => node.kind === 'slot')).toBe(false)
+  })
+
+  it('draw a side holding views as its column and no strip', () => {
+    const all = nodes(skeleton(place(emptyArrangement(), state.views), state, new Set(), new Set()))
+    expect(all.some(node => node.id === 'col-left')).toBe(true)
+    expect(all.some(node => node.id === 'drop-left')).toBe(false)
+    expect(all.some(node => node.id === 'drop-right')).toBe(true)
+  })
+
+  // Every view went to main by hand, as on a first day of dragging
+  it('take a view dragged back out of main', () => {
+    const views = [view('v1', 'files'), view('v2', 'images')]
+    let arrangement: Arrangement = {
+      ...emptyArrangement(),
+      places: { 'p/files': { column: 'main', order: 1, byHand: true }, 'p/images': { column: 'main', order: 0, byHand: true } },
+      active: { left: 'p/files', right: null, main: 'p/files', bottom: 'p/images' },
+    }
+    const before = nodes(skeleton(arrangement, { ...state, views }, new Set(), new Set()))
+    expect(before.some(node => node.id === 'drop-left')).toBe(true)
+    arrangement = dropView(arrangement, views, 'p/files', 'left', 0)
+    expect(arrangement.places['p/files']).toEqual({ column: 'left', order: 0, byHand: true })
+    expect(arrangement.active.left).toBe('p/files')
+    // It left main, which shows the note again
+    expect(arrangement.active.main).toBeNull()
+  })
+})
+
+describe('dropping a view', () => {
+  const views = [view('v1', 'a'), view('v2', 'b'), view('v3', 'c')]
+  const arrangement: Arrangement = {
+    ...emptyArrangement(),
+    places: { 'p/a': { column: 'left', order: 0, byHand: false }, 'p/b': { column: 'left', order: 1, byHand: false }, 'p/c': { column: 'right', order: 0, byHand: false } },
+    active: { left: 'p/b', right: 'p/c', main: null, bottom: null },
+  }
+
+  it('puts it where in the column it was dropped and marks only it placed by hand', () => {
+    const dropped = dropView(arrangement, views, 'p/c', 'left', 0.5)
+    expect(dropped.places).toEqual({
+      'p/a': { column: 'left', order: 0, byHand: false },
+      'p/c': { column: 'left', order: 1, byHand: true },
+      'p/b': { column: 'left', order: 2, byHand: false },
+    })
+    expect(dropped.active.left).toBe('p/c')
+  })
+
+  // A2: a column kept naming as shown a view that had left it
+  it('clears what the column it left showed, when that was the view', () => {
+    expect(dropView(arrangement, views, 'p/c', 'left', 0).active.right).toBeNull()
+    expect(dropView(arrangement, views, 'p/a', 'right', 0).active.left).toBe('p/b')
   })
 })
