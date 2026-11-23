@@ -53,6 +53,11 @@ export class Current {
     this.recent = [...listed.map(each => each.instance).filter(instance => !heard.has(instance)), ...this.recent]
   }
 
+  // A note the human acted in that no event of the editor's told, such as a click on a link, becomes the current one
+  touch(instance: string): Promise<void> {
+    return this.heard(instance)
+  }
+
   private async heard(instance: string): Promise<void> {
     const was = this.get()?.instance
     this.forget(instance)

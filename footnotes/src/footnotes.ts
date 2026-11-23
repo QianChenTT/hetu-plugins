@@ -16,17 +16,9 @@ const REFERENCE = /\[\^([^\]\s]+)\](?!:)/g
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/
 const INLINE_CODE = /(`+)[^`\n]*?\1/g
 
-// The footnotes of text in the order first referenced, then those defined and never referenced in the order defined. A
-// footnote in a code block or in inline code is no footnote. The first definition of an id wins, as Obsidian takes it
-export function footnotes(text: string): Footnote[] {
-  const byId = new Map<string, Footnote>()
-  const order: string[] = []
-  const defined: string[] = []
-  const of = (id: string) => {
-    let found = byId.get(id)
-    if (found === undefined) byId.set(id, found = { id, text: null, from: null, to: null, references: 0 })
-    return found
-  }
+// Each definition and reference of text in the order written, with where it sits. A footnote in a code block or in
+// inline code is none
+function walk(text: string, defined: (id: string, from: number, to: number) => void, referenced: (id: string, from: number, to: number) => void): void {
   let fence: string | null = null
   let at = 0
   for (const line of text.split('\n')) {
@@ -43,24 +35,76 @@ export function footnotes(text: string): Footnote[] {
     }
     const definition = DEFINITION.exec(line)
     let rest = line
+    let offset = start
     if (definition !== null) {
-      const footnote = of(definition[1]!)
-      if (footnote.from === null) {
-        footnote.text = definition[2]!
-        footnote.to = start + line.length
-        footnote.from = footnote.to - definition[2]!.length
-        defined.push(footnote.id)
-      }
       rest = definition[2]!
+      offset = start + line.length - rest.length
+      defined(definition[1]!, offset, start + line.length)
     }
     for (const match of rest.replace(INLINE_CODE, code => ' '.repeat(code.length)).matchAll(REFERENCE)) {
-      const footnote = of(match[1]!)
-      if (footnote.references === 0) order.push(footnote.id)
-      footnote.references++
+      referenced(match[1]!, offset + match.index, offset + match.index + match[0].length)
     }
   }
+}
+
+// The footnotes of text in the order first referenced, then those defined and never referenced in the order defined. A
+// footnote in a code block or in inline code is no footnote. The first definition of an id wins, as Obsidian takes it
+export function footnotes(text: string): Footnote[] {
+  const byId = new Map<string, Footnote>()
+  const order: string[] = []
+  const defined: string[] = []
+  const of = (id: string) => {
+    let found = byId.get(id)
+    if (found === undefined) byId.set(id, found = { id, text: null, from: null, to: null, references: 0 })
+    return found
+  }
+  walk(text, (id, from, to) => {
+    const footnote = of(id)
+    if (footnote.from !== null) return
+    footnote.text = text.slice(from, to)
+    footnote.from = from
+    footnote.to = to
+    defined.push(id)
+  }, id => {
+    const footnote = of(id)
+    if (footnote.references === 0) order.push(id)
+    footnote.references++
+  })
   const listed = [...order, ...defined.filter(id => !order.includes(id))]
   return listed.slice(0, MAX_FOOTNOTES).map(id => byId.get(id)!)
+}
+
+// The most references marked as links in one note, the drawer's cap on a set of marks
+export const MAX_LINKS = 5000
+
+// Each reference [^id] of text as written, from its [ to past its ], those inside the range left out, at most
+// MAX_LINKS. The range left out is the hidden block of definitions, whose references the human never sees
+export function references(text: string, outside: { from: number, to: number } | null = null): { id: string, from: number, to: number }[] {
+  const found: { id: string, from: number, to: number }[] = []
+  walk(text, () => {}, (id, from, to) => {
+    if (found.length >= MAX_LINKS || (outside !== null && from >= outside.from && to <= outside.to)) return
+    found.push({ id, from, to })
+  })
+  return found
+}
+
+// A link mark's id for a footnote: fn and the footnote's id when that is letters and digits, else fx and its UTF-8 in
+// hex, so any id comes back from the click. Null for an id too long for a mark's id of 64
+export function linkId(id: string): string | null {
+  const named = /^[A-Za-z0-9]+$/.test(id) ? `fn${id}` : `fx${[...new TextEncoder().encode(id)].map(byte => byte.toString(16).padStart(2, '0')).join('')}`
+  return named.length <= 64 ? named : null
+}
+
+// The footnote's id a link mark's id names, null for an id linkId never gives
+export function footnoteOf(link: string): string | null {
+  if (/^fn[A-Za-z0-9]+$/.test(link)) return link.slice(2)
+  if (!/^fx(?:[0-9a-f]{2})+$/.test(link)) return null
+  const bytes = Uint8Array.from(link.slice(2).match(/../g)!, pair => parseInt(pair, 16))
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return null
+  }
 }
 
 // The next number after every numbered footnote of the note

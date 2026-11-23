@@ -2,7 +2,7 @@
 
 Footnotes, a sandboxed plugin built on `@hetu/sdk`. Its view lists the footnotes `[^id]` of the note open in the editor, each with its definition `[^id]: text` in an input the human changes in place. The definitions stay at the end of the note file, where git, agents and Obsidian read them, and are hidden in the editor: the block of definitions that ends the note is one hidden range from the end of the last line holding anything else, so the caret rests after that line and the drawer's rules for hidden text hold. A note holding nothing but definitions shows them. Ctrl+/ shows the real text
 
-It holds `ui.read` and `ui.edit` on every note, `ui.decoration` to hide the definitions, `ui.command` for its key and `ui.view`. Nothing of the luoshu: it reads only a note the human opened, through `editor.read`, and changes it only through `editor.edit`, which the human then saves
+It holds `ui.read` and `ui.edit` on every note, `ui.decoration` to hide the definitions and mark the references as links, `ui.command` for its key and `ui.view`. Nothing of the luoshu: it reads only a note the human opened, through `editor.read`, and changes it only through `editor.edit`, which the human then saves
 
 A footnote is listed in the order first referenced, then one defined and never referenced in the order defined, with `not in the text` after its id. A reference or definition in inline code or a fenced block is none. The first definition of an id wins, as in Obsidian. A definition is one line: a line break typed in the view becomes a space. A definition past 4000 characters is drawn cut with its input off, so an edit never cuts it. Up to 500 footnotes are listed
 
@@ -12,7 +12,7 @@ Mod-Shift-f is its own binding until a shortcuts plugin holds the table. It puts
 
 The view follows the note last opened, typed in or scrolled among those still open, as hetu tells only the layout which note is current. hetu's layout places the view in its bottom panel under the note at first
 
-A click on a reference in the text, to show its row, comes with hetu's link mark: `Footnotes.highlight(id)` is the seam that marks a footnote's row until another note is open, called by nothing until the link mark tells the plugin of the click
+Each reference `[^id]` outside the hidden definitions is a link mark, a set of its own beside the hidden block. Its id is `fn` and the footnote's id when that is letters and digits, such as `fn1`, else `fx` and the id's UTF-8 in hex, as a mark's id has to start with a lowercase letter and hold only letters and digits. An id that would pass 64 characters gets no link. A Ctrl+click on one, Cmd+click on macOS, comes back as `editor.link`: the clicked note becomes the current one and the footnote's row is marked until another note is open, through `Footnotes.highlight(id)`. A plain click still places the caret
 
 - `hetu-plugin.json`: the manifest the plugins manager checks and the fake core grants
 - `src/footnotes.ts`: a note's footnotes, the change lists for a footnote put in and a definition changed, and a change list applied to the copy

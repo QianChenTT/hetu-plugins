@@ -1,6 +1,8 @@
 import { definePlugin, type PluginContext, type UiEvent } from '@hetu/sdk'
 import { Current } from './current.ts'
-import { applyChanges, type ChangeJson, definitionsBlock, type Footnote, footnotes, insertFootnote, setDefinition } from './footnotes.ts'
+import {
+  applyChanges, type ChangeJson, definitionsBlock, type Footnote, footnoteOf, footnotes, insertFootnote, linkId, references, setDefinition,
+} from './footnotes.ts'
 import { Ids, viewOf } from './view.ts'
 
 // The key that puts a numbered footnote in, the plugin's own binding until a shortcuts plugin holds the table
@@ -8,10 +10,13 @@ export const INSERT_KEY = 'Mod-Shift-f'
 const INSERT = 'insert'
 // The set of marks hiding the definitions and the group they are in
 const DEFINITIONS = 'definitions'
+// The set of link marks over the references in the text
+const REFERENCES = 'references'
 
 type ViewEvent = Extract<UiEvent, { topic: 'view.event' }>
 type CommandEvent = { command: string, instance: string | null, version?: number, selection?: { anchor: number, head: number }[] }
 type ChangedEvent = { instance: string, version: number, changes: ChangeJson }
+type LinkEvent = { instance: string, version: number, id: string }
 // A note's text as the plugin last read it, kept in step with each change list the editor tells
 type Copy = { text: string, version: number }
 
@@ -33,8 +38,8 @@ export class Footnotes {
   private status: string | null = null
   // The note the rows' ids and drafts belong to
   private shownNote: string | null = null
-  // The note and version the definitions were last hidden for
-  private hidden: { instance: string, version: number } | null = null
+  // The note and version the definitions were last hidden and the references marked for
+  private marked: { instance: string, version: number } | null = null
   private drawing = false
   private drawAgain = false
 
@@ -47,6 +52,7 @@ export class Footnotes {
     // Before the current note's handlers, so a change is in the copy when the draw after it reads the copy
     this.ctx.editor.on('changed', event => this.changed(event as unknown as ChangedEvent))
     this.ctx.editor.on('command', event => void this.command(event as unknown as CommandEvent).catch(threw))
+    this.ctx.editor.on('link', event => void this.clicked(event as unknown as LinkEvent).catch(threw))
     this.current.start()
     this.ctx.ui.on('view.opened', event => {
       this.instances.add(event.instance)
@@ -62,8 +68,8 @@ export class Footnotes {
     await this.ctx.try(this.ctx.editor.bind([{ key: INSERT_KEY, command: INSERT }]))
   }
 
-  // The seam for the link mark: a click on a footnote's reference in the text shows its row. Nothing calls it until
-  // hetu's link mark tells the plugin of the click
+  // Marks a footnote's row in the view until another note is open, which a Ctrl+click on its reference in the text
+  // does through the link mark
   highlight(id: string): void {
     this.highlighted = id
     this.draw()
@@ -71,6 +77,15 @@ export class Footnotes {
 
   draw(): void {
     void this.paint().catch(threw)
+  }
+
+  // A Ctrl+click, Cmd+click on macOS, on a reference's link mark. The click was in that note, so it is the current one
+  // before the row is marked, else the draw for a note moved to would unmark it
+  private async clicked(event: LinkEvent): Promise<void> {
+    const id = footnoteOf(event.id)
+    if (id === null) return
+    await this.current.touch(event.instance)
+    this.highlight(id)
   }
 
   private changed(event: ChangedEvent): void {
@@ -146,14 +161,20 @@ export class Footnotes {
     await this.paint()
   }
 
-  // Hides the block of definitions at the end of the note in the editor, the text left in the file. The drawer maps
-  // the range over changes made since and the caret rests after the line before it, as with any hidden text
-  private async hide(instance: string, copy: Copy): Promise<void> {
-    if (this.hidden?.instance === instance && this.hidden.version === copy.version) return
+  // Hides the block of definitions at the end of the note in the editor, the text left in the file, and marks each
+  // reference outside it as a link whose click marks the footnote's row. The drawer maps the ranges over changes made
+  // since and the caret rests after the line before the block, as with any hidden text
+  private async mark(instance: string, copy: Copy): Promise<void> {
+    if (this.marked?.instance === instance && this.marked.version === copy.version) return
     const block = definitionsBlock(copy.text)
-    const marks = block === null ? [] : [{ kind: 'hide' as const, from: block.from, to: block.to, group: DEFINITIONS, edge: 'close' as const }]
-    const hid = await this.ctx.try(this.ctx.editor.decorate(instance, copy.version, DEFINITIONS, marks))
-    if (hid.ok) this.hidden = { instance, version: copy.version }
+    const hides = block === null ? [] : [{ kind: 'hide' as const, from: block.from, to: block.to, group: DEFINITIONS, edge: 'close' as const }]
+    const links = references(copy.text, block).flatMap(({ id, from, to }) => {
+      const link = linkId(id)
+      return link === null ? [] : [{ kind: 'link' as const, from, to, id: link }]
+    })
+    const hid = await this.ctx.try(this.ctx.editor.decorate(instance, copy.version, DEFINITIONS, hides))
+    const linked = await this.ctx.try(this.ctx.editor.decorate(instance, copy.version, REFERENCES, links))
+    if (hid.ok && linked.ok) this.marked = { instance, version: copy.version }
   }
 
   // One draw at a time and one more after it when anything changed meanwhile
@@ -178,7 +199,7 @@ export class Footnotes {
         for (const instance of this.copies.keys()) if (instance !== note?.instance) this.copies.delete(instance)
         const copy = note === null ? null : await this.textOf(note.instance)
         const listed: Footnote[] = copy === null ? [] : footnotes(copy.text)
-        if (note !== null && copy !== null) await this.hide(note.instance, copy)
+        if (note !== null && copy !== null) await this.mark(note.instance, copy)
         const tree = viewOf({ note: note?.path ?? null, footnotes: listed, drafts: this.drafts, highlighted: this.highlighted, status: this.status, ids: this.ids })
         for (const instance of this.instances) await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
       } while (this.drawAgain)
