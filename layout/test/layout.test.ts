@@ -138,3 +138,76 @@ describe("hetu's layout", () => {
     await until(() => nodes(drawer.tree('layout')).some(node => node.kind === 'editor'))
   })
 })
+
+describe("the layout's bottom panel", () => {
+  const under = (instance: string, owner: string): LayoutView => ({ ...view(instance, owner), owner })
+  const withPanel = (over: Partial<LayoutState> = {}) => state({ views: [view('v1', 'tree'), under('v2', 'footnotes'), under('v3', 'links')], ...over })
+  const find = (drawer: FakeDrawer, id: string) => nodes(drawer.tree('layout')).find(node => node.id === id)
+  const slotted = (drawer: FakeDrawer) => nodes(find(drawer, 'col-bottom') ?? null).filter(node => node.kind === 'slot').map(node => (node as { instance: string }).instance)
+  const stored = (core: FakeCore) => core.stored('storage', 'arrangement') as { bottom?: { open: boolean, height: number } } | undefined
+
+  it('places footnotes and links under the note', async () => {
+    const { drawer } = await started()
+    drawer.emit({ topic: 'layout.state', state: withPanel() })
+    await until(() => find(drawer, 'col-bottom') !== undefined)
+    expect(slotted(drawer)).toEqual(['v2'])
+    expect(find(drawer, 'rows')).toMatchObject({ kind: 'split', direction: 'column' })
+  })
+
+  it('folds and opens with its button and keeps it so', async () => {
+    const { core, drawer } = await started()
+    drawer.emit({ topic: 'layout.state', state: withPanel() })
+    await until(() => find(drawer, 'rows') !== undefined)
+    drawer.emit({ topic: 'layout.event', node: 'bottom-toggle', type: 'click' })
+    await until(() => find(drawer, 'rows') === undefined)
+    expect(slotted(drawer)).toEqual([])
+    await until(() => stored(core)?.bottom?.open === false)
+    drawer.emit({ topic: 'layout.event', node: 'bottom-toggle', type: 'click' })
+    await until(() => find(drawer, 'rows') !== undefined)
+  })
+
+  it('opens when one of its tabs is clicked while folded, showing that view', async () => {
+    const { drawer } = await started()
+    drawer.emit({ topic: 'layout.state', state: withPanel() })
+    await until(() => find(drawer, 'rows') !== undefined)
+    drawer.emit({ topic: 'layout.event', node: 'bottom-toggle', type: 'click' })
+    await until(() => find(drawer, 'rows') === undefined)
+    drawer.emit({ topic: 'layout.event', node: 't-v3', type: 'click' })
+    await until(() => slotted(drawer).includes('v3'))
+  })
+
+  it('keeps the height the human resized it to, never under its least', async () => {
+    const { core, drawer } = await started()
+    drawer.emit({ topic: 'layout.state', state: withPanel() })
+    await until(() => find(drawer, 'rows') !== undefined)
+    drawer.emit({ topic: 'layout.resized', node: 'rows', sizes: [500, 310] })
+    await until(() => (find(drawer, 'rows') as { sizes?: number[] } | undefined)?.sizes?.[1] === 310)
+    await until(() => stored(core)?.bottom?.height === 310)
+    drawer.emit({ topic: 'layout.resized', node: 'rows', sizes: [790, 20] })
+    await until(() => (find(drawer, 'rows') as { sizes?: number[] } | undefined)?.sizes?.[1] === 80)
+  })
+
+  it('takes a view dropped on it', async () => {
+    const { drawer } = await started()
+    drawer.emit({ topic: 'layout.state', state: withPanel() })
+    await until(() => find(drawer, 'col-bottom') !== undefined)
+    drawer.emit({ topic: 'layout.drop', instance: 'v1', zone: 'bottom', x: 1, y: 0 })
+    await until(() => slotted(drawer).includes('v1'))
+  })
+
+  it('reads its fold back when it starts again', async () => {
+    const drawer = new FakeDrawer()
+    const core = fakeCore({ manifest, drawer })
+    cores.push(core)
+    await started(drawer, core)
+    drawer.emit({ topic: 'layout.state', state: withPanel() })
+    await until(() => find(drawer, 'rows') !== undefined)
+    drawer.emit({ topic: 'layout.event', node: 'bottom-toggle', type: 'click' })
+    await until(() => stored(core)?.bottom?.open === false)
+    await core.stop()
+    await started(drawer, core)
+    drawer.emit({ topic: 'layout.state', state: withPanel() })
+    await until(() => find(drawer, 'col-bottom') !== undefined)
+    expect(find(drawer, 'rows')).toBeUndefined()
+  })
+})

@@ -95,3 +95,54 @@ describe('the skeleton', () => {
     expect(all.filter(node => node.kind === 'slot').map(node => (node as { instance: string }).instance)).toContain('v2')
   })
 })
+
+describe('the bottom panel', () => {
+  const under = (instance: string, owner: string): LayoutView => ({ ...view(instance, owner), owner })
+  const state: LayoutState = {
+    width: 1200, height: 800, editors: ['n1'], current: 'n1', slots: {},
+    views: [view('v1', 'tree'), under('v2', 'footnotes'), under('v3', 'links')],
+  }
+
+  it('takes footnotes and links at first and never moves a view the human placed', () => {
+    const placed = place(emptyArrangement(), state.views)
+    expect(placed.places['footnotes/footnotes']?.column).toBe('bottom')
+    expect(placed.places['links/links']?.column).toBe('bottom')
+    expect(placed.places['p/tree']?.column).toBe('left')
+    const byHand = place({ ...emptyArrangement(), places: { 'links/links': { column: 'right', order: 0, byHand: true } } }, state.views)
+    expect(byHand.places['links/links']?.column).toBe('right')
+  })
+
+  it('splits what main shows from the panel under it, inside main, the editor taking what the panel leaves', () => {
+    const all = nodes(skeleton(place(emptyArrangement(), state.views), state, new Set(), new Set()))
+    const rows = all.find(node => node.id === 'rows') as Extract<UiNode, { kind: 'split' }>
+    expect(rows).toMatchObject({ kind: 'split', direction: 'column', resizable: true, sizes: [0, 200], min: [120, 80] })
+    expect(rows.children?.[0]?.kind).toBe('editor')
+    expect(nodes(all.find(node => node.id === 'col-main')!)).toContain(rows)
+    const panel = all.find(node => node.id === 'col-bottom')!
+    expect(panel.zone).toBe('bottom')
+    expect(nodes(panel).filter(node => node.kind === 'slot').map(node => (node as { instance: string }).instance)).toEqual(['v2'])
+    expect(nodes(panel).filter(node => node.kind === 'title').map(node => (node as { of: string }).of)).toEqual(['v2', 'v3'])
+  })
+
+  it('shows the view the human picked there', () => {
+    const arrangement = { ...place(emptyArrangement(), state.views), active: { left: null, right: null, main: null, bottom: 'links/links' } }
+    const panel = nodes(skeleton(arrangement, state, new Set(), new Set())).find(node => node.id === 'col-bottom')!
+    expect(nodes(panel).filter(node => node.kind === 'slot').map(node => (node as { instance: string }).instance)).toEqual(['v3'])
+  })
+
+  it('folds to its tab strip with no slot and no split', () => {
+    const arrangement = { ...place(emptyArrangement(), state.views), bottom: { height: 200, open: false } }
+    const all = nodes(skeleton(arrangement, state, new Set(), new Set()))
+    expect(all.some(node => node.id === 'rows')).toBe(false)
+    const panel = all.find(node => node.id === 'col-bottom')!
+    expect(nodes(panel).some(node => node.kind === 'slot')).toBe(false)
+    expect(all.find(node => node.id === 'bottom-toggle')).toMatchObject({ kind: 'button', text: '▴' })
+    expect(all.some(node => node.kind === 'editor')).toBe(true)
+  })
+
+  it('is drawn only while a view is placed there', () => {
+    const plain: LayoutState = { ...state, views: [view('v1', 'tree')] }
+    const all = nodes(skeleton(place(emptyArrangement(), plain.views), plain, new Set(), new Set()))
+    expect(all.some(node => node.id === 'col-bottom' || node.id === 'rows')).toBe(false)
+  })
+})
