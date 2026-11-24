@@ -232,6 +232,27 @@ describe('naming a note', () => {
     expect(text(chosen(made)!)).toBe('first')
   })
 
+  // A note made or moved into a closed folder would never show, leaving nothing selected for F2 or Delete
+  it('opens the folders down to a note made in a closed one, one each tree, and selects it once it shows', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['p/q/x.md', 'a.md'])
+    made.creating()
+    made.typed('p/q/new')
+    made.submit()
+    made.receive({ type: 'answer', ask: (posted.at(-1) as { ask: number }).ask, ok: true, path: 'p/q/new.md' })
+    expect(posted.at(-1)).toEqual({ type: 'fold', path: 'p', open: true })
+    const before = posted.length
+    feed(['p/q/x.md', 'p/q/new.md', 'a.md'])
+    expect(posted.slice(before)).toEqual([{ type: 'fold', path: 'p', open: true }])
+    feed(['p/q/x.md', 'p/q/new.md', 'a.md'], ['p'])
+    expect(posted.at(-1)).toEqual({ type: 'fold', path: 'p/q', open: true })
+    feed(['p/q/x.md', 'p/q/new.md', 'a.md'], ['p', 'p/q'])
+    expect(text(chosen(made)!)).toBe('new')
+    const after = posted.length
+    feed(['p/q/x.md', 'p/q/new.md', 'a.md'], ['p', 'p/q'])
+    expect(posted.length).toBe(after)
+  })
+
   it('asks for a rename from the selected note and sends nothing for an empty name', () => {
     const { pane: made, posted, feed } = pane()
     feed(['a.md'])

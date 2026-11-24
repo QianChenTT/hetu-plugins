@@ -62,13 +62,15 @@ describe('note rows', () => {
 })
 
 describe('creating a note', () => {
-  it('writes an empty note with no base version, .md added to the name typed, and selects it', async () => {
+  it('writes an empty note with no base version, .md added to the name typed, and shows it selected in its folder', async () => {
     const made = await started({ 'a.md': 'x' })
     made.pane.creating()
     name(made, 'ideas/first')
     await until(() => made.fake.luoshu.read('ideas/first.md') === '')
-    await until(() => same(rows(made.pane), ['▸ ideas', 'a']) && made.pane.mode.kind === 'none')
+    // The new folder opened to show the note, selected
+    await until(() => same(rows(made.pane), ['▾ ideas', 'first', 'a']) && made.pane.mode.kind === 'none')
     expect(made.pane.selected).toBe('note:ideas/first.md')
+    await until(() => same(made.fake.stored('storage', 'open'), ['ideas']))
   })
 
   it('says a name is taken and leaves that note and the name box as they were', async () => {
