@@ -1,4 +1,4 @@
-import { definePlugin, type PluginContext, type UiEvent } from '@hetu/sdk'
+import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { Current } from './current.ts'
 import { LinkIndex, NOTE } from './links.ts'
 import { Ids, viewOf } from './view.ts'
@@ -9,8 +9,6 @@ const BATCH = 16
 const RETRY_MS = 1000
 const WAIT_MS = 60_000
 
-type ViewEvent = Extract<UiEvent, { topic: 'view.event' }>
-
 // A throw that isn't a refusal is a bug in links. It is logged, so no promise left running ends unhandled
 function threw(err: unknown): void {
   console.error('links: a task threw', err)
@@ -20,8 +18,6 @@ async function start(ctx: PluginContext): Promise<void> {
   const index = new LinkIndex()
   const ids = new Ids()
   const instances = new Set<string>()
-  // What the last click came to, shown until the current note changes
-  let told: string | null = null
   let listing = true
 
   let drawing = false
@@ -41,7 +37,7 @@ async function start(ctx: PluginContext): Promise<void> {
           note,
           backlinks: note === null ? [] : index.backlinks(note),
           outgoing: note === null ? [] : index.outgoing(note),
-          status: told ?? (listing ? 'Reading the notes' : null),
+          status: listing ? 'Reading the notes' : null,
           ids,
         })
         for (const instance of instances) await ctx.try(ctx.ui.views.draw(instance, tree))
@@ -53,9 +49,7 @@ async function start(ctx: PluginContext): Promise<void> {
   const draw = () => void paint().catch(threw)
 
   const current = new Current(ctx.editor, moved => {
-    if (!moved) return
-    told = null
-    draw()
+    if (moved) draw()
   })
 
   // Reads the note again. One that is gone or no longer the plugin's to read leaves the index, one whose read failed
@@ -97,16 +91,6 @@ async function start(ctx: PluginContext): Promise<void> {
   })
   // A note closed is told only to a plugin that marked it, so the open notes are listed again when the view shows
   ctx.ui.on('view.shown', () => void current.refresh().then(draw).catch(threw))
-  ctx.ui.on('view.event', event => void clicked(event).catch(threw))
-
-  async function clicked(event: ViewEvent): Promise<void> {
-    if (!instances.has(event.instance) || event.type !== 'click') return
-    const path = ids.path(event.node)
-    if (path === undefined) return
-    const opened = await ctx.try(ctx.editor.open(path))
-    told = opened.ok ? null : `Can’t open ${path}: ${opened.refused.code}`
-    await paint()
-  }
 
   current.start()
 

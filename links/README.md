@@ -1,6 +1,6 @@
 # links
 
-Links, a sandboxed plugin built on `@hetu/sdk`. Its view lists, for the note open in the editor, the notes linking to it and the `[[wikilinks]]` it holds. A click on a row opens that note with `editor.open`. It requires the luoshu
+Links, a sandboxed plugin built on `@hetu/sdk`. Its view lists, for the note open in the editor, the notes linking to it and the `[[wikilinks]]` it holds. Each row carries its note's path as a `note` payload, so hetu opens the note as the human's on a click, on Enter or Space and on a drag into the editor, while links may read it. It requires the luoshu
 
 It holds `luoshu.read` on every note, which lists the notes too, `ui.view` and `events.subscribe` on `luoshu.changed` and `luoshu.outside`. No write, no `ui.read`, no `ui.edit`: it reads the notes as saved and never the text in the editor, so a link typed shows once the note is saved
 
@@ -10,7 +10,7 @@ A wikilink is `[[target]]`, `[[target|alias]]`, `[[target#heading]]` or an embed
 
 hetu tells only the layout which note is current, so the view follows the note last opened, typed in or scrolled among those still open. A note closed is told only to a plugin that marked it, so the open notes are listed again when a note not known is heard of and when the view shows. hetu's layout places the view in its bottom panel under the note at first
 
-- `hetu-plugin.json`: the manifest the plugins manager checks and the fake core grants, api 3 for `editor.open`
+- `hetu-plugin.json`: the manifest the plugins manager checks and the fake core grants
 - `src/links.ts`: the wikilinks of a note and the index resolving them
 - `src/current.ts`: the note open in the editor as far as the plugin can tell
 - `src/view.ts`: the view's tree, its row ids and how a path is drawn

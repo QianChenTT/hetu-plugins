@@ -27,11 +27,10 @@ const ROW = {
 const HOVER = { 'background-color': 'var(--hetu-color-surface)' }
 const MISSING = { ...NOTE, 'font-style': 'italic', 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' }
 
-// Node ids that stay with a row across draws, so a click names the note of the row it was made on and not the one
-// drawn there since. Keyed by list and path, as one note may be in both lists
+// Node ids that stay with a row across draws, so a row that moves is sent as the same node. Keyed by list and path, as
+// one note may be in both lists
 export class Ids {
   private readonly byKey = new Map<string, string>()
-  private readonly byId = new Map<string, string>()
   private n = 0
 
   id(list: 'in' | 'out', path: string): string {
@@ -40,21 +39,14 @@ export class Ids {
     if (id === undefined) {
       id = `r${++this.n}`
       this.byKey.set(key, id)
-      this.byId.set(id, path)
     }
     return id
-  }
-
-  path(id: string): string | undefined {
-    return this.byId.get(id)
   }
 
   // Drops the ids of rows no longer drawn
   keep(ids: ReadonlySet<string>): void {
     for (const [key, id] of this.byKey) {
-      if (ids.has(id)) continue
-      this.byKey.delete(key)
-      this.byId.delete(id)
+      if (!ids.has(id)) this.byKey.delete(key)
     }
   }
 }
@@ -87,7 +79,8 @@ function counted(title: string, total: number): string {
   return total > MAX_ROWS ? `${title} (first ${MAX_ROWS} of ${total})` : `${title} (${total})`
 }
 
-// A header and a button for each note in the list, a link to no note drawn as text that opens nothing
+// A header and a button for each note in the list, a link to no note drawn as text that opens nothing. A button carries
+// its note's path, so hetu opens the note as the human's on a click, on Enter or Space and on a drag into the editor
 function section(id: string, title: string, rows: readonly { path: string | null, text: string, list: 'in' | 'out' }[], ids: Ids, drawn: Set<string>): UiNode[] {
   const nodes: UiNode[] = [{ id, kind: 'text', text: counted(title, rows.length), style: { ...HEADER } }]
   if (rows.length === 0) nodes.push({ id: `${id}-none`, kind: 'text', text: 'None', style: { ...NOTE } })
@@ -98,7 +91,15 @@ function section(id: string, title: string, rows: readonly { path: string | null
     }
     const rowId = ids.id(row.list, row.path)
     drawn.add(rowId)
-    nodes.push({ id: rowId, kind: 'button', text: row.text, tip: shown(row.path).slice(0, MAX_TIP), style: { ...ROW }, hover: { ...HOVER } })
+    nodes.push({
+      id: rowId,
+      kind: 'button',
+      text: row.text,
+      tip: shown(row.path).slice(0, MAX_TIP),
+      style: { ...ROW },
+      hover: { ...HOVER },
+      drag: { type: 'note', value: row.path },
+    })
   })
   return nodes
 }

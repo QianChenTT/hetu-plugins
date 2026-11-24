@@ -107,7 +107,8 @@ export class Explorer {
     const row = this.ids.row(event.node)
     if (row === undefined) return
     this.selected = row
-    if (row.kind === 'note') return this.opening(row.path)
+    // hetu opens the note from the row's payload, so a click here only selects it
+    if (row.kind === 'note') return this.show(this.mode)
     if (!this.open.delete(row.path)) this.open.add(row.path)
     await Promise.all([this.saveOpen(), this.draw()])
   }
@@ -128,14 +129,6 @@ export class Explorer {
     this.mode = mode
     this.told = told
     await this.draw()
-  }
-
-  // A click on a note opens it in the editor, which needs a read grant on it. A refusal is shown and nothing else
-  private async opening(path: string): Promise<void> {
-    this.told = null
-    void this.draw()
-    const opened = await this.ctx.try(this.ctx.editor.open(path))
-    if (!opened.ok) await this.show(this.mode, `Can’t open ${path}: ${opened.refused.code}`)
   }
 
   // A new note starts in the selected folder, or in the selected note's

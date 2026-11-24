@@ -26,11 +26,9 @@ const ROW = {
 const HOVER = { 'background-color': 'var(--hetu-color-surface)' }
 const STATUS = { padding: '4px 8px', color: 'var(--hetu-color-muted)', 'font-size': '12px' }
 
-// Node ids that stay with a path across draws, so a click names the note of the row it was made on and not the one
-// drawn there since
+// Node ids that stay with a path across draws, so a row that moves is sent as the same node
 export class Ids {
   private readonly byPath = new Map<string, string>()
-  private readonly byId = new Map<string, string>()
   private n = 0
 
   id(path: string): string {
@@ -38,22 +36,15 @@ export class Ids {
     if (id === undefined) {
       id = `r${++this.n}`
       this.byPath.set(path, id)
-      this.byId.set(id, path)
     }
     return id
-  }
-
-  path(id: string): string | undefined {
-    return this.byId.get(id)
   }
 
   // Drops the ids of rows no longer drawn
   keep(paths: readonly string[]): void {
     const drawn = new Set(paths)
-    for (const [path, id] of this.byPath) {
-      if (drawn.has(path)) continue
-      this.byPath.delete(path)
-      this.byId.delete(id)
+    for (const path of this.byPath.keys()) {
+      if (!drawn.has(path)) this.byPath.delete(path)
     }
   }
 }
@@ -77,11 +68,19 @@ export function counted(typed: string, total: number): string | null {
 
 export type Look = { readonly typed: string, readonly hits: readonly string[], readonly ids: Ids, readonly status: string | null }
 
-// The input, the status line and a button for each note found, up to MAX_ROWS
+// The input, the status line and a button for each note found, up to MAX_ROWS. A row carries its note's path, so hetu
+// opens the note as the human's on a click, on Enter or Space and on a drag into the editor
 export function viewOf(look: Look): UiNode {
   const drawn = look.hits.slice(0, MAX_ROWS)
   look.ids.keep(drawn)
-  const rows: UiNode[] = drawn.map(path => ({ id: look.ids.id(path), kind: 'button', text: shown(path), style: { ...ROW }, hover: { ...HOVER } }))
+  const rows: UiNode[] = drawn.map(path => ({
+    id: look.ids.id(path),
+    kind: 'button',
+    text: shown(path),
+    style: { ...ROW },
+    hover: { ...HOVER },
+    drag: { type: 'note', value: path },
+  }))
   return {
     id: 'root',
     kind: 'box',

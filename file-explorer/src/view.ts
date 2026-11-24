@@ -92,13 +92,21 @@ export type Look = {
 
 const same = (row: Row, selected: Selected | null) => selected !== null && row.kind === selected.kind && row.path === selected.path
 
-// A row is a button, so it takes focus and the keys the view binds reach it. The selected note's row holds Rename and
-// Delete beside it, for whoever never presses F2 or Delete
+// A row is a button, so it takes focus and the keys the view binds reach it. A note's row carries its path, so hetu opens
+// the note as the human's on a click, on Enter or Space and on a drag into the editor. The selected note's row holds
+// Rename and Delete beside it, for whoever never presses F2 or Delete
 function rowNode(row: Row, look: Look): UiNode {
   const text = row.kind === 'folder' ? `${row.open ? '▾' : '▸'} ${shown(row.name)}` : shown(row.name)
   const chosen = same(row, look.selected)
   const style = { ...ROW, 'padding-left': `${8 + row.depth * 12}px`, ...(chosen ? SELECTED : {}) }
-  const button: UiNode = { id: look.ids.id(row), kind: 'button', text, style, hover: { ...HOVER } }
+  const button: UiNode = {
+    id: look.ids.id(row),
+    kind: 'button',
+    text,
+    style,
+    hover: { ...HOVER },
+    ...(row.kind === 'note' ? { drag: { type: 'note' as const, value: row.path } } : {}),
+  }
   if (!chosen || row.kind !== 'note') return button
   return {
     id: 'chosen',
