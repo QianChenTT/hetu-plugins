@@ -92,7 +92,7 @@ describe('creating a note', () => {
 })
 
 describe('renaming a note', () => {
-  it('moves the selected note to the path typed, between folders too', async () => {
+  it('moves the selected note to the path typed, between folders too, and shows it selected in its folder', async () => {
     const made = await started({ 'a.md': 'x' })
     select(made, 'a')
     made.pane.renaming()
@@ -100,7 +100,9 @@ describe('renaming a note', () => {
     name(made, 'b/a2')
     await until(() => made.fake.luoshu.read('b/a2.md') === 'x')
     expect(made.fake.luoshu.read('a.md')).toBeUndefined()
-    await until(() => same(rows(made.pane), ['▸ b']))
+    // The folder it moved into opened to show it, selected
+    await until(() => same(rows(made.pane), ['▾ b', 'a2']))
+    expect(made.pane.selected).toBe('note:b/a2.md')
   })
 
   // New note's box holds a folder and no .md, so Rename's holds the note's path as its row names it
