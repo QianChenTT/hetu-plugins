@@ -1,17 +1,14 @@
 import type { PluginContext, Refused, UiEvent } from '@hetu/sdk'
 import { listAll } from './listing.ts'
+import { piecesOf, type ToFrame, type ToWorker, toWorker } from './protocol.ts'
 import { GAP_MS, Refresher } from './refresh.ts'
-import { folderPaths, rowsOf } from './rows.ts'
-import { type Folder, treeOf } from './tree.ts'
-import { Ids, type Mode, type Selected, viewOf } from './view.ts'
+import { type Folder, folderPaths, treeOf } from './tree.ts'
 
 // The folders the human opened, kept in storage under this key
 const OPEN = 'open'
 
-// F2 renames and Delete asks to delete the selected note, while focus is in the view
-export const BINDINGS = [{ key: 'F2', command: 'rename' }, { key: 'Delete', command: 'delete' }]
-
-type ViewEvent = Extract<UiEvent, { topic: 'view.event' }>
+type ViewMessage = Extract<UiEvent, { topic: 'view.message' }>
+type Answer = Extract<ToFrame, { type: 'answer' }>
 
 const NOTE = '.md'
 
@@ -21,20 +18,20 @@ export async function subscribe(ctx: Pick<PluginContext, 'events'>, refresh: () 
   await ctx.events.on(['luoshu.changed', 'luoshu.outside'], () => refresh(), { onResync: () => refresh() })
 }
 
-// The explorer of one run: the tree of the last listing, the folders open in it and the views that show it
+// The explorer of one run: the tree of the last listing and the folders open in it, sent to each view's frame, and
+// the writes its frames ask for. Each frame draws the tree, keeps the selection and asks before a delete
 export class Explorer {
   private readonly ctx: PluginContext
-  private readonly instances = new Set<string>()
-  private readonly ids = new Ids()
+  // Each instance of the view and whether its frame said it is ready, the only frames sent anything
+  private readonly instances = new Map<string, boolean>()
   private tree: Folder = treeOf([])
+  private folders = new Set<string>()
   private open = new Set<string>()
-  // Why the last listing failed and what the last action came to, shown in the status line
+  // Why the last listing failed, shown in the frame's status line
   private listing: string | null = null
-  private told: string | null = null
-  private selected: Selected | null = null
-  private mode: Mode = { kind: 'none' }
-  private drawing = false
-  private drawAgain = false
+  private seq = 0
+  // Notes whose delete is under way, so a delete asked again meanwhile does nothing
+  private readonly deleting = new Set<string>()
   private readonly refresher: Refresher
 
   // gapMs is the wait between two listings, GAP_MS but in tests that make many changes one after another
@@ -46,20 +43,12 @@ export class Explorer {
   // The handlers go first, so events held for start reach them
   async start(): Promise<void> {
     this.ctx.ui.on('view.opened', event => {
-      this.instances.add(event.instance)
-      void this.draw()
+      this.instances.set(event.instance, false)
     })
     this.ctx.ui.on('view.closed', event => {
       this.instances.delete(event.instance)
     })
-    this.ctx.ui.on('view.event', event => void this.heard(event))
-    // The drawer sends a bound key whatever has focus in the view, so F2 or Delete pressed in the name input comes here
-    // too and is left to the input while a name is typed
-    this.ctx.ui.on('view.command', event => {
-      if (!this.instances.has(event.instance) || this.typing()) return
-      void this.commanded(event.command)
-    })
-    await this.ctx.try(this.ctx.ui.views.bind(BINDINGS))
+    this.ctx.ui.on('view.message', event => void this.heard(event))
     const saved = await this.ctx.try(this.ctx.storage.get({ key: OPEN }))
     if (saved.ok && Array.isArray(saved.value)) this.open = new Set(saved.value.filter((path): path is string => typeof path === 'string'))
     await subscribe(this.ctx, () => this.refresher.request())
@@ -70,115 +59,92 @@ export class Explorer {
     const listed = await listAll(args => this.ctx.luoshu.list(args))
     if (listed.ok) return this.listed(listed.pages)
     this.listing = `Listing refused: ${listed.code}`
-    await this.draw()
+    this.send()
   }
 
   // A new listing's tree. A folder no longer in it is no longer open, so one made again under that name starts closed
   private listed(pages: string[][]): void {
     this.tree = treeOf(pages)
     this.listing = null
-    const folders = folderPaths(this.tree)
-    const kept = [...this.open].filter(path => folders.has(path))
+    this.folders = folderPaths(this.tree)
+    const kept = [...this.open].filter(path => this.folders.has(path))
     if (kept.length !== this.open.size) {
       this.open = new Set(kept)
       void this.saveOpen()
     }
-    void this.draw()
+    this.send()
   }
 
-  private async heard(event: ViewEvent): Promise<void> {
+  // The tree in pieces and the status line to each ready frame, or to one. Every post of one send goes out before any
+  // of the next, so a frame gets a tree's pieces in order
+  private send(only?: string): void {
+    const ready = only === undefined ? [...this.instances].filter(([, held]) => held).map(([instance]) => instance) : [only]
+    if (ready.length === 0) return
+    const messages: ToFrame[] = [...piecesOf(this.tree, this.open, ++this.seq), { type: 'status', text: this.listing }]
+    for (const instance of ready) for (const message of messages) this.post(instance, message)
+  }
+
+  private post(instance: string, message: ToFrame): void {
+    void this.ctx.try(this.ctx.ui.views.post(instance, message))
+  }
+
+  private async heard(event: ViewMessage): Promise<void> {
     if (!this.instances.has(event.instance)) return
-    if (event.node === 'name') {
-      if (this.mode.kind !== 'create' && this.mode.kind !== 'rename') return
-      const value = typeof event.value === 'string' ? event.value : ''
-      this.mode = { ...this.mode, value }
-      if (event.type === 'submit') await this.submitted(value)
-      return
+    const message = toWorker(event.data)
+    if (message === null) return
+    if (message.type === 'ready') {
+      this.instances.set(event.instance, true)
+      return this.send(event.instance)
     }
-    if (event.type !== 'click') return
-    switch (event.node) {
-      case 'new': return this.creating()
-      case 'rename': return this.commanded('rename')
-      case 'delete': return this.commanded('delete')
-      case 'cancel':
-      case 'no': return this.show({ kind: 'none' })
-      case 'yes': return this.confirmed()
-    }
-    const row = this.ids.row(event.node)
-    if (row === undefined) return
-    this.selected = row
-    // hetu opens the note from the row's payload, so a click here only selects it
-    if (row.kind === 'note') return this.show(this.mode)
-    if (!this.open.delete(row.path)) this.open.add(row.path)
-    await Promise.all([this.saveOpen(), this.draw()])
+    if (message.type === 'fold') return this.fold(message.path, message.open)
+    const answer = await this.asked(message)
+    if (answer !== null) this.post(event.instance, answer)
   }
 
-  // F2 or Delete, or the buttons beside the selected row: always on the note last clicked. The name box holds the path
-  // less .md as New note's does and the move puts .md back
-  private async commanded(name: string): Promise<void> {
-    const note = this.selected?.kind === 'note' ? this.selected.path : null
-    if (note === null) return
-    if (name === 'rename') return this.show({ kind: 'rename', from: note, value: note.slice(0, -NOTE.length) })
-    if (name === 'delete') return this.show({ kind: 'confirm', path: note })
+  private async fold(path: string, open: boolean): Promise<void> {
+    if (!this.folders.has(path) || this.open.has(path) === open) return
+    if (open) this.open.add(path)
+    else this.open.delete(path)
+    this.send()
+    await this.saveOpen()
   }
 
-  private typing(): boolean {
-    return this.mode.kind === 'create' || this.mode.kind === 'rename'
-  }
-
-  private async show(mode: Mode, told: string | null = null): Promise<void> {
-    this.mode = mode
-    this.told = told
-    await this.draw()
-  }
-
-  // A new note starts in the selected folder, or in the selected note's
-  private async creating(): Promise<void> {
-    const at = this.selected === null ? '' : this.selected.kind === 'folder' ? `${this.selected.path}/` : this.selected.path.slice(0, this.selected.path.lastIndexOf('/') + 1)
-    await this.show({ kind: 'create', value: at })
-  }
-
-  private async submitted(value: string): Promise<void> {
-    const typed = value.trim()
-    if (typed === '') return
+  private async asked(message: Exclude<ToWorker, { type: 'ready' | 'fold' }>): Promise<Answer | null> {
+    const { ask } = message
+    const done = (path: string | null): Answer => ({ type: 'answer', ask, ok: true, path })
+    const failed = (text: string): Answer => ({ type: 'answer', ask, ok: false, text })
+    if (message.type === 'delete') return this.remove(message.path, done, failed)
+    const typed = (message.type === 'create' ? message.path : message.to).trim()
+    if (typed === '') return null
     const path = typed.endsWith(NOTE) ? typed : `${typed}${NOTE}`
-    const mode = this.mode
-    if (mode.kind === 'create') {
+    if (message.type === 'create') {
       // Empty text and no base version, which the luoshu refuses stale for a name that exists
       const written = await this.ctx.try(this.ctx.luoshu.write({ path, text: '' }))
-      if (!written.ok) return this.show(mode, this.refusal(written.refused, `create ${path}`))
-      this.selected = { kind: 'note', path }
-      return this.show({ kind: 'none' })
+      return written.ok ? done(path) : failed(this.refusal(written.refused, `create ${path}`))
     }
-    if (mode.kind !== 'rename') return
     // The name as it was filled, which for a name ending in .md.md would read as another note
-    if (typed === mode.from.slice(0, -NOTE.length)) return this.show({ kind: 'none' })
+    if (typed === message.from.slice(0, -NOTE.length)) return done(message.from)
     // A move never lands on a note that exists. Moving to another folder is typing its path
-    const moved = await this.ctx.try(this.ctx.luoshu.move({ from: mode.from, to: path }))
-    if (!moved.ok) return this.show(mode, this.refusal(moved.refused, `move ${mode.from} to ${path}`))
-    this.selected = { kind: 'note', path }
-    await this.show({ kind: 'none' })
+    const moved = await this.ctx.try(this.ctx.luoshu.move({ from: message.from, to: path }))
+    return moved.ok ? done(path) : failed(this.refusal(moved.refused, `move ${message.from} to ${path}`))
   }
 
-  // After the question in the view: the note's version read right before it goes to the recycle bin, so a note that
-  // changed since is left as it is. The question goes before the first call, so a Yes clicked again while the calls are
-  // out finds nothing to confirm
-  private async confirmed(): Promise<void> {
-    if (this.mode.kind !== 'confirm') return
-    const { path } = this.mode
-    void this.show({ kind: 'none' })
-    const read = await this.ctx.try(this.ctx.luoshu.read({ path }))
-    if (!read.ok) return this.show({ kind: 'none' }, this.refusal(read.refused, `delete ${path}`))
-    const removed = await this.ctx.try(this.ctx.luoshu.remove({ path, baseVersion: read.value.version }))
-    if (removed.ok) {
-      if (this.selected?.path === path) this.selected = null
-      return this.show({ kind: 'none' })
-    }
-    if (removed.refused.code === 'stale') {
+  // Asked once the frame's question was answered: the note's version read right before it goes to the recycle bin, so
+  // a note that changed since is left as it is
+  private async remove(path: string, done: (path: null) => Answer, failed: (text: string) => Answer): Promise<Answer | null> {
+    if (this.deleting.has(path)) return null
+    this.deleting.add(path)
+    try {
+      const read = await this.ctx.try(this.ctx.luoshu.read({ path }))
+      if (!read.ok) return failed(this.refusal(read.refused, `delete ${path}`))
+      const removed = await this.ctx.try(this.ctx.luoshu.remove({ path, baseVersion: read.value.version }))
+      if (removed.ok) return done(null)
+      if (removed.refused.code !== 'stale') return failed(this.refusal(removed.refused, `delete ${path}`))
       this.refresher.request()
-      return this.show({ kind: 'none' }, `${path} changed since it was read, look again`)
+      return failed(`${path} changed since it was read, look again`)
+    } finally {
+      this.deleting.delete(path)
     }
-    await this.show({ kind: 'none' }, this.refusal(removed.refused, `delete ${path}`))
   }
 
   private refusal(refused: Refused, what: string): string {
@@ -187,25 +153,5 @@ export class Explorer {
 
   private async saveOpen(): Promise<void> {
     await this.ctx.try(this.ctx.storage.set({ key: OPEN, value: [...this.open] }))
-  }
-
-  // One draw at a time and one more after it when anything changed meanwhile
-  private async draw(): Promise<void> {
-    if (this.drawing) {
-      this.drawAgain = true
-      return
-    }
-    this.drawing = true
-    try {
-      do {
-        this.drawAgain = false
-        const rows = rowsOf(this.tree, this.open)
-        this.ids.keep(rows)
-        const tree = viewOf({ rows, ids: this.ids, status: this.told ?? this.listing, selected: this.selected, mode: this.mode })
-        for (const instance of this.instances) await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
-      } while (this.drawAgain)
-    } finally {
-      this.drawing = false
-    }
   }
 }

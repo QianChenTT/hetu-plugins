@@ -3,9 +3,9 @@
   "name": "Files",
   "version": "0.1.0",
   "api": "^3",
-  "entries": { "worker": "dist/worker.js" },
+  "entries": { "worker": "dist/worker.js", "frames": { "files": "dist/files.html" } },
   "requires": ["luoshu"],
-  "views": { "files": { "title": "Files", "kind": "view" } },
+  "views": { "files": { "title": "Files", "kind": "view", "frame": "files" } },
   "capabilities": [
     { "type": "luoshu.list", "paths": ["**"] },
     { "type": "luoshu.read", "paths": ["**"] },

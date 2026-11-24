@@ -137,9 +137,14 @@ export class Pane {
     this.changed()
   }
 
-  private row(): Row | undefined {
-    const index = this.selected === null ? undefined : this.at.get(this.selected)
+  // The row a key names in the tree shown
+  find(key: string): Row | undefined {
+    const index = this.at.get(key)
     return index === undefined ? undefined : this.rows[index]
+  }
+
+  private row(): Row | undefined {
+    return this.selected === null ? undefined : this.find(this.selected)
   }
 
   select(key: string): void {

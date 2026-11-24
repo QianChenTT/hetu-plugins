@@ -1,0 +1,134 @@
+/* The looks of hetu's old sidebar from hetu's theme variables, with the defaults of hetu's own page where none is set */
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 8px 4px;
+  overflow: hidden;
+  background-color: var(--hetu-color-bg, #ffffff);
+  color: var(--hetu-color-fg, #1f1f1f);
+  font-family: var(--hetu-font-ui, system-ui, sans-serif);
+  font-size: var(--hetu-font-size, 13px);
+}
+
+.bar {
+  display: flex;
+  gap: 4px;
+  padding: 0 4px 8px;
+}
+
+button {
+  border: 1px solid var(--hetu-color-border, #dddddd);
+  border-radius: var(--hetu-radius, 4px);
+  background-color: var(--hetu-color-bg, #ffffff);
+  color: var(--hetu-color-fg, #1f1f1f);
+  font: inherit;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background-color: var(--hetu-color-surface, #f6f6f6);
+}
+
+button:disabled {
+  color: var(--hetu-color-muted, #6b6b6b);
+  cursor: default;
+}
+
+#name {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--hetu-color-border, #dddddd);
+  border-radius: var(--hetu-radius, 4px);
+  background-color: var(--hetu-color-bg, #ffffff);
+  color: var(--hetu-color-fg, #1f1f1f);
+  font: inherit;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Native scroll over every row, so a fast scroll never shows rows not yet drawn */
+.tree {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  box-sizing: border-box;
+  padding-left: calc(8px + var(--depth, 0) * 12px);
+  padding-right: 8px;
+  border-radius: var(--hetu-radius, 4px);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.row:hover {
+  background-color: var(--hetu-color-surface, #f6f6f6);
+}
+
+.row[aria-selected="true"] {
+  background-color: var(--hetu-color-selection, #d7e4f7);
+  font-weight: 600;
+}
+
+.row:focus {
+  outline: none;
+}
+
+.row:focus-visible {
+  outline: 1px solid var(--hetu-color-accent, #1a5fb4);
+  outline-offset: -1px;
+}
+
+.twisty {
+  flex: none;
+  width: 1em;
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ask {
+  margin: 2px 4px 6px;
+  padding: 8px;
+  border: 1px solid var(--hetu-color-border, #dddddd);
+  border-radius: var(--hetu-radius, 4px);
+  background-color: var(--hetu-color-surface, #f6f6f6);
+  white-space: normal;
+}
+
+.ask p {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.ask div {
+  display: flex;
+  gap: 4px;
+}
+
+.status {
+  padding: 4px 8px;
+  color: var(--hetu-color-muted, #6b6b6b);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
