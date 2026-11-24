@@ -9,6 +9,7 @@ Three columns, left, main and right, over a status row, and a bottom panel under
 - sizes are CSS. When the columns' minimums pass the window's width, the lowest-ranked side folds to a rail of titles, greedily, and unfolds only 48 px past the width it needs. A declared minimum counts at most 40% of the window
 - rank: favorites in their order, then views the human placed, then the most recently shown, then the plugin's priority hint, then name
 - a new view goes to the side holding fewer and never moves a view the human placed. Footnotes and links go to the bottom panel at first, as views that read with the note. A manifest names no place, so the layout keeps that list
+- an empty side or bottom is drawn as a 16 px strip at its edge. Its drop zone is a 48 px band along that edge laid over main and drawn after it, so a view dropped near the edge lands in that column
 - the drawer runs drags and resizes and sends only the result. The arrangement is kept in storage by view as `owner/view`, since instance ids change with each editor page
 
 - `hetu-plugin.json`: the manifest

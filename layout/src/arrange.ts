@@ -108,13 +108,24 @@ const tabStyle = (active: boolean) => ({
   'border-right': border, opacity: active ? '1' : '0.7',
 })
 
-// A column with no view in it, drawn as a thin strip holding its zone so a view can always be dragged back to it
+// A column with no view in it, drawn as a thin strip at its edge so a view can always be dragged back to it
 export const STRIP = 16
 function dropStrip(zone: 'left' | 'right' | 'bottom'): UiNode {
   const dashed = '1px dashed var(--hetu-color-border)'
   const edge: Record<string, string> = zone === 'left' ? { 'border-right': dashed } : zone === 'right' ? { 'border-left': dashed } : { 'border-top': dashed }
   const size: Record<string, string> = zone === 'bottom' ? { height: `${STRIP}px`, 'min-height': `${STRIP}px` } : { width: `${STRIP}px`, 'min-width': `${STRIP}px`, height: '100%' }
-  return { kind: 'box', id: `drop-${zone}`, zone, style: { ...size, ...edge, 'background-color': 'var(--hetu-color-surface)' } }
+  return { kind: 'box', id: `drop-${zone}`, style: { ...size, ...edge, 'background-color': 'var(--hetu-color-surface)' } }
+}
+
+// The zone of an empty column: a band along its edge wider than the strip and laid over main, drawn after main so the
+// core, which takes the last zone drawn under the pointer, lands a drop near the edge there and not in main. It draws
+// nothing and takes no pointer, so what is under it still takes clicks. Its parent is positioned
+export const DROP_BAND = 48
+function dropBand(zone: 'left' | 'right' | 'bottom'): UiNode {
+  const at: Record<string, string> = zone === 'bottom'
+    ? { left: '0', right: '0', bottom: '0', height: `${DROP_BAND}px` }
+    : { top: '0', bottom: '0', [zone]: '0', width: `${DROP_BAND}px` }
+  return { kind: 'box', id: `band-${zone}`, zone, style: { position: 'absolute', 'pointer-events': 'none', ...at } }
 }
 
 function tab(id: string, of: string, active: boolean): UiNode {
@@ -149,7 +160,12 @@ function rail(side: Side, views: readonly LayoutView[]): UiNode {
 // only the panel's tab strip. With no bottom view, what main shows over the bottom's drop strip
 function underTheNote(shown: UiNode, arrangement: Arrangement, views: readonly LayoutView[]): UiNode {
   if (views.length === 0) {
-    return { kind: 'box', id: 'under', style: { display: 'flex', 'flex-direction': 'column', flex: '1', 'min-height': '0' }, children: [shown, dropStrip('bottom')] }
+    return {
+      kind: 'box',
+      id: 'under',
+      style: { position: 'relative', display: 'flex', 'flex-direction': 'column', flex: '1', 'min-height': '0' },
+      children: [shown, dropStrip('bottom'), dropBand('bottom')],
+    }
   }
   const active = views.find(view => keyOf(view) === arrangement.active.bottom) ?? views[0]!
   const { open } = arrangement.bottom
@@ -231,13 +247,15 @@ export function skeleton(arrangement: Arrangement, state: LayoutState, folded: R
       sizes: columns.map(column => column.size),
       min: columns.map(column => column.min),
     }
-  // An empty side is a drop strip at its edge
-  const stripIfEmpty = (side: Side) => (columnViews(arrangement, live, side).length === 0 ? [dropStrip(side)] : [])
+  // An empty side is a drop strip at its edge, its zone a band drawn last
+  const empty = (side: Side) => columnViews(arrangement, live, side).length === 0
+  const stripIfEmpty = (side: Side) => (empty(side) ? [dropStrip(side)] : [])
+  const bandIfEmpty = (side: Side) => (empty(side) ? [dropBand(side)] : [])
   const body: UiNode = {
     kind: 'box',
     id: 'body',
-    style: { display: 'flex', 'flex-direction': 'row', flex: '1', 'min-height': '0' },
-    children: [...stripIfEmpty('left'), split, ...stripIfEmpty('right')],
+    style: { position: 'relative', display: 'flex', 'flex-direction': 'row', flex: '1', 'min-height': '0' },
+    children: [...stripIfEmpty('left'), split, ...stripIfEmpty('right'), ...bandIfEmpty('left'), ...bandIfEmpty('right')],
   }
 
   const items = live.filter(view => view.kind === 'item' && !arrangement.hidden.includes(keyOf(view)))
