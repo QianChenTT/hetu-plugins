@@ -6,8 +6,9 @@ import { keyOf, labelOf, type Mode, Pane, question, type Row } from './pane.ts'
 // element, its focus and its hover across trees. Focus moves only while the frame holds it, so a tree coming while the
 // human types in a note never takes focus from the note
 
-// A drag token is asked for a note row as the pointer comes over it, so it is held by the time a drag starts, and kept
-// until a drag takes it or it is this old. hetu's last 30 minutes
+// A drag token is asked for a note row the pointer rests on for REST_MS, so it is held by the time a drag starts, and
+// kept until a drag takes it or it is TOKEN_MS old. hetu's last 30 minutes
+const REST_MS = 100
 const TOKEN_MS = 25 * 60 * 1000
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
@@ -197,7 +198,15 @@ function start(view: FrameView): void {
     const row = key === undefined ? undefined : pane.find(key)
     return row?.kind === 'note' ? row : undefined
   }
+  // Asked once the pointer rests on a note row or presses it, so a scroll sliding rows under the pointer asks for none
+  // and the plugin stays far under hetu's 1000 tokens, past which the oldest end
+  let resting: ReturnType<typeof setTimeout> | undefined
   tree.addEventListener('pointerover', event => {
+    clearTimeout(resting)
+    const row = noteOf(event)
+    if (row !== undefined) resting = setTimeout(() => token(row.path), REST_MS)
+  })
+  tree.addEventListener('pointerdown', event => {
     const row = noteOf(event)
     if (row !== undefined) token(row.path)
   })
