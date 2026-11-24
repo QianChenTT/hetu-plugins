@@ -53,7 +53,7 @@ async function ask(drawer: FakeDrawer, name: string): Promise<void> {
   await until(() => has(drawer, 'ask'))
 }
 
-describe('opening a note', () => {
+describe('note rows', () => {
   // The core opens a note from a node carrying its path as the human's, on a click, on Enter or Space and on a drag into
   // the editor. A plugin's own editor.open stays in the background and never counts as the human's
   it('gives each note row its path as a note payload and a folder row none', async () => {
@@ -245,6 +245,19 @@ describe('deleting a note', () => {
     expect(row(drawer, 'b')).toBe(asked)
   })
 
+  // hetu refuses a whole tree whose popover names no node, so with the row gone the question hangs under the bar
+  it('draws its question under the bar while the row it asks about is not drawn', async () => {
+    const { fake, drawer } = await started({ 'b/c.md': 'x', 'd.md': 'y' })
+    click(drawer, row(drawer, '▸ b'))
+    await until(() => rows(drawer).includes('c'))
+    await ask(drawer, 'c')
+    click(drawer, row(drawer, '▾ b'))
+    await until(() => same(rows(drawer), ['▸ b', 'd']))
+    expect(anchor(drawer)).toBe('bar')
+    click(drawer, 'yes')
+    await until(() => fake.luoshu.read('b/c.md') === undefined)
+  })
+
   // A dialog a plugin draws must not pass for hetu's trusted window
   it('words its question as the view\'s own, none of the trusted window\'s', async () => {
     const { drawer } = await started({ 'a.md': 'x' })
@@ -304,7 +317,7 @@ describe('deleting a note', () => {
 })
 
 describe('what the explorer reads', () => {
-  it('reads a note once for each delete, just before removing it and never to list, open, create or rename', async () => {
+  it('reads a note once for each delete, just before removing it and never to list, select, create or rename', async () => {
     const { plugin, calls } = counted()
     const { fake, drawer } = await started({}, core({ notes: { 'a.md': 'x', 'b.md': 'y' } }), plugin)
     await select(drawer, 'a')
