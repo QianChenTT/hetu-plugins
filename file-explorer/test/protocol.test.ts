@@ -5,7 +5,7 @@ import { type Listed, MAX_MESSAGE_BYTES, piecesOf, sizeOf, toFrame, toWorker } f
 import { treeOf } from '../src/tree.ts'
 
 const tree = treeOf([['a/1.md', 'a/b/2.md', 'a/b/c/3.md', 'd.md']])
-const listings = (open: string[]) => piecesOf(tree, new Set(open), 1).flatMap(piece => (piece.type === 'tree' ? piece.folders : []))
+const listings = (open: string[]) => piecesOf(tree, new Set(open), 'r1', 1).flatMap(piece => (piece.type === 'tree' ? piece.folders : []))
 
 // Each folder's names put back together from every piece, as the frame takes them
 function joined(pieces: ReturnType<typeof piecesOf>): Map<string, { folders: string[], notes: string[] }> {
@@ -43,15 +43,15 @@ describe('what the worker sends the frame', () => {
   })
 
   it('sends one piece for a small luoshu, the last, and an empty root for an empty one', () => {
-    expect(piecesOf(tree, new Set(), 7)).toEqual([{ type: 'tree', seq: 7, part: 0, last: true, folders: [{ path: '', folders: ['a'], notes: ['d.md'] }] }])
-    expect(piecesOf(treeOf([]), new Set(), 1)).toEqual([{ type: 'tree', seq: 1, part: 0, last: true, folders: [{ path: '', folders: [], notes: [] }] }])
+    expect(piecesOf(tree, new Set(), 'r1', 7)).toEqual([{ type: 'tree', run: 'r1', seq: 7, part: 0, last: true, folders: [{ path: '', folders: ['a'], notes: ['d.md'] }] }])
+    expect(piecesOf(treeOf([]), new Set(), 'r1', 1)).toEqual([{ type: 'tree', run: 'r1', seq: 1, part: 0, last: true, folders: [{ path: '', folders: [], notes: [] }] }])
   })
 
   // 10,000 notes of one folder are about 250 KB, past the 64 KiB hetu takes in one message
   it('splits a folder of 10,000 notes across pieces each within hetu\'s cap, which put back hold every note once in order', () => {
     const names = Array.from({ length: 10_000 }, (_, i) => `big/n${String(i).padStart(5, '0')} with a longer name 河.md`)
     const big = treeOf([[...names, 'top.md', 'big/sub/x.md']])
-    const pieces = piecesOf(big, new Set(['big']), 4)
+    const pieces = piecesOf(big, new Set(['big']), 'r1', 4)
     expect(pieces.length).toBeGreaterThan(3)
     expect(pieces.map(piece => (piece.type === 'tree' ? [piece.seq, piece.part, piece.last] : null))).toEqual(pieces.map((_, at) => [4, at, at === pieces.length - 1]))
     for (const piece of pieces) expect(plainProblem(piece, MAX_FRAME_MESSAGE)).toBeNull()
@@ -63,7 +63,7 @@ describe('what the worker sends the frame', () => {
 
   it('fills each piece close to the cap, so a big folder costs few messages', () => {
     const names = Array.from({ length: 10_000 }, (_, i) => `big/${String(i).padStart(5, '0')}.md`)
-    const pieces = piecesOf(treeOf([names]), new Set(['big']), 1)
+    const pieces = piecesOf(treeOf([names]), new Set(['big']), 'r1', 1)
     for (const piece of pieces.slice(0, -1)) expect(sizeOf(piece)).toBeGreaterThan(MAX_MESSAGE_BYTES - 200)
   })
 })
@@ -86,7 +86,7 @@ describe('reading a message', () => {
 
   it('takes what the worker sends the frame and nothing else', () => {
     for (const good of [
-      { type: 'tree', seq: 1, part: 0, last: true, folders: [{ path: '', folders: ['a'], notes: ['b.md'] }] },
+      { type: 'tree', run: 'a1', seq: 1, part: 0, last: true, folders: [{ path: '', folders: ['a'], notes: ['b.md'] }] },
       { type: 'status', text: null },
       { type: 'status', text: 'Listing refused: throttled' },
       { type: 'answer', ask: 1, ok: true, path: 'a.md' },
@@ -94,8 +94,9 @@ describe('reading a message', () => {
       { type: 'answer', ask: 2, ok: false, text: 'That name is taken' },
     ]) expect(toFrame(good)).toEqual(good)
     for (const bad of [
-      null, { type: 'tree', seq: 1, part: 0, last: true, folders: [{ path: '', folders: [1], notes: [] }] },
-      { type: 'tree', seq: 1, part: 0, folders: [] }, { type: 'status' }, { type: 'answer', ask: 1, ok: false },
+      null, { type: 'tree', run: 'a1', seq: 1, part: 0, last: true, folders: [{ path: '', folders: [1], notes: [] }] },
+      { type: 'tree', seq: 1, part: 0, last: true, folders: [] },
+      { type: 'tree', run: 'a1', seq: 1, part: 0, folders: [] }, { type: 'status' }, { type: 'answer', ask: 1, ok: false },
       { type: 'answer', ask: 1, ok: true }, { type: 'draw' },
     ]) expect(toFrame(bad), JSON.stringify(bad)).toBeNull()
   })

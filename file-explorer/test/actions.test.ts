@@ -255,3 +255,24 @@ describe('what the explorer reads', () => {
     expect(made.pane.status).toBeNull()
   })
 })
+
+describe('paths the frame names', () => {
+  // The frame is the plugin's own, but nothing it names goes further than the listing the worker made
+  it('deletes or moves only a note its listing holds, never another file the grant reaches or a note gone', async () => {
+    const made = await started({ 'a.md': 'x', 'img/p.png': 'png' })
+    made.frame.post({ type: 'delete', ask: 1, path: 'img/p.png' })
+    made.frame.post({ type: 'rename', ask: 2, from: 'img/p.png', to: 'q' })
+    made.frame.post({ type: 'delete', ask: 3, path: 'gone.md' })
+    made.frame.post({ type: 'rename', ask: 4, from: 'gone.md', to: 'q' })
+    const answers = () => made.frame.received.filter(data => (data as { type: string }).type === 'answer')
+    await until(() => answers().length === 4)
+    expect([...answers()].sort((x, y) => (x as { ask: number }).ask - (y as { ask: number }).ask)).toEqual([
+      { type: 'answer', ask: 1, ok: false, text: 'Can’t delete img/p.png: not-found' },
+      { type: 'answer', ask: 2, ok: false, text: 'Can’t move img/p.png to q.md: not-found' },
+      { type: 'answer', ask: 3, ok: false, text: 'Can’t delete gone.md: not-found' },
+      { type: 'answer', ask: 4, ok: false, text: 'Can’t move gone.md to q.md: not-found' },
+    ])
+    expect(made.fake.luoshu.read('img/p.png')).toBe('png')
+    expect(made.fake.luoshu.read('q.md')).toBeUndefined()
+  })
+})

@@ -45,19 +45,53 @@ describe('the explorer\'s frame', () => {
     await until(() => same(rows(third.pane), ['▸ a', 'c']))
   })
 
-  // hetu's drawer refuses a post to a frame that never loaded, and a frame that loads again starts with nothing
-  it('sends a frame nothing before it says it is ready and the whole tree again to a frame loaded anew', async () => {
+  // hetu's drawer refuses a post to a frame that never loaded, which asks for the tree with ready once it loads
+  it('sends a frame loaded after a tree went that tree when it says ready, each tree after and the whole tree to a frame loaded anew', async () => {
     const { fake, drawer } = core({ notes: { 'a.md': '' } })
     await fake.start(quick)
-    const waiting = await mount(drawer, false)
-    await fake.luoshu.write('b.md', '')
     await tick(60)
-    expect(waiting.frame.received).toEqual([])
-    waiting.pane.ready()
-    await until(() => same(rows(waiting.pane), ['a', 'b']))
+    const late = await mount(drawer, false)
+    await tick(60)
+    expect(late.frame.received).toEqual([])
+    late.pane.ready()
+    await until(() => same(rows(late.pane), ['a']))
+    await fake.luoshu.write('b.md', '')
+    await until(() => same(rows(late.pane), ['a', 'b']))
     const reloaded = await mount(drawer)
     await until(() => same(rows(reloaded.pane), ['a', 'b']))
     expect(drawer.calls).not.toContain('view.draw')
+  })
+
+  // A refusal other than a frame not loaded, as the port's rate or bytes give, would leave the frame a tree behind
+  it('sends a frame its tree again after hetu refused part of it, with no ask from the frame', async () => {
+    const { fake, drawer } = core({ notes: { 'a.md': '' } })
+    await fake.start(quick)
+    await until(() => drawer.instances().length > 0)
+    const frame = drawer.mountFrame(drawer.instances()[0]!.instance)
+    const notes = () => frame.received.filter(data => (data as { type: string }).type === 'tree').map(data => (data as { folders: { notes: string[] }[] }).folders[0]!.notes)
+    frame.post({ type: 'ready' })
+    await until(() => same(notes().at(-1), ['a.md']))
+    drawer.refuseNext('view.post', 'throttled')
+    const before = notes().length
+    await fake.luoshu.write('b.md', '')
+    await until(() => same(notes().at(-1), ['a.md', 'b.md']), 5000)
+    expect(notes().length).toBe(before + 1)
+  })
+
+  // A worker run anew numbers its trees from 1 again, which a frame still open from the run before would take as old
+  it('names each run in its trees, a new run under a new name', async () => {
+    const { fake, drawer } = core({ notes: { 'a.md': '' } })
+    await fake.start(quick)
+    const first = await mount(drawer)
+    await until(() => shown(first))
+    const runOf = (frame: { received: readonly unknown[] }) => (frame.received.find(data => (data as { type: string }).type === 'tree') as { run: string }).run
+    await fake.stop()
+    await fake.start(quick)
+    const second = await mount(drawer)
+    await until(() => shown(second))
+    expect(runOf(first.frame)).toMatch(/^[0-9a-f]{16}$/)
+    expect(runOf(second.frame)).toMatch(/^[0-9a-f]{16}$/)
+    expect(runOf(second.frame)).not.toBe(runOf(first.frame))
   })
 
   it('shows 10,000 notes in one open folder, every one, each message within hetu\'s cap', async () => {

@@ -11,7 +11,7 @@ function pane() {
   const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path) })
   let seq = 0
   const feed = (paths: string[], open: string[] = []) => {
-    for (const piece of piecesOf(treeOf([paths]), new Set(open), ++seq)) made.receive(piece)
+    for (const piece of piecesOf(treeOf([paths]), new Set(open), 'r1', ++seq)) made.receive(piece)
   }
   return { pane: made, posted, opened, feed }
 }
@@ -40,17 +40,17 @@ describe('the frame\'s rows', () => {
   it('shows a tree only once its last piece came and drops a tree whose pieces a newer one overtook', () => {
     const { pane: made } = pane()
     const names = Array.from({ length: 5000 }, (_, i) => `big/${String(i).padStart(5, '0')}.md`)
-    const pieces = piecesOf(treeOf([names]), new Set(['big']), 1)
+    const pieces = piecesOf(treeOf([names]), new Set(['big']), 'r1', 1)
     expect(pieces.length).toBeGreaterThan(1)
     for (const piece of pieces.slice(0, -1)) made.receive(piece)
     expect(rows(made)).toEqual([])
-    const newer = piecesOf(treeOf([['x.md']]), new Set(), 2)
+    const newer = piecesOf(treeOf([['x.md']]), new Set(), 'r1', 2)
     made.receive(newer[0])
     made.receive(pieces.at(-1))
     expect(rows(made)).toEqual(['x'])
     for (const piece of pieces) made.receive(piece)
     expect(rows(made)).toEqual(['x'])
-    for (const piece of piecesOf(treeOf([names]), new Set(['big']), 3)) made.receive(piece)
+    for (const piece of piecesOf(treeOf([names]), new Set(['big']), 'r1', 3)) made.receive(piece)
     expect(rows(made)).toHaveLength(5001)
   })
 
@@ -165,11 +165,12 @@ describe('the selected row', () => {
     made.activate(at(made, '▸ a'))
     expect(text(chosen(made)!)).toBe('▸ a')
     expect(posted.at(-1)).toEqual({ type: 'fold', path: 'a', open: true })
-    made.key('Enter')
-    expect(posted.at(-1)).toEqual({ type: 'fold', path: 'a', open: true })
     feed(['a/1.md', 'b.md'], ['a'])
-    made.key(' ')
+    made.key('Enter')
     expect(posted.at(-1)).toEqual({ type: 'fold', path: 'a', open: false })
+    feed(['a/1.md', 'b.md'])
+    made.key(' ')
+    expect(posted.at(-1)).toEqual({ type: 'fold', path: 'a', open: true })
     expect(opened).toHaveLength(3)
   })
 })
@@ -350,5 +351,136 @@ describe('the status line', () => {
     expect(told).toBe(2)
     made.key('x')
     expect(told).toBe(2)
+  })
+})
+
+describe('what can go astray between the worker and the frame', () => {
+  // A piece the port refused leaves a gap, and a tree put together across it would show with notes missing
+  it('drops a tree with a piece missing and asks for the tree again, once for that tree', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['x.md'])
+    const names = Array.from({ length: 5000 }, (_, i) => `big/${String(i).padStart(5, '0')}.md`)
+    const pieces = piecesOf(treeOf([names]), new Set(['big']), 'r1', 9)
+    expect(pieces.length).toBeGreaterThan(2)
+    const before = posted.length
+    for (const piece of pieces.filter((_, at) => at !== 1)) made.receive(piece)
+    expect(rows(made)).toEqual(['x'])
+    expect(posted.slice(before)).toEqual([{ type: 'ready' }])
+    // The first piece lost asks the same way
+    for (const piece of piecesOf(treeOf([names]), new Set(['big']), 'r1', 10).slice(1)) made.receive(piece)
+    expect(posted.slice(before)).toEqual([{ type: 'ready' }, { type: 'ready' }])
+    for (const piece of piecesOf(treeOf([names]), new Set(['big']), 'r1', 11)) made.receive(piece)
+    expect(rows(made)).toHaveLength(5001)
+    // An older tree's piece after a newer one began is no gap
+    const older = piecesOf(treeOf([names]), new Set(['big']), 'r1', 12)
+    const newer = piecesOf(treeOf([['y.md']]), new Set(), 'r1', 13)
+    made.receive(older[0])
+    made.receive(newer[0])
+    made.receive(older[1])
+    expect(rows(made)).toEqual(['y'])
+    expect(posted.slice(before)).toHaveLength(2)
+  })
+
+  // A worker run anew numbers its trees from 1 again
+  it('takes a new run\'s trees whatever their number and says ready to it', () => {
+    const { pane: made, posted } = pane()
+    for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'old', 40)) made.receive(piece)
+    expect(rows(made)).toEqual(['a'])
+    const before = posted.length
+    for (const piece of piecesOf(treeOf([['b.md']]), new Set(), 'new', 1)) made.receive(piece)
+    expect(rows(made)).toEqual(['b'])
+    expect(posted.slice(before)).toEqual([{ type: 'ready' }])
+    for (const piece of piecesOf(treeOf([['c.md']]), new Set(), 'new', 2)) made.receive(piece)
+    expect(rows(made)).toEqual(['c'])
+    expect(posted.slice(before)).toEqual([{ type: 'ready' }])
+  })
+
+  // The run before took the ask with it, so Enter in the box would otherwise do nothing again
+  it('lets a new run take the name box\'s ask again that the run before never answered', () => {
+    const { pane: made, posted } = pane()
+    for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'old', 3)) made.receive(piece)
+    made.creating()
+    made.typed('n')
+    made.submit()
+    const before = posted.length
+    made.submit()
+    expect(posted.length).toBe(before)
+    for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'new', 1)) made.receive(piece)
+    made.submit()
+    expect(posted.slice(before)).toEqual([{ type: 'ready' }, { type: 'create', ask: expect.any(Number) as number, path: 'n' }])
+  })
+
+  it('sends one ask for Enter pressed twice in the name box while the first is out', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['a.md'])
+    made.creating()
+    made.typed('n')
+    const before = posted.length
+    made.submit()
+    made.submit()
+    expect(posted.slice(before)).toHaveLength(1)
+    made.receive({ type: 'answer', ask: (posted.at(-1) as { ask: number }).ask, ok: false, text: 'That name is taken' })
+    made.submit()
+    expect(posted.slice(before)).toHaveLength(2)
+  })
+
+  it('stops waiting for a note made then removed before any tree showed it, the selection on no row', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['a.md', 'b.md'])
+    made.creating()
+    made.typed('n')
+    made.submit()
+    made.receive({ type: 'answer', ask: (posted.at(-1) as { ask: number }).ask, ok: true, path: 'n.md' })
+    expect(made.selected).toBe('note:n.md')
+    feed(['a.md', 'b.md'])
+    feed(['a.md', 'b.md'])
+    expect(made.selected).toBe('note:n.md')
+    feed(['a.md', 'b.md'])
+    expect(made.selected).toBeNull()
+    // A tree then keeps the selection the human makes
+    made.key('ArrowDown')
+    feed(['a.md', 'b.md', 'c.md'])
+    expect(text(chosen(made)!)).toBe('a')
+  })
+
+  // A double click on a folder opens it and closes it again, though no tree came between the two
+  it('folds a folder twice clicked before a tree came back as the human meant, open then closed', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['a/1.md'])
+    const before = posted.length
+    made.activate(at(made, '▸ a'))
+    made.activate(at(made, '▸ a'))
+    expect(posted.slice(before)).toEqual([{ type: 'fold', path: 'a', open: true }, { type: 'fold', path: 'a', open: false }])
+    // The first fold's tree, then the second's
+    feed(['a/1.md'], ['a'])
+    expect(rows(made)).toEqual(['▾ a', '1'])
+    feed(['a/1.md'])
+    expect(rows(made)).toEqual(['▸ a'])
+    made.key('ArrowRight')
+    expect(posted.at(-1)).toEqual({ type: 'fold', path: 'a', open: true })
+    made.key('ArrowLeft')
+    expect(posted.at(-1)).toEqual({ type: 'fold', path: 'a', open: false })
+    feed(['a/1.md'])
+    made.activate(at(made, '▸ a'))
+    expect(posted.at(-1)).toEqual({ type: 'fold', path: 'a', open: true })
+  })
+
+  // A bidi mark in a listed name hides or reorders the text around it in the box as in a row
+  it('fills the name box as the rows draw the path and sends the path itself when the filled part is kept', () => {
+    const RLO = String.fromCharCode(0x202e)
+    const { pane: made, posted, feed } = pane()
+    feed([`x${RLO}y/n${RLO}m.md`], [`x${RLO}y`])
+    made.select(at(made, `n\ufffdm`))
+    made.renaming()
+    expect(made.mode).toMatchObject({ kind: 'rename', value: 'x\ufffdy/n\ufffdm' })
+    made.submit()
+    expect(posted.at(-1)).toMatchObject({ type: 'rename', from: `x${RLO}y/n${RLO}m.md`, to: `x${RLO}y/n${RLO}m` })
+    made.cancel()
+    made.select(at(made, `n\ufffdm`))
+    made.creating()
+    expect(made.mode).toEqual({ kind: 'create', value: 'x\ufffdy/' })
+    made.typed('x\ufffdy/new')
+    made.submit()
+    expect(posted.at(-1)).toMatchObject({ type: 'create', path: `x${RLO}y/new` })
   })
 })
