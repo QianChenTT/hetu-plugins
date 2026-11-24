@@ -10,14 +10,15 @@ export type Listed = { readonly path: string, readonly folders: string[], readon
 
 // The frame shows the root and each folder a tree message lists, a folder listed being an open one. A tree goes in
 // pieces, numbered from 0 under one seq, a big folder's names split across pieces in order, and the frame shows it once
-// the last piece came
+// the last piece came. run names the worker's run, whose seq starts again at 1
 export type ToFrame =
-  | { type: 'tree', seq: number, part: number, last: boolean, folders: Listed[] }
+  | { type: 'tree', run: string, seq: number, part: number, last: boolean, folders: Listed[] }
   | { type: 'status', text: string | null }
   | { type: 'answer', ask: number, ok: true, path: string | null }
   | { type: 'answer', ask: number, ok: false, text: string }
 
-// ready asks for the tree, fold opens or closes a folder, the rest are the frame's asks, each answered by its number
+// ready asks for the whole tree, as a frame does once it loads, on a piece missing or on a new run. fold opens or
+// closes a folder, the rest are the frame's asks, each answered by its number
 export type ToWorker =
   | { type: 'ready' }
   | { type: 'fold', path: string, open: boolean }
@@ -58,12 +59,12 @@ function shownFolders(root: Folder, open: ReadonlySet<string>): Folder[] {
 
 // The tree as the frame shows it with open, in as few pieces as hold it with each within max as hetu measures it. A
 // piece is filled name by name, so a folder too big for what is left of one goes on in the next
-export function piecesOf(root: Folder, open: ReadonlySet<string>, seq: number, max = MAX_MESSAGE_BYTES): ToFrame[] {
+export function piecesOf(root: Folder, open: ReadonlySet<string>, run: string, seq: number, max = MAX_MESSAGE_BYTES): ToFrame[] {
   const pieces: Extract<ToFrame, { type: 'tree' }>[] = []
   let piece!: Extract<ToFrame, { type: 'tree' }>
   let bytes = 0
   const next = () => {
-    piece = { type: 'tree', seq, part: pieces.length, last: false, folders: [] }
+    piece = { type: 'tree', run, seq, part: pieces.length, last: false, folders: [] }
     pieces.push(piece)
     bytes = sizeOf(piece)
   }
@@ -124,9 +125,9 @@ export function toFrame(data: unknown): ToFrame | null {
   const message = record(data)
   switch (message?.type) {
     case 'tree': {
-      if (!isAsk(message.seq) || !isAsk(message.part) || typeof message.last !== 'boolean' || !Array.isArray(message.folders)) return null
+      if (!isText(message.run) || !isAsk(message.seq) || !isAsk(message.part) || typeof message.last !== 'boolean' || !Array.isArray(message.folders)) return null
       const folders = message.folders.map(listed)
-      return folders.every(folder => folder !== null) ? { type: 'tree', seq: message.seq, part: message.part, last: message.last, folders } : null
+      return folders.every(folder => folder !== null) ? { type: 'tree', run: message.run, seq: message.seq, part: message.part, last: message.last, folders } : null
     }
     case 'status': return message.text === null || isText(message.text) ? { type: 'status', text: message.text } : null
     case 'answer': {
