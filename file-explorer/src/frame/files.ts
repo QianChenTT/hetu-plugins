@@ -47,6 +47,7 @@ function start(view: FrameView): void {
   const elements = new Map<string, HTMLDivElement>()
   const drawnRows = new WeakMap<HTMLDivElement, Drawn>()
   let drawnMode: Mode = pane.mode
+  let drawnRowsOf: readonly Row[] = pane.rows
   let queued = false
 
   // The frame holds focus and its focus is somewhere in it, so a focus moved inside it takes nothing from the note
@@ -142,6 +143,11 @@ function start(view: FrameView): void {
     // A row removed while it held focus leaves the body focused
     const lost = active === document.body
     const before = drawnMode
+    // A new tree may change what the plugin reads, so notes given no token are asked again
+    if (pane.rows !== drawnRowsOf) {
+      drawnRowsOf = pane.rows
+      for (const [path, held] of tokens) if (held.token === null) tokens.delete(path)
+    }
     drawRows()
     drawAsk()
     drawBar()
@@ -154,7 +160,8 @@ function start(view: FrameView): void {
       name.setSelectionRange(mode.kind === 'rename' ? mode.value.lastIndexOf('/') + 1 : name.value.length, name.value.length)
       return
     }
-    if (mode.kind === 'confirm' && before.kind !== 'confirm') return yes.focus()
+    // Cancel, so Delete then Enter deletes nothing
+    if (mode.kind === 'confirm' && before.kind !== 'confirm') return no.focus()
     const back = mode.kind === 'none' && before.kind !== 'none' && inAsk
     if (!inRows && !lost && !back) return
     const row = pane.selected === null ? undefined : elements.get(pane.selected)
@@ -181,16 +188,17 @@ function start(view: FrameView): void {
     if (pane.key(event.key)) event.preventDefault()
   })
 
-  // Drag tokens, each for one drag
-  const tokens = new Map<string, { token: string, at: number }>()
+  // Drag tokens, each for one drag. null is a note hetu gave none for, outside the plugin's read, not asked again until
+  // the tree changes
+  const tokens = new Map<string, { token: string | null, at: number }>()
   const asking = new Set<string>()
   const token = (path: string) => {
     const held = tokens.get(path)
-    if ((held !== undefined && Date.now() - held.at < TOKEN_MS) || asking.has(path)) return
+    if ((held !== undefined && (held.token === null || Date.now() - held.at < TOKEN_MS)) || asking.has(path)) return
     asking.add(path)
     void view.dragToken(path).then(given => {
       asking.delete(path)
-      if (given !== null) tokens.set(path, { token: given, at: Date.now() })
+      tokens.set(path, { token: given, at: Date.now() })
     })
   }
   const noteOf = (event: Event): Row | undefined => {
@@ -212,11 +220,13 @@ function start(view: FrameView): void {
   })
   tree.addEventListener('dragstart', event => {
     const row = noteOf(event)
-    const held = row === undefined ? undefined : tokens.get(row.path)
-    if (row !== undefined) tokens.delete(row.path)
-    if (row === undefined || held === undefined || Date.now() - held.at >= TOKEN_MS || event.dataTransfer === null) {
+    if (row === undefined) return event.preventDefault()
+    const held = tokens.get(row.path)
+    if (held !== undefined && held.token === null) return event.preventDefault()
+    tokens.delete(row.path)
+    if (held === undefined || held.token === null || Date.now() - held.at >= TOKEN_MS || event.dataTransfer === null) {
       event.preventDefault()
-      if (row !== undefined) token(row.path)
+      token(row.path)
       return
     }
     event.dataTransfer.setData('text/plain', `${DRAG_PREFIX}${held.token}`)

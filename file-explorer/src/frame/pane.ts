@@ -24,6 +24,9 @@ export type Out = { post(data: ToWorker): void, open(path: string): void }
 
 const NOTE = '.md'
 const NONE: Mode = { kind: 'none' }
+// Trees in a row that neither show the note the selection waits for nor open a folder toward it, after which it is
+// taken as gone, made and removed before a tree showed it
+const WAIT_TREES = 3
 
 // A folder and a note may share a path, so a row is named by both
 export const keyOf = (row: Pick<Row, 'kind' | 'path'>) => `${row.kind}:${row.path}`
@@ -40,11 +43,20 @@ export class Pane {
   private readonly out: Out
   private readonly at = new Map<string, number>()
   private listed = new Map<string, Listed>()
-  // The tree whose pieces are coming, put together by folder, and the seq of the last one shown
-  private building: { seq: number, folders: Map<string, { folders: string[], notes: string[] }> } | null = null
+  // The worker's run, the tree whose pieces are coming, put together by folder with the count of pieces taken, the seq
+  // of the last one shown and the seq of the last tree asked for again
+  private run: string | null = null
+  private building: { seq: number, parts: number, folders: Map<string, { folders: string[], notes: string[] }> } | null = null
   private shownSeq = -1
-  // A note just made or renamed that no tree has shown yet, which the selection waits for
+  private askedAgain = -1
+  // A note just made or renamed that no tree has shown yet, which the selection waits for, and the trees since that
+  // brought it no nearer
   private waiting: string | null = null
+  private misses = 0
+  // Each folder asked open or closed whose tree hasn't come back yet, so a second click reads the first
+  private readonly folding = new Map<string, boolean>()
+  // The path the name box was filled with and the box's text for it, which a bidi mark shows as U+FFFD
+  private filled: { path: string, text: string } | null = null
   private listing: string | null = null
   private told: string | null = null
   private asks = 0
@@ -76,11 +88,26 @@ export class Pane {
       return this.changed()
     }
     if (message.type === 'answer') return this.answered(message)
-    if (message.seq <= this.shownSeq) return
-    if (message.part === 0 || this.building?.seq !== message.seq) {
-      if (message.part !== 0) return
-      this.building = { seq: message.seq, folders: new Map() }
+    // A new run numbers its trees from 1 again and has no ask of this frame's out
+    if (message.run !== this.run) {
+      const again = this.run !== null
+      this.run = message.run
+      this.shownSeq = -1
+      this.askedAgain = -1
+      this.building = null
+      this.asked = null
+      if (again) this.ready()
     }
+    if (message.seq <= this.shownSeq || message.seq < (this.building?.seq ?? -1)) return
+    if (message.seq !== this.building?.seq && message.part === 0) this.building = { seq: message.seq, parts: 0, folders: new Map() }
+    // A piece missing, refused on its way, leaves a tree with names missing: it is dropped and asked for again
+    if (this.building?.seq !== message.seq || message.part !== this.building.parts) {
+      this.building = null
+      if (this.askedAgain === message.seq) return
+      this.askedAgain = message.seq
+      return this.ready()
+    }
+    this.building.parts++
     for (const folder of message.folders) {
       const held = this.building.folders.get(folder.path) ?? { folders: [], notes: [] }
       held.folders.push(...folder.folders)
@@ -113,25 +140,38 @@ export class Pane {
     this.rows = rows
     this.at.clear()
     for (const [index, row] of rows.entries()) this.at.set(keyOf(row), index)
+    for (const [path, open] of this.folding) {
+      const folder = this.find(keyOf({ kind: 'folder', path }))
+      if (folder === undefined || folder.open === open) this.folding.delete(path)
+    }
     if (this.selected !== null && this.at.has(this.selected)) this.waiting = null
-    else if (this.selected !== null && this.waiting === null) {
+    else if (this.waiting !== null) {
+      if (this.reveal()) this.misses = 0
+      else if (++this.misses >= WAIT_TREES) {
+        this.waiting = null
+        this.selected = null
+      }
+    } else if (this.selected !== null) {
       const moved = rows[Math.min(before, rows.length - 1)]
       this.selected = before < 0 || moved === undefined ? null : keyOf(moved)
     }
-    this.reveal()
     this.changed()
   }
 
   // The first closed folder above the note the selection waits for opened, one each tree, so a note made or moved into
-  // a closed folder shows. A folder no tree shows yet waits for the next
-  private reveal(): void {
-    if (this.waiting === null) return
+  // a closed folder shows. A folder no tree shows yet waits for the next. true when a folder was asked open
+  private reveal(): boolean {
+    if (this.waiting === null) return false
     const parts = this.waiting.split('/')
     for (let depth = 1; depth < parts.length; depth++) {
       const folder = this.find(keyOf({ kind: 'folder', path: parts.slice(0, depth).join('/') }))
-      if (folder === undefined) return
-      if (!folder.open) return this.fold(folder, true)
+      if (folder === undefined) return false
+      if (!folder.open) {
+        this.fold(folder, true)
+        return true
+      }
     }
+    return false
   }
 
   private answered(answer: Extract<ReturnType<typeof toFrame>, { type: 'answer' }>): void {
@@ -145,6 +185,7 @@ export class Pane {
     if (answer.path !== null) {
       this.selected = keyOf({ kind: 'note', path: answer.path })
       this.waiting = this.at.has(this.selected) ? null : answer.path
+      this.misses = 0
       this.reveal()
     }
     if (mine && (this.mode.kind === 'create' || this.mode.kind === 'rename')) this.mode = NONE
@@ -180,10 +221,16 @@ export class Pane {
     if (row === undefined) return
     this.select(key)
     if (row.kind === 'note') this.out.open(row.path)
-    else this.fold(row, !row.open)
+    else this.fold(row, !this.isOpen(row))
+  }
+
+  // A folder as the human last asked for it, open or closed, before the tree comes back
+  private isOpen(row: Row): boolean {
+    return this.folding.get(row.path) ?? row.open
   }
 
   private fold(row: Row, open: boolean): void {
+    this.folding.set(row.path, open)
     this.out.post({ type: 'fold', path: row.path, open })
   }
 
@@ -216,12 +263,12 @@ export class Pane {
         return true
       case 'ArrowRight':
         if (row?.kind !== 'folder') return row !== undefined
-        if (!row.open) this.fold(row, true)
+        if (!this.isOpen(row)) this.fold(row, true)
         else if ((this.rows[index! + 1]?.depth ?? -1) > row.depth) this.selectAt(index! + 1)
         return true
       case 'ArrowLeft': {
         if (row === undefined) return false
-        if (row.kind === 'folder' && row.open) this.fold(row, false)
+        if (row.kind === 'folder' && this.isOpen(row)) this.fold(row, false)
         else if (row.depth > 0) this.select(keyOf({ kind: 'folder', path: parentOf(row.path) }))
         return true
       }
@@ -247,18 +294,24 @@ export class Pane {
     this.changed()
   }
 
+  // The box filled with a path as the rows draw it
+  private fill(path: string): string {
+    this.filled = { path, text: shown(path) }
+    return this.filled.text
+  }
+
   // A new note starts in the selected folder, or in the selected note's
   creating(): void {
     const row = this.row()
     const at = row === undefined ? '' : row.kind === 'folder' ? `${row.path}/` : row.path.slice(0, row.path.lastIndexOf('/') + 1)
-    this.show({ kind: 'create', value: at })
+    this.show({ kind: 'create', value: this.fill(at) })
   }
 
   // On the selected note: the box holds the path less .md as New note's does and the worker puts .md back
   renaming(): void {
     const row = this.row()
     if (row?.kind !== 'note' || this.typing()) return
-    this.show({ kind: 'rename', from: row.path, value: row.path.endsWith(NOTE) ? row.path.slice(0, -NOTE.length) : row.path })
+    this.show({ kind: 'rename', from: row.path, value: this.fill(row.path.endsWith(NOTE) ? row.path.slice(0, -NOTE.length) : row.path) })
   }
 
   asking(): void {
@@ -276,12 +329,16 @@ export class Pane {
     if (this.mode.kind === 'create' || this.mode.kind === 'rename') this.mode = { ...this.mode, value }
   }
 
+  // One ask at a time, so Enter pressed again while it is out sends nothing. The part of the box still as it was filled
+  // goes as the path it was filled with, a bidi mark in it as it is
   submit(): void {
     const mode = this.mode
-    if ((mode.kind !== 'create' && mode.kind !== 'rename') || mode.value.trim() === '') return
+    if ((mode.kind !== 'create' && mode.kind !== 'rename') || mode.value.trim() === '' || this.asked !== null) return
+    const filled = this.filled
+    const value = filled !== null && mode.value.startsWith(filled.text) ? `${filled.path}${mode.value.slice(filled.text.length)}` : mode.value
     const ask = ++this.asks
     this.asked = ask
-    this.out.post(mode.kind === 'create' ? { type: 'create', ask, path: mode.value } : { type: 'rename', ask, from: mode.from, to: mode.value })
+    this.out.post(mode.kind === 'create' ? { type: 'create', ask, path: value } : { type: 'rename', ask, from: mode.from, to: value })
   }
 
   // The question closes before the ask goes, so a Yes clicked again finds nothing to confirm
