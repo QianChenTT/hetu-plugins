@@ -157,7 +157,7 @@ function rail(side: Side, views: readonly LayoutView[]): UiNode {
 }
 
 // What main shows with the bottom panel under it: open, a resizable split whose top takes what the panel leaves, folded,
-// only the panel's tab strip. With no bottom view, what main shows over the bottom's drop strip
+// only the panel's tab strip. With no bottom view, what main shows over the bottom's drop strip and band
 function underTheNote(shown: UiNode, arrangement: Arrangement, views: readonly LayoutView[]): UiNode {
   if (views.length === 0) {
     return {
@@ -248,9 +248,9 @@ export function skeleton(arrangement: Arrangement, state: LayoutState, folded: R
       min: columns.map(column => column.min),
     }
   // An empty side is a drop strip at its edge, its zone a band drawn last
-  const empty = (side: Side) => columnViews(arrangement, live, side).length === 0
-  const stripIfEmpty = (side: Side) => (empty(side) ? [dropStrip(side)] : [])
-  const bandIfEmpty = (side: Side) => (empty(side) ? [dropBand(side)] : [])
+  const isEmpty = (side: Side) => columnViews(arrangement, live, side).length === 0
+  const stripIfEmpty = (side: Side) => (isEmpty(side) ? [dropStrip(side)] : [])
+  const bandIfEmpty = (side: Side) => (isEmpty(side) ? [dropBand(side)] : [])
   const body: UiNode = {
     kind: 'box',
     id: 'body',

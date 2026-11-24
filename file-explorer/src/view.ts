@@ -144,12 +144,12 @@ function bar(mode: Mode): UiNode {
 }
 
 // Asked in the view with its own looks, a question the plugin draws and not a security Confirm of hetu's. It hangs under
-// the row of the note it asks about, so the tree above that row stays in sight
-function ask(path: string, ids: Ids): UiNode {
+// anchor, the row of the note it asks about or the bar
+function deleteQuestion(path: string, anchor: string): UiNode {
   return {
     id: 'ask',
     kind: 'popover',
-    anchor: ids.id({ kind: 'note', path }),
+    anchor,
     side: 'below',
     style: { ...ASK },
     children: [
@@ -160,21 +160,27 @@ function ask(path: string, ids: Ids): UiNode {
 }
 
 // The whole view: the bar, the rows the caps leave room for once the rest of the tree is counted, a status line and the
-// question before a delete
+// question before a delete. The question hangs under its note's row while the row is drawn, else under the bar, as hetu
+// refuses a whole tree whose popover names no node in it. A row the list holds but scrolled out of sight isn't on the
+// page, so hetu leaves the question out until it scrolls back
 export function viewOf(look: Look): UiNode {
+  const mode = look.mode
+  const asked = mode.kind === 'confirm' ? look.ids.id({ kind: 'note', path: mode.path }) : null
   const list = (rows: UiNode[]): UiNode => ({ id: 'rows', kind: 'list', rowHeight: ROW_HEIGHT, rows, style: { ...LIST } })
-  const frame = (rows: UiNode[]): UiNode => ({
+  const frame = (rows: UiNode[], anchor: string): UiNode => ({
     id: 'root',
     kind: 'box',
     style: { ...ROOT },
     children: [
-      bar(look.mode),
+      bar(mode),
       list(rows),
       ...(look.status === null ? [] : [{ id: 'status', kind: 'text', text: shown(look.status), style: { ...STATUS } } as UiNode]),
-      ...(look.mode.kind === 'confirm' ? [ask(look.mode.path, look.ids)] : []),
+      ...(mode.kind === 'confirm' ? [deleteQuestion(mode.path, anchor)] : []),
     ],
   })
-  const empty = frame([])
+  const empty = frame([], asked ?? 'bar')
   const room = { nodes: MAX_NODES - countOf(empty), bytes: MAX_CALL_BYTES - CALL_SLACK - sizeOf(empty) }
-  return frame(rowNodes(look.rows, row => rowNode(row, look), room))
+  const rows = rowNodes(look.rows, row => rowNode(row, look), room)
+  const drawn = (nodes: readonly UiNode[]): boolean => nodes.some(node => node.id === asked || drawn((node as { children?: UiNode[] }).children ?? []))
+  return frame(rows, asked !== null && drawn(rows) ? asked : 'bar')
 }

@@ -30,7 +30,7 @@ export class Viewer {
     this.ctx.ui.on('view.closed', event => {
       this.instances.delete(event.instance)
     })
-    this.ctx.ui.on('view.event', event => void this.heard(event).catch(threw))
+    this.ctx.ui.on('view.event', event => void this.queried(event).catch(threw))
   }
 
   // Draws every view again with what the index holds now
@@ -39,7 +39,7 @@ export class Viewer {
   }
 
   // A click on a row is left to hetu, which opens the note from the row's payload
-  private async heard(event: ViewEvent): Promise<void> {
+  private async queried(event: ViewEvent): Promise<void> {
     if (!this.instances.has(event.instance) || event.node !== 'query') return
     if (typeof event.value !== 'string') return
     this.typed = event.value.slice(0, MAX_TEXT)
