@@ -64,6 +64,10 @@ export function viewOf(look: Look): UiNode {
   const children: UiNode[] = [{ id: 'note', kind: 'select', value: look.note, options }]
   if (look.parked !== null) children.push({ id: 'parked', kind: 'text', text: `Not in history: ${look.parked}` })
   if (look.status !== null) children.push({ id: 'status', kind: 'text', text: look.status, style: { ...MUTED } })
+  // A note's first commit comes from a change saved after history starts, so a note never changed since has none
+  if (look.commits.length === 0 && look.status === null && look.parked === null) {
+    children.push({ id: 'none', kind: 'text', text: 'No history yet, it starts with the next save', style: { ...MUTED } })
+  }
   const rows = look.commits.map((entry): UiNode => ({
     id: `c${entry.commit}`, kind: 'button', text: rowText(entry), style: { ...ROW, ...(entry.commit === look.picked?.commit ? CHOSEN : {}) },
   }))
