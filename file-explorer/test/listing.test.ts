@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Explorer, subscribe } from '../src/explorer.ts'
 import { listAll, RETRY_MS, WAIT_MS } from '../src/listing.ts'
 import { GAP_MS, Refresher } from '../src/refresh.ts'
-import { close, core, nodes, quick, rows, same, tick, until, view } from './helpers.ts'
+import { close, core, mount, quick, rows, same, tick, until } from './helpers.ts'
 
 afterEach(close)
 
@@ -144,23 +144,25 @@ describe('the explorer listing again', () => {
   it('shows a note written, written outside and removed', async () => {
     const { fake, drawer } = core({ notes: { 'a.md': '' } })
     await fake.start(quick)
-    await until(() => same(rows(drawer), ['a']))
+    const { pane } = await mount(drawer)
+    await until(() => same(rows(pane), ['a']))
     await fake.luoshu.write('b.md', '')
-    await until(() => same(rows(drawer), ['a', 'b']))
+    await until(() => same(rows(pane), ['a', 'b']))
     await fake.luoshu.write('c/d.md', '', { outside: true })
-    await until(() => same(rows(drawer), ['▸ c', 'a', 'b']))
+    await until(() => same(rows(pane), ['▸ c', 'a', 'b']))
     await fake.luoshu.remove('a.md')
-    await until(() => same(rows(drawer), ['▸ c', 'b']))
+    await until(() => same(rows(pane), ['▸ c', 'b']))
   })
 
   it('shows a refused listing as a line and lists again on the next change', async () => {
     const { fake, drawer } = core({ notes: { 'a.md': '' } })
     fake.luoshu.refuseNext('unavailable')
     await fake.start(quick)
-    await until(() => nodes(view(drawer)).some(node => node.kind === 'text' && node.text === 'Listing refused: unavailable'))
+    const { pane } = await mount(drawer)
+    await until(() => pane.status === 'Listing refused: unavailable')
     await fake.luoshu.write('b.md', '')
-    await until(() => same(rows(drawer), ['a', 'b']))
-    expect(nodes(view(drawer)).some(node => node.id === 'status')).toBe(false)
+    await until(() => same(rows(pane), ['a', 'b']))
+    expect(pane.status).toBeNull()
   })
 
   // The burst's first change is listed at once and every other one, the change made once that listing began included,
@@ -183,13 +185,14 @@ describe('the explorer listing again', () => {
     })
     const { fake, drawer } = core({ notes: { 'a.md': '' } })
     await fake.start(plugin)
-    await until(() => same(rows(drawer), ['a']))
+    const { pane } = await mount(drawer)
+    await until(() => same(rows(pane), ['a']))
     await tick(GAP_MS + 50)
     const before = lists.length
     await Promise.all(Array.from({ length: 200 }, (_, i) => fake.luoshu.write(`s/n${i}.md`, '')))
     await until(() => lists.length > before)
     await fake.luoshu.write('z.md', '')
-    await until(() => rows(drawer).includes('z'), GAP_MS * 3)
+    await until(() => rows(pane).includes('z'), GAP_MS * 3)
     await tick(GAP_MS + 100)
     expect(lists.length - before).toBe(2)
     expect(lists.at(-1)! - lists.at(-2)!).toBeGreaterThanOrEqual(GAP_MS - 10)
@@ -198,8 +201,9 @@ describe('the explorer listing again', () => {
   it('takes in a burst of changes that came while it listed', async () => {
     const { fake, drawer } = core({ notes: { 'a.md': '' }, latencyMs: 40 })
     await fake.start(quick)
-    await until(() => same(rows(drawer), ['a']))
+    const { pane } = await mount(drawer)
+    await until(() => same(rows(pane), ['a']))
     await Promise.all(Array.from({ length: 20 }, (_, i) => fake.luoshu.write(`n${String(i).padStart(2, '0')}.md`, '')))
-    await until(() => rows(drawer).length === 21)
+    await until(() => rows(pane).length === 21)
   })
 })
