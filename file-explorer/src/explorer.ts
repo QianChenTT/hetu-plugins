@@ -113,11 +113,12 @@ export class Explorer {
     await Promise.all([this.saveOpen(), this.draw()])
   }
 
-  // F2 or Delete, or the buttons beside the selected row: always on the note last clicked
+  // F2 or Delete, or the buttons beside the selected row: always on the note last clicked. The name box holds the path
+  // less .md as New note's does and the move puts .md back
   private async commanded(name: string): Promise<void> {
     const note = this.selected?.kind === 'note' ? this.selected.path : null
     if (note === null) return
-    if (name === 'rename') return this.show({ kind: 'rename', from: note, value: note })
+    if (name === 'rename') return this.show({ kind: 'rename', from: note, value: note.slice(0, -NOTE.length) })
     if (name === 'delete') return this.show({ kind: 'confirm', path: note })
   }
 
@@ -150,6 +151,8 @@ export class Explorer {
       return this.show({ kind: 'none' })
     }
     if (mode.kind !== 'rename') return
+    // The name as it was filled, which for a name ending in .md.md would read as another note
+    if (typed === mode.from.slice(0, -NOTE.length)) return this.show({ kind: 'none' })
     // A move never lands on a note that exists. Moving to another folder is typing its path
     const moved = await this.ctx.try(this.ctx.luoshu.move({ from: mode.from, to: path }))
     if (!moved.ok) return this.show(mode, this.refusal(moved.refused, `move ${mode.from} to ${path}`))

@@ -143,12 +143,13 @@ function bar(mode: Mode): UiNode {
   }
 }
 
-// Asked in the view with its own looks, a question the plugin draws and not a security Confirm of hetu's
-function ask(path: string): UiNode {
+// Asked in the view with its own looks, a question the plugin draws and not a security Confirm of hetu's. It hangs under
+// the row of the note it asks about, so the tree above that row stays in sight
+function ask(path: string, ids: Ids): UiNode {
   return {
     id: 'ask',
     kind: 'popover',
-    anchor: 'bar',
+    anchor: ids.id({ kind: 'note', path }),
     side: 'below',
     style: { ...ASK },
     children: [
@@ -170,7 +171,7 @@ export function viewOf(look: Look): UiNode {
       bar(look.mode),
       list(rows),
       ...(look.status === null ? [] : [{ id: 'status', kind: 'text', text: shown(look.status), style: { ...STATUS } } as UiNode]),
-      ...(look.mode.kind === 'confirm' ? [ask(look.mode.path)] : []),
+      ...(look.mode.kind === 'confirm' ? [ask(look.mode.path, look.ids)] : []),
     ],
   })
   const empty = frame([])
