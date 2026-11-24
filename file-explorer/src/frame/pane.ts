@@ -43,8 +43,8 @@ export class Pane {
   // The tree whose pieces are coming, put together by folder, and the seq of the last one shown
   private building: { seq: number, folders: Map<string, { folders: string[], notes: string[] }> } | null = null
   private shownSeq = -1
-  // false while the selected row is a note just made or renamed that no tree has shown yet
-  private seen = true
+  // A note just made or renamed that no tree has shown yet, which the selection waits for
+  private waiting: string | null = null
   private listing: string | null = null
   private told: string | null = null
   private asks = 0
@@ -113,12 +113,25 @@ export class Pane {
     this.rows = rows
     this.at.clear()
     for (const [index, row] of rows.entries()) this.at.set(keyOf(row), index)
-    if (this.selected !== null && this.at.has(this.selected)) this.seen = true
-    else if (this.selected !== null && this.seen) {
+    if (this.selected !== null && this.at.has(this.selected)) this.waiting = null
+    else if (this.selected !== null && this.waiting === null) {
       const moved = rows[Math.min(before, rows.length - 1)]
       this.selected = before < 0 || moved === undefined ? null : keyOf(moved)
     }
+    this.reveal()
     this.changed()
+  }
+
+  // The first closed folder above the note the selection waits for opened, one each tree, so a note made or moved into
+  // a closed folder shows. A folder no tree shows yet waits for the next
+  private reveal(): void {
+    if (this.waiting === null) return
+    const parts = this.waiting.split('/')
+    for (let depth = 1; depth < parts.length; depth++) {
+      const folder = this.find(keyOf({ kind: 'folder', path: parts.slice(0, depth).join('/') }))
+      if (folder === undefined) return
+      if (!folder.open) return this.fold(folder, true)
+    }
   }
 
   private answered(answer: Extract<ReturnType<typeof toFrame>, { type: 'answer' }>): void {
@@ -131,7 +144,8 @@ export class Pane {
     this.told = null
     if (answer.path !== null) {
       this.selected = keyOf({ kind: 'note', path: answer.path })
-      this.seen = this.at.has(this.selected)
+      this.waiting = this.at.has(this.selected) ? null : answer.path
+      this.reveal()
     }
     if (mine && (this.mode.kind === 'create' || this.mode.kind === 'rename')) this.mode = NONE
     this.changed()
@@ -150,7 +164,7 @@ export class Pane {
   select(key: string): void {
     if (!this.at.has(key) || key === this.selected) return
     this.selected = key
-    this.seen = true
+    this.waiting = null
     this.changed()
   }
 
