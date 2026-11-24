@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LayoutState, LayoutView, UiNode } from '@hetu/sdk'
-import { type Arrangement, dropView, emptyArrangement, keyOf, place, rank, skeleton } from '../src/arrange.ts'
+import { type Arrangement, DROP_BAND, dropView, emptyArrangement, keyOf, place, rank, skeleton, STRIP } from '../src/arrange.ts'
 
 const view = (instance: string, view: string, extra: Partial<LayoutView> = {}): LayoutView => ({
   instance, owner: 'p', view, kind: 'view', title: view, size: {}, priority: null, favorite: null, down: false, ...extra,
@@ -146,7 +146,7 @@ describe('the bottom panel', () => {
     const plain: LayoutState = { ...state, views: [view('v1', 'tree')] }
     const all = nodes(skeleton(place(emptyArrangement(), plain.views), plain, new Set(), new Set()))
     expect(all.some(node => node.id === 'col-bottom' || node.id === 'rows')).toBe(false)
-    expect(all.find(node => node.id === 'drop-bottom')).toMatchObject({ kind: 'box', zone: 'bottom' })
+    expect(all.find(node => node.id === 'band-bottom')).toMatchObject({ kind: 'box', zone: 'bottom' })
   })
 })
 
@@ -154,18 +154,40 @@ describe('the bottom panel', () => {
 describe('empty columns', () => {
   const state: LayoutState = { width: 1200, height: 800, editors: ['n1'], current: 'n1', slots: {}, views: [view('v1', 'tree')] }
 
-  it('draw each empty side and the empty bottom as a drop strip holding its zone', () => {
+  it('draw each empty side and the empty bottom as a drop strip with a band holding its zone', () => {
     const all = nodes(skeleton(emptyArrangement(), { ...state, views: [] }, new Set(), new Set()))
     expect(all.flatMap(node => (node.zone === undefined ? [] : [node.zone])).sort()).toEqual(['bottom', 'left', 'main', 'right'])
-    for (const zone of ['left', 'right', 'bottom']) expect(all.find(node => node.id === `drop-${zone}`)).toMatchObject({ kind: 'box', zone })
+    for (const zone of ['left', 'right', 'bottom']) expect(all.find(node => node.id === `band-${zone}`)).toMatchObject({ kind: 'box', zone })
     expect(all.some(node => node.kind === 'slot')).toBe(false)
+  })
+
+  // The core takes the last zone drawn that holds the pointer, so a band drawn after main wins over main where they meet
+  it('take a drop anywhere in a band DROP_BAND wide along an empty edge, over main and drawn after it', () => {
+    const all = nodes(skeleton(emptyArrangement(), { ...state, views: [] }, new Set(), new Set()))
+    const zones = all.flatMap(node => (node.zone === undefined ? [] : [node.zone]))
+    for (const zone of ['left', 'right', 'bottom']) expect(zones.indexOf(zone)).toBeGreaterThan(zones.indexOf('main'))
+    const style = (id: string) => (all.find(node => node.id === id) as UiNode).style
+    const band = { position: 'absolute', 'pointer-events': 'none' }
+    expect(style('band-left')).toEqual({ ...band, top: '0', bottom: '0', left: '0', width: `${DROP_BAND}px` })
+    expect(style('band-right')).toEqual({ ...band, top: '0', bottom: '0', right: '0', width: `${DROP_BAND}px` })
+    expect(style('band-bottom')).toEqual({ ...band, left: '0', right: '0', bottom: '0', height: `${DROP_BAND}px` })
+    expect(style('body')).toMatchObject({ position: 'relative' })
+    expect(style('under')).toMatchObject({ position: 'relative' })
+    // The strip stays as thin as drawn and holds no zone of its own
+    for (const zone of ['left', 'right', 'bottom']) {
+      const strip = all.find(node => node.id === `drop-${zone}`) as UiNode
+      expect(strip.zone).toBeUndefined()
+      expect(strip.style).toMatchObject(zone === 'bottom' ? { height: `${STRIP}px` } : { width: `${STRIP}px` })
+    }
+    expect(DROP_BAND).toBeGreaterThan(STRIP)
   })
 
   it('draw a side holding views as its column and no strip', () => {
     const all = nodes(skeleton(place(emptyArrangement(), state.views), state, new Set(), new Set()))
     expect(all.some(node => node.id === 'col-left')).toBe(true)
-    expect(all.some(node => node.id === 'drop-left')).toBe(false)
+    expect(all.some(node => node.id === 'drop-left' || node.id === 'band-left')).toBe(false)
     expect(all.some(node => node.id === 'drop-right')).toBe(true)
+    expect(all.some(node => node.id === 'band-right')).toBe(true)
   })
 
   // Every view went to main by hand, as on a first day of dragging
