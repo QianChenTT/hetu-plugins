@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { shown } from '../src/view.ts'
 import explorer from '../src/worker.ts'
-import { click, close, core, nodes, row, rows, same, until, view } from './helpers.ts'
+import { click, close, core, nodes, payload, row, rows, same, until, view } from './helpers.ts'
 
 afterEach(close)
 
@@ -45,7 +45,10 @@ describe('the explorer\'s view', () => {
     await fake.start(explorer)
     await until(() => rows(drawer).length === 5)
     expect(rows(drawer)).toEqual(['▸ x\ufffd', 'a\ufffdb', 'emoji\u200d', 'evil\ufffdgnp', '\ufffd\ufffd'])
-    expect(JSON.stringify(view(drawer))).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/)
+    // A payload is the note's path as it is, which opens the note and is never drawn as text
+    const drawn = JSON.stringify(view(drawer), (key, value: unknown) => (key === 'drag' ? undefined : value))
+    expect(drawn).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/)
+    expect(payload(drawer, 'evil\ufffdgnp')).toEqual({ type: 'note', value: 'evil\u202egnp.md' })
   })
 
   it('draws every control and bidi character Unicode names as U+FFFD and leaves joiners and zero widths as they are', () => {

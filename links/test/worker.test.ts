@@ -59,6 +59,8 @@ function rowId(drawer: FakeDrawer, text: string): string {
   if (found === undefined) throw new Error(`no row ${text} in ${JSON.stringify(texts(drawer))}`)
   return found.id
 }
+// What the row showing text carries for a drag or a click on it, the payload hetu opens as the human's
+const payload = (drawer: FakeDrawer, text: string) => nodes(view(drawer)).find(node => node.id === rowId(drawer, text))?.drag
 const click = (drawer: FakeDrawer, node: string) => drawer.emit({ topic: 'view.event', instance: instance(drawer), node, type: 'click' })
 
 const VAULT = {
@@ -133,36 +135,36 @@ describe('the links view', () => {
     expect(section(drawer, 'backlinks')).toEqual(['Linked from (2)', 'leaf · deep', 'spoke · notes'])
   })
 
-  it('opens the note of a row clicked through editor.open', async () => {
+  // hetu opens a note from a node carrying its path as the human's, on a click, on Enter or Space and on a drag into the
+  // editor. A plugin's own editor.open stays in the background and never counts as the human's
+  it('gives each row the path of its note as a note payload and a link to no note none', async () => {
     const { fake, drawer } = core({ notes: VAULT })
     await fake.start(links)
     drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
     await until(() => has(drawer, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']))
-    click(drawer, rowId(drawer, 'spoke · notes'))
-    click(drawer, rowId(drawer, 'leaf · deep'))
-    await until(() => drawer.opened.length === 2)
-    expect(drawer.opened).toEqual(['notes/spoke.md', 'deep/leaf.md'])
+    const rows = nodes(view(drawer)).filter(node => node.kind === 'button')
+    expect(rows.map(node => [node.text, node.drag])).toEqual([
+      ['leaf · deep', { type: 'note', value: 'deep/leaf.md' }],
+      ['spoke · notes', { type: 'note', value: 'notes/spoke.md' }],
+      ['spoke · notes', { type: 'note', value: 'notes/spoke.md' }],
+      ['leaf · deep', { type: 'note', value: 'deep/leaf.md' }],
+    ])
+    const missing = nodes(view(drawer)).find(node => 'text' in node && node.text === 'Missing (no note)')
+    expect(missing?.drag).toBeUndefined()
+    expect(payload(drawer, 'spoke · notes')).toEqual({ type: 'note', value: 'notes/spoke.md' })
   })
 
-  it('says why a note could not be opened', async () => {
-    const { fake, drawer } = core({ notes: VAULT })
-    await fake.start(links)
-    drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
-    await until(() => has(drawer, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']))
-    drawer.refuseNext('editor.open', 'not-found')
-    click(drawer, rowId(drawer, 'spoke · notes'))
-    await until(() => texts(drawer).includes('Can’t open notes/spoke.md: not-found'))
-  })
-
-  it('opens nothing for a node that is no row', async () => {
+  it('opens nothing itself on a click on a row or on any other node', async () => {
     const { fake, drawer } = core({ notes: VAULT })
     await fake.start(links)
     drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
     await until(() => has(drawer, 'outgoing', ['Links (3)', 'spoke · notes', 'Missing (no note)', 'leaf · deep']))
+    click(drawer, rowId(drawer, 'spoke · notes'))
     click(drawer, 'backlinks')
     click(drawer, 'r999')
     await tick(30)
     expect(drawer.calls).not.toContain('editor.open')
+    expect(drawer.opened).toEqual([])
   })
 
   it('updates on luoshu.changed: a note written, made and removed', async () => {

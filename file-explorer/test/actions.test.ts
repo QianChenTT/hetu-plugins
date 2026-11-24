@@ -5,7 +5,7 @@ import type { FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { parseDrawerCall } from '../../hetu/core/api/ui.ts'
 import { BINDINGS, Explorer } from '../src/explorer.ts'
-import { click, close, command, core, emit, has, manifest, nodes, QUICK_MS, quick, row, rows, same, texts, tick, until, view } from './helpers.ts'
+import { click, close, command, core, emit, has, manifest, nodes, payload, QUICK_MS, quick, row, rows, same, texts, tick, until, view } from './helpers.ts'
 
 afterEach(close)
 
@@ -54,21 +54,26 @@ async function ask(drawer: FakeDrawer, name: string): Promise<void> {
 }
 
 describe('opening a note', () => {
-  it('opens a clicked note in the editor and selects it, with Rename and Delete beside it', async () => {
+  // The core opens a note from a node carrying its path as the human's, on a click, on Enter or Space and on a drag into
+  // the editor. A plugin's own editor.open stays in the background and never counts as the human's
+  it('gives each note row its path as a note payload and a folder row none', async () => {
     const { drawer } = await started({ 'a.md': 'x', 'b/c.md': 'y' })
     expect(rows(drawer)).toEqual(['▸ b', 'a'])
-    click(drawer, row(drawer, 'a'))
-    await until(() => drawer.opened.includes('a.md'))
-    await until(() => has(drawer, 'rename') && has(drawer, 'delete'))
+    expect(payload(drawer, 'a')).toEqual({ type: 'note', value: 'a.md' })
+    expect(payload(drawer, '▸ b')).toBeUndefined()
+    click(drawer, row(drawer, '▸ b'))
+    await until(() => rows(drawer).includes('c'))
+    expect(payload(drawer, 'c')).toEqual({ type: 'note', value: 'b/c.md' })
+    expect(payload(drawer, '▾ b')).toBeUndefined()
   })
 
-  it('shows an open the drawer refuses as a line', async () => {
-    const own = JSON.parse(readFileSync(manifest, 'utf8')) as { capabilities: { type: string, paths?: string[] }[] }
-    const capabilities = own.capabilities.map(item => (item.type === 'luoshu.read' ? { ...item, paths: ['a.md'] } : item))
-    const made = core({ notes: { 'a.md': '', 'b.md': '' }, manifest: { ...own, capabilities } })
-    const { drawer } = await started({}, made)
-    click(drawer, row(drawer, 'b'))
-    await until(() => status(drawer) === 'Can’t open b.md: not-granted')
+  it('selects a clicked note with Rename and Delete beside it and opens nothing itself', async () => {
+    const { drawer } = await started({ 'a.md': 'x', 'b.md': 'y' })
+    click(drawer, row(drawer, 'a'))
+    await until(() => has(drawer, 'rename') && has(drawer, 'delete'))
+    expect(payload(drawer, 'a')).toEqual({ type: 'note', value: 'a.md' })
+    await tick(30)
+    expect(drawer.calls).not.toContain('editor.open')
     expect(drawer.opened).toEqual([])
   })
 })
@@ -240,11 +245,13 @@ describe('deleting a note', () => {
 
   it('draws a bidi character in a status line as U+FFFD', async () => {
     const own = JSON.parse(readFileSync(manifest, 'utf8')) as { capabilities: { type: string, paths?: string[] }[] }
-    const capabilities = own.capabilities.map(item => (item.type === 'luoshu.read' ? { ...item, paths: ['a.md'] } : item))
-    const made = core({ notes: { 'a.md': '', 'evil\u202egnp.md': '' }, manifest: { ...own, capabilities } })
+    const capabilities = own.capabilities.map(item => (item.type === 'luoshu.write' ? { ...item, paths: ['a.md'] } : item))
+    const made = core({ notes: { 'a.md': '' }, manifest: { ...own, capabilities } })
     const { drawer } = await started({}, made)
-    click(drawer, row(drawer, 'evil\ufffdgnp'))
-    await until(() => status(drawer) === 'Can’t open evil\ufffdgnp.md: not-granted')
+    click(drawer, 'new')
+    await until(() => has(drawer, 'name'))
+    emit(drawer, 'name', 'submit', 'evil\u202egnp')
+    await until(() => status(drawer) === 'Can’t create evil\ufffdgnp.md: not-granted')
   })
 
   it('leaves a note that changed between its read and its removal, says so and lists again', async () => {
@@ -263,8 +270,7 @@ describe('what the explorer reads', () => {
   it('reads a note once for each delete, just before removing it and never to list, open, create or rename', async () => {
     const { plugin, calls } = counted()
     const { fake, drawer } = await started({}, core({ notes: { 'a.md': 'x', 'b.md': 'y' } }), plugin)
-    click(drawer, row(drawer, 'a'))
-    await until(() => drawer.opened.includes('a.md'))
+    await select(drawer, 'a')
     click(drawer, 'new')
     await until(() => has(drawer, 'name'))
     emit(drawer, 'name', 'submit', 'n')

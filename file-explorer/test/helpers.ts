@@ -67,6 +67,12 @@ export function row(drawer: FakeDrawer, text: string): string {
   return found.kind === 'button' ? found.id : (found as { children: UiNode[] }).children[0]!.id
 }
 
+// What a row's button carries for a drag or a click on it, the payload the core opens as the human's
+export function payload(drawer: FakeDrawer, text: string): unknown {
+  const id = row(drawer, text)
+  return nodes(view(drawer)).find(node => node.id === id)?.drag
+}
+
 export function click(drawer: FakeDrawer, node: string): void {
   drawer.emit({ topic: 'view.event', instance: instance(drawer), node, type: 'click' })
 }

@@ -71,6 +71,11 @@ export function row(drawer: FakeDrawer, text: string): string {
   return found.id
 }
 
+// What the row showing text carries for a drag or a click on it, the payload hetu opens as the human's
+export function payload(drawer: FakeDrawer, text: string): unknown {
+  return list(drawer).find(at => (at as { text?: string }).text === text)?.drag
+}
+
 // The status line's text, or null with none drawn
 export function status(drawer: FakeDrawer): string | null {
   const found = nodes(view(drawer)).find(node => node.id === 'status')

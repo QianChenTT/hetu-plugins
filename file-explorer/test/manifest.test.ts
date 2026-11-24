@@ -8,8 +8,8 @@ import { manifest } from './helpers.ts'
 const root = path.join(import.meta.dirname, '..')
 
 describe('the explorer\'s manifest', () => {
-  // A class 4 grant: list, read and write on every note. Read is needed for editor.open and for a note's version
-  // before a delete, write for create, rename and delete
+  // A class 4 grant: list, read and write on every note. List or read lets hetu open a row's note as the human's, read
+  // gives a note's version before a delete, write is for create, rename and delete
   it('asks for exactly the explorer\'s grant and nothing else', async () => {
     const declared = JSON.parse(await readFile(manifest, 'utf8')) as Record<string, unknown>
     expect(declared).toEqual({

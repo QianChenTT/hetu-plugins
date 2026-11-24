@@ -6,14 +6,14 @@ import type { PluginContext } from '@hetu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MAX_ROWS } from '../src/view.ts'
 import search from '../src/worker.ts'
-import { click, close, core, finds, manifest, nodes, query, row, rows, status, tick, type, until, view, wrapped } from './helpers.ts'
+import { click, close, core, finds, manifest, nodes, payload, query, row, rows, status, tick, type, until, view, wrapped } from './helpers.ts'
 
 afterEach(close)
 
 const root = path.join(import.meta.dirname, '..')
 
 describe('search\'s manifest', () => {
-  // ui.view for the view and editor.open, which needs a read from api 3 on
+  // ui.view for the view. The read on every note fills the index and lets hetu open a row's note as the human's
   it('asks for a view and nothing more than search had', async () => {
     const declared = JSON.parse(await readFile(manifest, 'utf8')) as Record<string, unknown>
     expect(declared).toEqual({
@@ -58,30 +58,33 @@ describe('the view', () => {
     expect(status(drawer)).toBe('No note holds every word')
   })
 
-  it('opens the note of the row clicked', async () => {
-    const { fake, drawer } = core({ notes: { 'a.md': 'fox', 'b.md': 'fox' } })
-    await fake.start(search)
-    await finds(fake, 'fox', ['a.md', 'b.md'])
-    type(drawer, 'query', 'fox')
-    await until(() => rows(drawer).length === 2)
-    click(drawer, row(drawer, 'b.md'))
-    await until(() => drawer.opened.length === 1)
-    expect(drawer.opened).toEqual(['b.md'])
-  })
-
-  // The human clicks a row drawn before the list changed under it
-  it('opens the note a row was drawn for after the rows moved', async () => {
+  // hetu opens a note from a node carrying its path as the human's, on a click, on Enter or Space and on a drag into the
+  // editor. A plugin's own editor.open stays in the background and never counts as the human's
+  it('gives each row the path of its note as a note payload, kept on that note after the rows move', async () => {
     const { fake, drawer } = core({ notes: { 'a.md': 'fox apple', 'b.md': 'fox berry', 'c.md': 'berry' } })
     await fake.start(search)
     await finds(fake, 'berry', ['b.md', 'c.md'])
     type(drawer, 'query', 'fox')
     await until(() => rows(drawer).length === 2)
-    const drawnFor = row(drawer, 'b.md')
+    expect(payload(drawer, 'a.md')).toEqual({ type: 'note', value: 'a.md' })
+    expect(payload(drawer, 'b.md')).toEqual({ type: 'note', value: 'b.md' })
     type(drawer, 'query', 'berry')
     await until(() => rows(drawer).join() === 'b.md,c.md')
-    click(drawer, drawnFor)
-    await until(() => drawer.opened.length === 1)
-    expect(drawer.opened).toEqual(['b.md'])
+    expect(payload(drawer, 'b.md')).toEqual({ type: 'note', value: 'b.md' })
+    expect(payload(drawer, 'c.md')).toEqual({ type: 'note', value: 'c.md' })
+  })
+
+  it('opens nothing itself on a click on a row', async () => {
+    const { fake, drawer } = core({ notes: { 'a.md': 'fox' } })
+    await fake.start(search)
+    await finds(fake, 'fox', ['a.md'])
+    type(drawer, 'query', 'fox')
+    await until(() => rows(drawer).length === 1)
+    click(drawer, row(drawer, 'a.md'))
+    await tick(50)
+    expect(drawer.calls).not.toContain('editor.open')
+    expect(drawer.opened).toEqual([])
+    expect(status(drawer)).toBe('1 note')
   })
 
   it('draws a control or bidi character in a path as U+FFFD', async () => {
@@ -91,21 +94,7 @@ describe('the view', () => {
     type(drawer, 'query', 'fox')
     await until(() => rows(drawer).length === 1)
     expect(rows(drawer)).toEqual(['notes/�gnp.md'])
-  })
-
-  // As the human taking search's read on private/** away while its words are still in the index
-  it('shows a refused open in the status line', async () => {
-    const { fake, drawer } = core({ notes: { 'private/b.md': 'fox' } })
-    await fake.start(search)
-    await finds(fake, 'fox', ['private/b.md'])
-    type(drawer, 'query', 'fox')
-    await until(() => rows(drawer).length === 1)
-    drawer.connect([{ type: 'ui.view' }, { type: 'luoshu.read', paths: ['public/**'] }], { search: { title: 'Search', kind: 'view' } })
-    await until(() => drawer.instances().every(({ instance }) => drawer.tree(instance) !== null))
-    click(drawer, row(drawer, 'private/b.md'))
-    await until(() => status(drawer) !== '1 note')
-    expect(status(drawer)).toBe('Can’t open private/b.md: not-granted')
-    expect(drawer.opened).toEqual([])
+    expect(payload(drawer, 'notes/�gnp.md')).toEqual({ type: 'note', value: 'notes/\u202egnp.md' })
   })
 
   it('draws again in a view opened on a new editor page', async () => {
@@ -144,22 +133,6 @@ describe('the view', () => {
     await until(() => rows(drawer).length === 50)
     expect(status(drawer)).toBe('50 notes')
   })
-
-  // The refusal answers after the human typed again, so the line says what the newer search found
-  it('keeps the status of a search typed after a click whose open is refused', async () => {
-    const { fake, drawer } = core({ notes: { 'private/b.md': 'fox', 'public/c.md': 'heron' } })
-    await fake.start(search)
-    await finds(fake, 'heron', ['public/c.md'])
-    type(drawer, 'query', 'fox')
-    await until(() => rows(drawer).length === 1)
-    drawer.connect([{ type: 'ui.view' }, { type: 'luoshu.read', paths: ['public/**'] }], { search: { title: 'Search', kind: 'view' } })
-    await until(() => drawer.instances().every(({ instance }) => drawer.tree(instance) !== null))
-    click(drawer, row(drawer, 'private/b.md'))
-    type(drawer, 'query', 'heron')
-    await until(() => rows(drawer).join() === 'public/c.md')
-    await tick(50)
-    expect(status(drawer)).toBe('1 note')
-  })
 })
 
 describe('a throw that is no refusal', () => {
@@ -184,16 +157,14 @@ describe('a throw that is no refusal', () => {
     expect(console.error).toHaveBeenCalledWith('search: a task threw', expect.any(TypeError))
   })
 
-  it('in a draw or an open is logged and not left unhandled', async () => {
+  it('in a draw is logged and not left unhandled', async () => {
     const { fake, drawer } = core({ notes: { 'a.md': 'fox' } })
     const ui = (ctx: PluginContext) => ({ ...ctx.ui, on: ctx.ui.on.bind(ctx.ui), views: { ...ctx.ui.views, draw: broken } })
-    await fake.start(wrapped(ctx => ({ ui: ui(ctx), editor: { open: broken } as unknown as PluginContext['editor'] })))
+    await fake.start(wrapped(ctx => ({ ui: ui(ctx) })))
     await finds(fake, 'fox', ['a.md'])
     type(drawer, 'query', 'fox')
-    await tick(50)
-    click(drawer, 'r1')
     await tick(100)
     expect(unhandled).toEqual([])
-    expect(vi.mocked(console.error).mock.calls.length).toBeGreaterThanOrEqual(3)
+    expect(vi.mocked(console.error).mock.calls.length).toBeGreaterThanOrEqual(2)
   })
 })
