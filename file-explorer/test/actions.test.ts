@@ -112,11 +112,32 @@ describe('renaming a note', () => {
     const { fake, drawer } = await started({ 'a.md': 'x' })
     await select(drawer, 'a')
     click(drawer, 'rename')
-    await until(() => value(drawer) === 'a.md')
-    emit(drawer, 'name', 'submit', 'b/a2.md')
+    await until(() => value(drawer) === 'a')
+    emit(drawer, 'name', 'submit', 'b/a2')
     await until(() => fake.luoshu.read('b/a2.md') === 'x')
     expect(fake.luoshu.read('a.md')).toBeUndefined()
     await until(() => same(rows(drawer), ['▸ b']))
+  })
+
+  // New note's box holds a folder and no .md, so Rename's holds the note's path as its row names it
+  // Enter on the name as it was filled moves nothing, though a note named notes.md.md is filled as notes.md
+  it('fills the name box with the path less .md for a note in a folder too and keeps the .md on the move', async () => {
+    const { fake, drawer } = await started({ 'b/c.md': 'x', 'b/notes.md.md': 'y' })
+    click(drawer, row(drawer, '▸ b'))
+    await until(() => rows(drawer).includes('c'))
+    await select(drawer, 'c')
+    click(drawer, 'rename')
+    await until(() => value(drawer) === 'b/c')
+    emit(drawer, 'name', 'submit', 'b/d')
+    await until(() => fake.luoshu.read('b/d.md') === 'x')
+    await select(drawer, 'notes.md')
+    click(drawer, 'rename')
+    await until(() => value(drawer) === 'b/notes.md')
+    emit(drawer, 'name', 'submit', 'b/notes.md')
+    await until(() => !has(drawer, 'name'))
+    expect(status(drawer)).toBeUndefined()
+    expect(fake.luoshu.read('b/notes.md.md')).toBe('y')
+    expect(fake.luoshu.read('b/notes.md')).toBeUndefined()
   })
 
   it('says a rename onto a note that exists is taken and shows a rename into a dot folder refused', async () => {
@@ -137,7 +158,7 @@ describe('renaming a note', () => {
     const { drawer } = await started({ 'a.md': 'x', 'b.md': 'y' })
     await select(drawer, 'a')
     command(drawer, 'rename')
-    await until(() => value(drawer) === 'a.md')
+    await until(() => value(drawer) === 'a')
     click(drawer, 'cancel')
     await until(() => has(drawer, 'new'))
     command(drawer, 'delete')
@@ -180,7 +201,7 @@ describe('renaming a note', () => {
     click(drawer, 'cancel')
     await until(() => has(drawer, 'new'))
     click(drawer, 'rename')
-    await until(() => value(drawer) === 'a.md')
+    await until(() => value(drawer) === 'a')
     await keys('b/a2')
     await fake.luoshu.write('d.md', '')
     await until(() => rows(drawer).includes('d') && value(drawer) === 'b/a2')
@@ -195,9 +216,12 @@ describe('renaming a note', () => {
 })
 
 describe('deleting a note', () => {
+  const anchor = (drawer: FakeDrawer) => (nodes(view(drawer)).find(node => node.id === 'ask') as { anchor?: string } | undefined)?.anchor
+
   it('asks in the view first, then moves the note to the recycle bin', async () => {
     const { fake, drawer } = await started({ 'a.md': 'x', 'b.md': 'y' })
     await ask(drawer, 'a')
+    expect(anchor(drawer)).toBe(row(drawer, 'a'))
     click(drawer, 'no')
     await until(() => !has(drawer, 'ask'))
     expect(fake.luoshu.read('a.md')).toBe('x')
@@ -206,6 +230,19 @@ describe('deleting a note', () => {
     click(drawer, 'yes')
     await until(() => fake.luoshu.read('a.md') === undefined)
     await until(() => same(rows(drawer), ['b']) && !has(drawer, 'ask'))
+  })
+
+  // Under the row it asks about and not over the tree from the bar, still there once another row is clicked
+  it('draws its question under the row of the note it asks about', async () => {
+    const { drawer } = await started({ 'a.md': 'x', 'b.md': 'y' })
+    await ask(drawer, 'b')
+    const asked = row(drawer, 'b')
+    expect(anchor(drawer)).toBe(asked)
+    const other = row(drawer, 'a')
+    click(drawer, other)
+    await until(() => (nodes(view(drawer)).find(node => node.id === 'chosen') as { children?: { id: string }[] } | undefined)?.children?.[0]?.id === other)
+    expect(anchor(drawer)).toBe(asked)
+    expect(row(drawer, 'b')).toBe(asked)
   })
 
   // A dialog a plugin draws must not pass for hetu's trusted window
