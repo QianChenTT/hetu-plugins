@@ -333,6 +333,27 @@ const cutLine = (tree: UiNode, id: string) => textOf(nodes(tree).find(node => no
 // Half a pair: a high surrogate with no low one after it, or a low one with no high one before it
 const lone = (text: string) => /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)
 
+describe('a note with no history', () => {
+  const look = { notes: new Map([['e1', 'n/a.md']]), note: 'e1', commits: [], picked: null, parked: null, status: null }
+  function all(tree: UiNode): UiNode[] {
+    const kids = [...((tree as { children?: UiNode[] }).children ?? []), ...((tree as { rows?: UiNode[] }).rows ?? [])]
+    return [tree, ...kids.flatMap(all)]
+  }
+  const texts = (tree: UiNode) => all(tree).flatMap(node => ('text' in node ? [node.text] : []))
+  const entry: HistoryCommit = { commit: 'c1', date: '2026-11-23T10:00:00Z', author: 'a', committer: 'c', message: 's' }
+  const line = 'No history yet, it starts with the next save'
+
+  it('says when the history starts once its log comes back empty', () => {
+    expect(texts(viewOf(look))).toContain(line)
+  })
+
+  it('says nothing of it beside commits, a refused log or a note history never took', () => {
+    for (const other of [{ commits: [entry] }, { status: 'History refused: not-granted' }, { parked: 'too-large' }]) {
+      expect(texts(viewOf({ ...look, ...other } as Parameters<typeof viewOf>[0]))).not.toContain(line)
+    }
+  })
+})
+
 describe('the texts the view shows', () => {
   it('shows a text up to 128 Ki whole and cuts a longer one there, saying how much is left out', () => {
     const whole = picked('a'.repeat(SHOWN))
