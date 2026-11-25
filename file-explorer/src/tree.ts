@@ -48,3 +48,16 @@ export function treeOf(pages: readonly (readonly string[])[]): Folder {
   }
   return root
 }
+
+// Every folder of the tree, open or not
+export function folderPaths(root: Folder): Set<string> {
+  const paths = new Set<string>()
+  const walk = (folder: Folder) => {
+    for (const child of folder.folders) {
+      paths.add(child.path)
+      walk(child)
+    }
+  }
+  walk(root)
+  return paths
+}

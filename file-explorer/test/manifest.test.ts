@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { checkManifest } from '@hetu/sdk/check-manifest'
-import { buildPlugin } from '@hetu/sdk/esbuild'
 import { describe, expect, it } from 'vitest'
+import { bundle } from '../bundle.ts'
 import { manifest } from './helpers.ts'
 
 const root = path.join(import.meta.dirname, '..')
@@ -17,9 +17,9 @@ describe('the explorer\'s manifest', () => {
       name: 'Files',
       version: '0.1.0',
       api: '^3',
-      entries: { worker: 'dist/worker.js' },
+      entries: { worker: 'dist/worker.js', frames: { files: 'dist/files.html' } },
       requires: ['luoshu'],
-      views: { files: { title: 'Files', kind: 'view' } },
+      views: { files: { title: 'Files', kind: 'view', frame: 'files' } },
       capabilities: [
         { type: 'luoshu.list', paths: ['**'] },
         { type: 'luoshu.read', paths: ['**'] },
@@ -32,7 +32,21 @@ describe('the explorer\'s manifest', () => {
   })
 
   it('passes the checks hetu\'s loader makes, built as its build script builds it', async () => {
-    await buildPlugin(root, { entries: { 'dist/worker.js': 'src/worker.ts' }, workers: ['dist/worker.js'] })
+    await bundle(root)
     expect(await checkManifest(root, { built: true })).toEqual([])
+  })
+
+  // The frame's policy takes scripts and styles only from the plugin's own files, so the page holds none of its own,
+  // and hetu-theme.css sits at the root of the frame's ticket, one folder above the page
+  it('builds a page that loads its script, its stylesheet and hetu\'s theme from files, with nothing inline', async () => {
+    await bundle(root)
+    const page = await readFile(path.join(root, 'dist', 'files.html'), 'utf8')
+    expect(page).toMatch(/<link rel="stylesheet" href="\.\.\/hetu-theme\.css">/)
+    expect(page).toMatch(/<link rel="stylesheet" href="files\.css">/)
+    expect(page).toMatch(/<script src="files\.js"><\/script>/)
+    expect(page).not.toMatch(/style=|<style|<script>|on[a-z]+=/i)
+    for (const file of ['files.js', 'files.css', 'worker.js']) await readFile(path.join(root, 'dist', file))
+    // A view's frame runs classic scripts only
+    expect(await readFile(path.join(root, 'dist', 'files.js'), 'utf8')).not.toMatch(/^\s*(?:import|export)\s/m)
   })
 })

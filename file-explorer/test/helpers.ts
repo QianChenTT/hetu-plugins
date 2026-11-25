@@ -1,7 +1,8 @@
 import path from 'node:path'
-import { definePlugin, type UiNode } from '@hetu/sdk'
-import { type FakeCore, fakeCore, type FakeCoreOptions, FakeDrawer } from '@hetu/sdk/testing'
+import { definePlugin } from '@hetu/sdk'
+import { type FakeCore, fakeCore, type FakeCoreOptions, FakeDrawer, type FakeFrame } from '@hetu/sdk/testing'
 import { Explorer } from '../src/explorer.ts'
+import { keyOf, labelOf, Pane, type Row } from '../src/frame/pane.ts'
 
 export const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
 
@@ -10,6 +11,7 @@ export const QUICK_MS = 10
 export const quick = definePlugin({ start: ctx => new Explorer(ctx, QUICK_MS).start() })
 
 const cores: FakeCore[] = []
+const pumps: ReturnType<typeof setInterval>[] = []
 
 // A fake core with a drawer, closed by close()
 export function core(options: Omit<FakeCoreOptions, 'manifest' | 'drawer'> & { manifest?: FakeCoreOptions['manifest'] } = {}): { fake: FakeCore, drawer: FakeDrawer } {
@@ -20,6 +22,7 @@ export function core(options: Omit<FakeCoreOptions, 'manifest' | 'drawer'> & { m
 }
 
 export async function close(): Promise<void> {
+  for (const pump of pumps.splice(0)) clearInterval(pump)
   for (const made of cores.splice(0)) await made.close()
 }
 
@@ -32,68 +35,52 @@ export async function until(check: () => boolean, ms = 3000): Promise<void> {
   }
 }
 
-// Every node of a tree, a list's rows and a node's children alike
-export function nodes(tree: UiNode | null): UiNode[] {
-  if (tree === null) return []
-  const kids = [...((tree as { children?: UiNode[] }).children ?? []), ...((tree as { rows?: UiNode[] }).rows ?? [])]
-  return [tree, ...kids.flatMap(nodes)]
-}
-
-export function instance(drawer: FakeDrawer): string {
-  return drawer.instances()[0]!.instance
-}
-
-export function view(drawer: FakeDrawer): UiNode | null {
-  return drawer.instances().length === 0 ? null : drawer.tree(instance(drawer))
-}
-
-// The list's rows as the text each shows: a folder's arrow and name, a note's name, the count of rows left out
-export function rows(drawer: FakeDrawer): string[] {
-  const list = nodes(view(drawer)).find(node => node.kind === 'list') as { rows: UiNode[] } | undefined
-  return (list?.rows ?? []).map(row => textOf(row))
-}
-
-function textOf(row: UiNode): string {
-  if (row.kind === 'text' || row.kind === 'button') return row.text
-  const first = (row as { children?: UiNode[] }).children?.[0]
-  return first === undefined ? '' : textOf(first)
-}
-
-// The node a row's text names, the one a click on the row hits
-export function row(drawer: FakeDrawer, text: string): string {
-  const list = nodes(view(drawer)).find(node => node.kind === 'list') as { rows: UiNode[] } | undefined
-  const found = list?.rows.find(at => textOf(at) === text)
-  if (found === undefined) throw new Error(`no row ${text} in ${JSON.stringify(rows(drawer))}`)
-  return found.kind === 'button' ? found.id : (found as { children: UiNode[] }).children[0]!.id
-}
-
-// What a row's button carries for a drag or a click on it, the payload the core opens as the human's
-export function payload(drawer: FakeDrawer, text: string): unknown {
-  const id = row(drawer, text)
-  return nodes(view(drawer)).find(node => node.id === id)?.drag
-}
-
-export function click(drawer: FakeDrawer, node: string): void {
-  drawer.emit({ topic: 'view.event', instance: instance(drawer), node, type: 'click' })
-}
-
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
-export function emit(drawer: FakeDrawer, node: string, type: 'input' | 'submit', value: string): void {
-  drawer.emit({ topic: 'view.event', instance: instance(drawer), node, type, value })
+// fed says the pane took every message the worker posted so far, opened holds the note instance each open of the
+// frame's answered, null when nothing opened
+export type Mounted = { frame: FakeFrame, pane: Pane, instance: string, fed: () => boolean, opened: (string | null)[] }
+
+// The view's frame loaded with a pane on it as the frame's script holds one, what the worker posts fed to the pane as it
+// comes. ready says the frame is ready, as the script does once it holds the port
+export async function mount(drawer: FakeDrawer, ready = true): Promise<Mounted> {
+  await until(() => drawer.instances().length > 0)
+  const instance = drawer.instances().at(-1)!.instance
+  const frame = drawer.mountFrame(instance)
+  const opened: (string | null)[] = []
+  const pane = new Pane({ post: data => void frame.post(data), open: path => void opened.push(frame.open(path)) })
+  let fed = 0
+  pumps.push(setInterval(() => {
+    while (fed < frame.received.length) pane.receive(frame.received[fed++])
+  }, 2))
+  if (ready) pane.ready()
+  return { frame, pane, instance, fed: () => fed === frame.received.length, opened }
 }
 
-export function command(drawer: FakeDrawer, name: string): void {
-  drawer.emit({ topic: 'view.command', instance: instance(drawer), command: name })
+// The explorer started on notes with its frame mounted and its first tree shown
+export async function started(notes: Record<string, string>, made = core({ notes }), plugin = quick) {
+  await made.fake.start(plugin)
+  const mounted = await mount(made.drawer)
+  await until(() => shown(mounted))
+  return { ...made, ...mounted }
 }
 
-// The texts the view shows outside the rows: the bar, the status line, the question before a delete
-export function texts(drawer: FakeDrawer): string[] {
-  const list = nodes(view(drawer)).find(node => node.kind === 'list') as { rows: UiNode[] } | undefined
-  const inRows = new Set(nodes({ id: 'x', kind: 'box', children: list?.rows ?? [] }).map(node => node.id))
-  return nodes(view(drawer)).filter(node => !inRows.has(node.id) && (node.kind === 'text' || node.kind === 'button')).map(node => (node as { text: string }).text)
+// Whether the frame took a whole tree and every message after it
+export const shown = (mounted: Mounted) => mounted.fed() && mounted.frame.received.some(data => (data as { type?: string, last?: boolean }).type === 'tree' && (data as { last: boolean }).last)
+
+// The rows as the frame shows them: a folder's arrow and name, a note's name
+export const text = (row: Row) => (row.kind === 'folder' ? `${row.open ? '▾' : '▸'} ${labelOf(row)}` : labelOf(row))
+export const rows = (pane: Pane) => pane.rows.map(text)
+
+// The key of the row a text names, the one a click on it hits
+export function row(pane: Pane, label: string): string {
+  const found = pane.rows.find(at => text(at) === label)
+  if (found === undefined) throw new Error(`no row ${label} in ${JSON.stringify(rows(pane))}`)
+  return keyOf(found)
 }
 
-export function has(drawer: FakeDrawer, id: string): boolean {
-  return nodes(view(drawer)).some(node => node.id === id)
+// A click on a row: selected, then opened as the human's after the press when it is a note, or folded when a folder
+export function click(mounted: Mounted, label: string): void {
+  mounted.frame.pressed()
+  mounted.pane.activate(row(mounted.pane, label))
 }

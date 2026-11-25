@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type Folder, treeOf } from '../src/tree.ts'
+import { type Folder, folderPaths, treeOf } from '../src/tree.ts'
 
 // The tree as nested lists of names, folders with a slash, for a readable compare
 function shape(folder: Folder): unknown[] {
@@ -53,5 +53,9 @@ describe('the tree model', () => {
     expect(shape(tree)).toEqual([{ 'x/': ['y'] }, 'x'])
     expect(tree.notes).toEqual([{ path: 'x.md', name: 'x' }])
     expect(tree.folders[0]!.path).toBe('x')
+  })
+
+  it('names every folder of the tree, so open state can drop one that is gone', () => {
+    expect([...folderPaths(treeOf([['a/1.md', 'a/b/2.md', 'a/b/c/3.md', 'd.md']]))].sort()).toEqual(['a', 'a/b', 'a/b/c'])
   })
 })
