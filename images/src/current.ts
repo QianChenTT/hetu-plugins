@@ -1,6 +1,6 @@
 import type { EditorClient } from '@hetu/sdk'
 
-// The note open in the editor as far as a plugin can tell. hetu tells only the layout which note is current, so this is
+// The note open in the editor as far as a plugin can tell. hetu tells no plugin which note is current, so this is
 // the note last opened, typed in or scrolled among those still open. A closed note is told only to a plugin that marked
 // it, so the open notes are listed again whenever a note not known is heard of and on ask
 export class Current {

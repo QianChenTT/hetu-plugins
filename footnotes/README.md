@@ -10,7 +10,7 @@ The plugin keeps a copy of the open note's text, read with `editor.read` and kep
 
 Mod-Shift-f is its own binding until a shortcuts plugin holds the table. It puts the next number past every numbered footnote as `[^n]` at the cursor and `[^n]: ` on a line of its own at the end of the note, after a blank line for a note's first definition, with the cursor after the reference and the new footnote's row marked in the view, where its definition is written, as the definitions are hidden in the editor. A key the human typed past is refused as stale and puts nothing in
 
-The view follows the note last opened, typed in or scrolled among those still open, as hetu tells only the layout which note is current. hetu's layout places the view in its bottom panel under the note at first
+The view follows the note last opened, typed in or scrolled among those still open, as hetu tells no plugin which note is current. hetu's layout places the view in its bottom panel under the note at first
 
 Each reference `[^id]` outside the hidden definitions is a link mark, a set of its own beside the hidden block. Its id is `fn` and the footnote's id when that is letters and digits, such as `fn1`, else `fx` and the id's UTF-8 in hex, as a mark's id has to start with a lowercase letter and hold only letters and digits. An id that would pass 64 characters gets no link. A Ctrl+click on one, Cmd+click on macOS, comes back as `editor.link`: the clicked note becomes the current one and the footnote's row is marked until another note is open, through `Footnotes.highlight(id)`. A plain click still places the caret
 
