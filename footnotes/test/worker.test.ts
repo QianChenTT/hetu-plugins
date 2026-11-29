@@ -224,23 +224,46 @@ describe('the footnotes view', () => {
   })
 
   // A row's key is its note's and its run's, so text typed for one note never lands in another with the same footnotes
-  it('changes nothing in the note open now for a row of a note open before, or of a run before', async () => {
-    const { fake, drawer, frame, pane } = await started()
+  it('changes nothing in the note open now for a row of a note open before', async () => {
+    const { drawer, frame, pane } = await started()
     drawer.openNote('a.md', NOTE)
     await until(() => rows(pane).length === 2)
-    const old = row(pane, '[^1]').key
-    const b = drawer.openNote('b.md', 'x[^1]\n\n[^1]: b')
+    const { key } = row(pane, '[^1]')
+    drawer.openNote('b.md', 'x[^1]\n\n[^1]: b')
     await until(() => same(rows(pane), ['[^1] = b']))
-    frame.post({ type: 'define', key: old, value: 'wrong' })
+    frame.post({ type: 'define', key, value: 'wrong' })
     await tick(50)
-    const before = row(pane, '[^1]').key
+    expect(drawer.calls).not.toContain('editor.edit')
+  })
+
+  it('changes nothing for a row of a run before', async () => {
+    const { fake, drawer, pane } = await started()
+    const a = drawer.openNote('a.md', NOTE)
+    await until(() => rows(pane).length === 2)
+    const { key } = row(pane, '[^1]')
     await fake.stop()
     await fake.start(footnotesPlugin)
     const again = await mount(drawer)
-    drawer.viewport(b, 0, 1)
-    await until(() => same(rows(again.pane), ['[^1] = b']))
-    expect(row(again.pane, '[^1]').key).not.toBe(before)
-    again.frame.post({ type: 'define', key: before, value: 'wrong' })
+    drawer.viewport(a, 0, 1)
+    await until(() => rows(again.pane).length === 2)
+    again.frame.post({ type: 'define', key, value: 'wrong' })
+    await tick(50)
+    expect(drawer.calls).not.toContain('editor.edit')
+  })
+
+  it('sends nothing typed in a row gone since, as its input goes', async () => {
+    const { drawer, pane } = await started()
+    const a = drawer.openNote('a.md', NOTE)
+    await until(() => rows(pane).length === 2)
+    const { key } = row(pane, '[^1]')
+    pane.typed(key, 'late')
+    expect(pane.drafting(key)).toBe(true)
+    drawer.type(a, { from: 0, to: NOTE.length, insert: 'plain' })
+    await until(() => texts(pane).includes('No footnotes in this note'))
+    expect(pane.drafting(key)).toBe(false)
+    pane.left(key)
+    drawer.type(a, { from: 5, insert: '[^1]\n\n[^1]: One' })
+    await until(() => rows(pane).length === 1)
     await tick(50)
     expect(drawer.calls).not.toContain('editor.edit')
   })
