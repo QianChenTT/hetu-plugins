@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest'
+import { piecesOf } from '../../shared/lines.ts'
+import { Pane, type Place } from '../src/frame/pane.ts'
+import type { Line, ToWorker } from '../src/protocol.ts'
+
+// A pane with what it posts and opens written down, fed lines as the worker would send them
+function pane() {
+  const posted: ToWorker[] = []
+  const opened: string[] = []
+  const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path) })
+  let seq = 0
+  const feed = (typed: string, paths: string[], status: string | null = null) => {
+    const lines: Line[] = [{ kind: 'typed', text: typed }, ...(status === null ? [] : [{ kind: 'status' as const, text: status }]), ...paths.map(path => ({ kind: 'note' as const, path }))]
+    for (const piece of piecesOf(lines, ++seq)) made.receive(piece)
+  }
+  return { pane: made, posted, opened, feed }
+}
+
+describe('the words typed', () => {
+  it('are sent as they are typed and taken from the worker by a frame where none were', () => {
+    const { pane: made, posted, feed } = pane()
+    feed('fox', ['a.md'], '1 note')
+    expect(made.typed).toBe('fox')
+    made.type('fox o')
+    expect(posted).toEqual([{ type: 'query', text: 'fox o' }])
+    expect(made.typed).toBe('fox o')
+  })
+
+  it('are never put back by the answer to older ones, and follow another view of the plugin once answered', () => {
+    const { pane: made, feed } = pane()
+    made.type('f')
+    made.type('fo')
+    feed('f', ['a.md'])
+    expect(made.typed).toBe('fo')
+    expect(made.paths).toEqual(['a.md'])
+    feed('fo', ['b.md'])
+    expect(made.typed).toBe('fo')
+    feed('heron', ['c.md'])
+    expect(made.typed).toBe('heron')
+  })
+
+  it('come from no message that is no line of the worker', () => {
+    const { pane: made } = pane()
+    for (const bad of [null, { type: 'query', text: 'x' }, { type: 'lines', seq: 1, part: 0, last: true, lines: [{ kind: 'typed' }] }, { type: 'lines', seq: 1, part: 0, last: true, lines: [{ kind: 'note', path: 1 }] }]) expect(made.receive(bad)).toBe(false)
+    expect(made.typed).toBe('')
+  })
+})
+
+describe('the keys through the results', () => {
+  const { pane: made, feed } = pane()
+  feed('fox', ['a.md', 'b.md', 'c.md'])
+  it.each<[string, Place, string, Place | null]>([
+    ['down from the box to the first result', null, 'ArrowDown', 'a.md'],
+    ['down to the next', 'a.md', 'ArrowDown', 'b.md'],
+    ['no further than the last', 'c.md', 'ArrowDown', 'c.md'],
+    ['up to the one before', 'c.md', 'ArrowUp', 'b.md'],
+    ['up from the first to the box', 'a.md', 'ArrowUp', null],
+    ['to the first on Home', 'c.md', 'Home', 'a.md'],
+    ['to the last on End', 'a.md', 'End', 'c.md'],
+  ])('go %s', (_, from, key, to) => {
+    expect(made.move(from, key)).toEqual({ to })
+  })
+
+  it.each<[string, Place, string]>([
+    ['up in the box', null, 'ArrowUp'],
+    ['Home in the box', null, 'Home'],
+    ['End in the box', null, 'End'],
+    ['Enter on a result, which opens it as a click does', 'a.md', 'Enter'],
+    ['Enter in the box, which opens nothing', null, 'Enter'],
+    ['a letter', 'a.md', 'x'],
+    ['a key on a result gone', 'gone.md', 'ArrowDown'],
+  ])('leave %s to the browser', (_, from, key) => {
+    expect(made.move(from, key)).toBeNull()
+  })
+
+  it('go nowhere from the box with no result', () => {
+    expect(pane().pane.move(null, 'ArrowDown')).toBeNull()
+  })
+
+  it('open nothing themselves', () => {
+    const { pane: other, opened, feed: give } = pane()
+    give('fox', ['a.md', 'b.md'])
+    other.move(null, 'ArrowDown')
+    other.move('a.md', 'ArrowDown')
+    expect(opened).toEqual([])
+    other.activate('b.md')
+    other.activate('gone.md')
+    expect(opened).toEqual(['b.md'])
+  })
+
+  // Lines that come while a result holds focus may take that result away
+  it('stand on the result now in the place of one gone, else the last, else the box', () => {
+    const { pane: other, feed: give } = pane()
+    give('fox', ['a.md', 'b.md', 'c.md'])
+    expect(other.placeAfter('b.md', ['a.md', 'b.md', 'c.md'])).toBe('b.md')
+    give('fox', ['a.md', 'c.md'])
+    expect(other.placeAfter('b.md', ['a.md', 'b.md', 'c.md'])).toBe('c.md')
+    give('fox', ['a.md'])
+    expect(other.placeAfter('c.md', ['a.md', 'b.md', 'c.md'])).toBe('a.md')
+    give('fox', [])
+    expect(other.placeAfter('a.md', ['a.md'])).toBeNull()
+  })
+})

@@ -1,12 +1,13 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { checkManifest } from '@hetu/sdk/check-manifest'
-import { buildPlugin } from '@hetu/sdk/esbuild'
+import { DRAG_PREFIX } from '@hetu/sdk/frame'
 import type { PluginContext } from '@hetu/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MAX_ROWS } from '../src/view.ts'
+import { bundleFrame } from '../../shared/bundle.ts'
+import { MAX_ROWS, MAX_TEXT } from '../src/view.ts'
 import search from '../src/worker.ts'
-import { click, close, core, finds, manifest, nodes, payload, query, row, rows, status, tick, type, until, view, wrapped } from './helpers.ts'
+import { close, core, finds, manifest, mount, query, rows, same, tick, until, wrapped } from './helpers.ts'
 
 afterEach(close)
 
@@ -21,9 +22,9 @@ describe('search\'s manifest', () => {
       name: 'Search',
       version: '0.1.0',
       api: '^3',
-      entries: { worker: 'dist/worker.js' },
+      entries: { worker: 'dist/worker.js', frames: { search: 'dist/search.html' } },
       requires: ['luoshu'],
-      views: { search: { title: 'Search', kind: 'view' } },
+      views: { search: { title: 'Search', kind: 'view', frame: 'search' } },
       provides: { actions: { query: {} }, topics: ['indexed'] },
       capabilities: [
         { type: 'luoshu.read', paths: ['**'] },
@@ -34,104 +35,136 @@ describe('search\'s manifest', () => {
   })
 
   it('passes the checks hetu\'s loader makes, built as its build script builds it', async () => {
-    await buildPlugin(root, { entries: { 'dist/worker.js': 'src/worker.ts' }, workers: ['dist/worker.js'] })
+    await bundleFrame(root, 'search')
     expect(await checkManifest(root, { built: true })).toEqual([])
+  }, 15_000)
+
+  // The frame's policy takes scripts and styles only from the plugin's own files, so the page holds none of its own, and
+  // hetu-theme.css sits at the root of the frame's ticket, one folder above the page
+  it("builds a page that loads its script, its stylesheet and hetu's theme from files, with nothing inline", async () => {
+    await bundleFrame(root, 'search')
+    const page = await readFile(path.join(root, 'dist', 'search.html'), 'utf8')
+    for (const link of ['<link rel="stylesheet" href="../hetu-theme.css">', '<link rel="stylesheet" href="search.css">', '<script src="search.js"></script>']) expect(page).toContain(link)
+    expect(page).not.toMatch(/style=|<style|<script>|on[a-z]+=/i)
+    const script = await readFile(path.join(root, 'dist', 'search.js'), 'utf8')
+    // A view's frame runs classic scripts only, and no path is ever read as markup
+    expect(script).not.toMatch(/^\s*(?:import|export)\s/m)
+    expect(script).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|setHTML/)
   }, 15_000)
 })
 
 describe('the view', () => {
-  it('draws an input and lists the notes holding every word typed', async () => {
+  it('lists the notes holding every word typed', async () => {
     const { fake, drawer } = core({ notes: { 'b.md': 'fox otter', 'a.md': 'fox', 'c.md': 'heron' } })
     await fake.start(search)
-    await until(() => nodes(view(drawer)).some(node => node.id === 'query' && node.kind === 'input'))
-    expect(rows(drawer)).toEqual([])
+    const { pane } = await mount(drawer)
     await finds(fake, 'fox', ['a.md', 'b.md'])
-    type(drawer, 'query', 'fox')
-    await until(() => rows(drawer).length === 2)
-    expect(rows(drawer)).toEqual(['a.md', 'b.md'])
-    expect(status(drawer)).toBe('2 notes')
-    type(drawer, 'query', 'fox otter')
-    await until(() => rows(drawer).length === 1)
-    expect(rows(drawer)).toEqual(['b.md'])
-    type(drawer, 'query', 'badger')
-    await until(() => rows(drawer).length === 0)
-    expect(status(drawer)).toBe('No note holds every word')
+    expect(rows(pane)).toEqual([])
+    expect(pane.status).toBeNull()
+    pane.type('fox')
+    await until(() => same(rows(pane), ['a.md', 'b.md']))
+    expect(pane.status).toBe('2 notes')
+    pane.type('fox otter')
+    await until(() => same(rows(pane), ['b.md']))
+    pane.type('badger')
+    await until(() => pane.status === 'No note holds every word')
+    expect(rows(pane)).toEqual([])
+    expect(drawer.calls).not.toContain('view.draw')
   })
 
-  // hetu opens a note from a node carrying its path as the human's, on a click, on Enter or Space and on a drag into the
-  // editor. A plugin's own editor.open stays in the background and never counts as the human's
-  it('gives each row the path of its note as a note payload, kept on that note after the rows move', async () => {
-    const { fake, drawer } = core({ notes: { 'a.md': 'fox apple', 'b.md': 'fox berry', 'c.md': 'berry' } })
+  it("opens a row's note in front as the human's, by a press or Enter, and with no press behind it in the background", async () => {
+    const { fake, drawer } = core({ notes: { 'a.md': 'fox', 'b.md': 'fox', 'c.md': 'heron' } })
     await fake.start(search)
-    await finds(fake, 'berry', ['b.md', 'c.md'])
-    type(drawer, 'query', 'fox')
-    await until(() => rows(drawer).length === 2)
-    expect(payload(drawer, 'a.md')).toEqual({ type: 'note', value: 'a.md' })
-    expect(payload(drawer, 'b.md')).toEqual({ type: 'note', value: 'b.md' })
-    type(drawer, 'query', 'berry')
-    await until(() => rows(drawer).join() === 'b.md,c.md')
-    expect(payload(drawer, 'b.md')).toEqual({ type: 'note', value: 'b.md' })
-    expect(payload(drawer, 'c.md')).toEqual({ type: 'note', value: 'c.md' })
+    const { frame, pane, opened } = await mount(drawer)
+    await finds(fake, 'fox', ['a.md', 'b.md'])
+    pane.type('fox')
+    await until(() => rows(pane).length === 2)
+    frame.pressed()
+    pane.activate('a.md')
+    expect(drawer.isHuman(opened[0]!)).toBe(true)
+    expect(frame.keyed()).toBe(true)
+    pane.activate('b.md')
+    expect(drawer.isHuman(opened[1]!)).toBe(true)
+    expect(drawer.opened).toEqual([])
+    pane.activate('c.md')
+    expect(opened).toHaveLength(2)
+    pane.activate('a.md')
+    expect(drawer.opened).toEqual(['a.md'])
+    await tick(30)
+    expect(drawer.calls).not.toContain('editor.open')
   })
 
-  it('opens nothing itself on a click on a row', async () => {
+  it("carries a row's note dragged out of the frame on a token that opens it as the human's once", async () => {
     const { fake, drawer } = core({ notes: { 'a.md': 'fox' } })
     await fake.start(search)
-    await finds(fake, 'fox', ['a.md'])
-    type(drawer, 'query', 'fox')
-    await until(() => rows(drawer).length === 1)
-    click(drawer, row(drawer, 'a.md'))
-    await tick(50)
-    expect(drawer.calls).not.toContain('editor.open')
-    expect(drawer.opened).toEqual([])
-    expect(status(drawer)).toBe('1 note')
+    const { frame } = await mount(drawer)
+    const token = frame.dragToken('a.md')
+    expect(token).toMatch(/^[0-9a-f]{32}$/)
+    expect(drawer.isHuman(drawer.drop(`${DRAG_PREFIX}${token}`)!)).toBe(true)
+    expect(drawer.drop(`${DRAG_PREFIX}${token}`)).toBeNull()
   })
 
-  it('draws a control or bidi character in a path as U+FFFD', async () => {
+  it('draws a control or bidi character in a path as U+FFFD, the note still opened by its path', async () => {
     const { fake, drawer } = core({ notes: { 'notes/\u202egnp.md': 'fox' } })
     await fake.start(search)
+    const { pane } = await mount(drawer)
     await finds(fake, 'fox', ['notes/\u202egnp.md'])
-    type(drawer, 'query', 'fox')
-    await until(() => rows(drawer).length === 1)
-    expect(rows(drawer)).toEqual(['notes/�gnp.md'])
-    expect(payload(drawer, 'notes/�gnp.md')).toEqual({ type: 'note', value: 'notes/\u202egnp.md' })
+    pane.type('fox')
+    await until(() => rows(pane).length === 1)
+    expect(rows(pane)).toEqual(['notes/\ufffdgnp.md'])
+    expect(pane.paths).toEqual(['notes/\u202egnp.md'])
   })
 
-  it('draws again in a view opened on a new editor page', async () => {
+  it('gives a frame loaded anew, as on a new editor page, the words typed and what they found', async () => {
     const { fake, drawer } = core({ notes: { 'a.md': 'fox' } })
     await fake.start(search)
+    const first = await mount(drawer)
     await finds(fake, 'fox', ['a.md'])
-    type(drawer, 'query', 'fox')
-    await until(() => rows(drawer).length === 1)
-    drawer.connect([{ type: 'ui.view' }, { type: 'luoshu.read', paths: ['**'] }], { search: { title: 'Search', kind: 'view' } })
-    const opened = drawer.instances().at(-1)!.instance
-    await until(() => drawer.tree(opened) !== null)
-    const input = nodes(drawer.tree(opened)).find(node => node.id === 'query') as { value: string }
-    expect(input.value).toBe('fox')
-    expect(nodes(drawer.tree(opened)).filter(node => (node as { text?: string }).text === 'a.md')).toHaveLength(1)
+    first.pane.type('fox')
+    await until(() => rows(first.pane).length === 1)
+    drawer.connect([{ type: 'ui.view' }, { type: 'luoshu.read', paths: ['**'] }], { search: { title: 'Search', kind: 'view', frame: 'search' } })
+    const { pane } = await mount(drawer)
+    await until(() => same(rows(pane), ['a.md']))
+    expect(pane.typed).toBe('fox')
   })
 
-  it('draws at most MAX_ROWS rows and says how many it left out', async () => {
+  it('lists at most MAX_ROWS rows, all of them past what one message holds, and says how many it left out', async () => {
     const notes: Record<string, string> = {}
-    for (let i = 0; i < MAX_ROWS + 50; i++) notes[`notes/${String(i).padStart(3, '0')}.md`] = 'fox'
+    for (let i = 0; i < MAX_ROWS + 50; i++) notes[`${'f'.repeat(200)}/${'n'.repeat(90)}${String(i).padStart(3, '0')}.md`] = 'fox'
     const { fake, drawer } = core({ notes })
     await fake.start(search)
+    const { frame, pane } = await mount(drawer)
     await until(async () => (await query(fake, 'fox')).length === MAX_ROWS + 50, 5000)
-    type(drawer, 'query', 'fox')
-    await until(() => rows(drawer).length > 0 && status(drawer) === `First ${MAX_ROWS} of ${MAX_ROWS + 50} notes`, 5000)
-    expect(rows(drawer)).toHaveLength(MAX_ROWS)
+    pane.type('fox')
+    await until(() => rows(pane).length > 0 && pane.status === `First ${MAX_ROWS} of ${MAX_ROWS + 50} notes`, 5000)
+    expect(pane.paths).toEqual(Object.keys(notes).slice(0, MAX_ROWS))
+    expect(frame.received.some(data => (data as { last: boolean }).last === false)).toBe(true)
   }, 10_000)
 
-  it('draws again once the reads at start end, for words typed while they ran', async () => {
+  it('lists again once the reads at start end, for words typed while they ran', async () => {
     const notes: Record<string, string> = {}
     for (let i = 0; i < 50; i++) notes[`notes/${i}.md`] = 'fox'
     const { fake, drawer } = core({ notes, latencyMs: 20 })
     await fake.start(search)
-    type(drawer, 'query', 'fox')
-    await until(() => status(drawer) !== null)
-    expect(rows(drawer).length).toBeLessThan(50)
-    await until(() => rows(drawer).length === 50)
-    expect(status(drawer)).toBe('50 notes')
+    const { pane } = await mount(drawer)
+    pane.type('fox')
+    await until(() => pane.status !== null)
+    expect(rows(pane).length).toBeLessThan(50)
+    await until(() => rows(pane).length === 50)
+    expect(pane.status).toBe('50 notes')
+  })
+
+  it('cuts what its frame sends to MAX_TEXT and takes nothing else from it', async () => {
+    const { fake, drawer } = core({ notes: { 'a.md': 'fox' } })
+    await fake.start(search)
+    const { frame, pane } = await mount(drawer)
+    await finds(fake, 'fox', ['a.md'])
+    for (const bad of [null, 'fox', { type: 'query' }, { type: 'query', text: 1 }, { type: 'open', path: 'a.md' }]) expect(frame.post(bad)).toBe(true)
+    await tick(50)
+    expect(pane.status).toBeNull()
+    frame.post({ type: 'query', text: `fox${' '.repeat(MAX_TEXT)}x` })
+    await until(() => same(rows(pane), ['a.md']))
+    expect(pane.typed).toHaveLength(MAX_TEXT)
   })
 })
 
@@ -157,12 +190,13 @@ describe('a throw that is no refusal', () => {
     expect(console.error).toHaveBeenCalledWith('search: a task threw', expect.any(TypeError))
   })
 
-  it('in a draw is logged and not left unhandled', async () => {
+  it('in lines sent is logged and not left unhandled', async () => {
     const { fake, drawer } = core({ notes: { 'a.md': 'fox' } })
-    const ui = (ctx: PluginContext) => ({ ...ctx.ui, on: ctx.ui.on.bind(ctx.ui), views: { ...ctx.ui.views, draw: broken } })
+    const ui = (ctx: PluginContext) => ({ ...ctx.ui, on: ctx.ui.on.bind(ctx.ui), views: { ...ctx.ui.views, post: broken } })
     await fake.start(wrapped(ctx => ({ ui: ui(ctx) })))
     await finds(fake, 'fox', ['a.md'])
-    type(drawer, 'query', 'fox')
+    const { pane } = await mount(drawer)
+    pane.type('fox')
     await tick(100)
     expect(unhandled).toEqual([])
     expect(vi.mocked(console.error).mock.calls.length).toBeGreaterThanOrEqual(2)

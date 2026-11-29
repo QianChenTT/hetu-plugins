@@ -1,11 +1,14 @@
 import path from 'node:path'
-import { definePlugin, type Plugin, type PluginContext, type UiNode } from '@hetu/sdk'
-import { type FakeCore, fakeCore, type FakeCoreOptions, FakeDrawer } from '@hetu/sdk/testing'
+import { definePlugin, type Plugin, type PluginContext } from '@hetu/sdk'
+import { type FakeCore, fakeCore, type FakeCoreOptions, FakeDrawer, type FakeFrame } from '@hetu/sdk/testing'
+import { Pane } from '../src/frame/pane.ts'
+import { shown } from '../../shared/shown.ts'
 import search from '../src/worker.ts'
 
 export const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
 
 const cores: FakeCore[] = []
+const pumps: ReturnType<typeof setInterval>[] = []
 
 // A fake core with a drawer, closed by close()
 export function core(options: Omit<FakeCoreOptions, 'manifest' | 'drawer'> = {}): { fake: FakeCore, drawer: FakeDrawer } {
@@ -16,6 +19,7 @@ export function core(options: Omit<FakeCoreOptions, 'manifest' | 'drawer'> = {})
 }
 
 export async function close(): Promise<void> {
+  for (const pump of pumps.splice(0)) clearInterval(pump)
   for (const made of cores.splice(0)) await made.close()
 }
 
@@ -40,55 +44,25 @@ export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.strin
 
 export const finds = (fake: FakeCore, text: string, paths: string[], ms?: number) => until(async () => same(await query(fake, text), paths), ms)
 
-// Every node of a tree, a list's rows and a node's children alike
-export function nodes(tree: UiNode | null): UiNode[] {
-  if (tree === null) return []
-  const kids = [...((tree as { children?: UiNode[] }).children ?? []), ...((tree as { rows?: UiNode[] }).rows ?? [])]
-  return [tree, ...kids.flatMap(nodes)]
-}
+// opened holds the note instance each open of the frame's answered, null when nothing opened
+export type Mounted = { frame: FakeFrame, pane: Pane, opened: (string | null)[] }
 
-export function instance(drawer: FakeDrawer): string {
-  return drawer.instances()[0]!.instance
-}
-
-export function view(drawer: FakeDrawer): UiNode | null {
-  return drawer.instances().length === 0 ? null : drawer.tree(instance(drawer))
-}
-
-function list(drawer: FakeDrawer): UiNode[] {
-  return (nodes(view(drawer)).find(node => node.kind === 'list') as { rows: UiNode[] } | undefined)?.rows ?? []
+// The view's frame loaded with a pane on it as the frame's script holds one, what the worker posts fed to it as it comes
+export async function mount(drawer: FakeDrawer): Promise<Mounted> {
+  await until(() => drawer.instances().length > 0)
+  const frame = drawer.mountFrame(drawer.instances().at(-1)!.instance)
+  const opened: (string | null)[] = []
+  const pane = new Pane({ post: data => void frame.post(data), open: path => void opened.push(frame.open(path)) })
+  let fed = 0
+  pumps.push(setInterval(() => {
+    while (fed < frame.received.length) pane.receive(frame.received[fed++])
+  }, 2))
+  pane.ready()
+  return { frame, pane, opened }
 }
 
 // The text each row shows
-export function rows(drawer: FakeDrawer): string[] {
-  return list(drawer).map(row => (row as { text: string }).text)
-}
-
-// The id of the row showing text, the node a click on it names
-export function row(drawer: FakeDrawer, text: string): string {
-  const found = list(drawer).find(at => (at as { text?: string }).text === text)
-  if (found === undefined) throw new Error(`no row ${text} in ${JSON.stringify(rows(drawer))}`)
-  return found.id
-}
-
-// What the row showing text carries for a drag or a click on it, the payload hetu opens as the human's
-export function payload(drawer: FakeDrawer, text: string): unknown {
-  return list(drawer).find(at => (at as { text?: string }).text === text)?.drag
-}
-
-// The status line's text, or null with none drawn
-export function status(drawer: FakeDrawer): string | null {
-  const found = nodes(view(drawer)).find(node => node.id === 'status')
-  return found === undefined ? null : (found as { text: string }).text
-}
-
-export function click(drawer: FakeDrawer, node: string): void {
-  drawer.emit({ topic: 'view.event', instance: instance(drawer), node, type: 'click' })
-}
-
-export function type(drawer: FakeDrawer, node: string, value: string): void {
-  drawer.emit({ topic: 'view.event', instance: instance(drawer), node, type: 'input', value })
-}
+export const rows = (pane: Pane): string[] => pane.paths.map(shown)
 
 // search with parts of its ctx swapped by change, for a test that needs a call to fail in a way the fake core can't make
 export function wrapped(change: (ctx: PluginContext) => Partial<PluginContext>): Plugin {
