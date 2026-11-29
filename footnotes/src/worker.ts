@@ -186,7 +186,7 @@ export class Footnotes {
         const copy = note === null ? null : await this.textOf(note.instance)
         const listed: Footnote[] = copy === null ? [] : footnotes(copy.text)
         if (note !== null && copy !== null) await this.mark(note.instance, copy)
-        this.frames.show(linesOf({ note: note?.path ?? null, footnotes: listed, highlighted: this.highlighted, status: this.status, keys: this.keys }))
+        await this.frames.show(linesOf({ note: note?.path ?? null, footnotes: listed, highlighted: this.highlighted, status: this.status, keys: this.keys }))
       } while (this.drawAgain)
     } finally {
       this.drawing = false

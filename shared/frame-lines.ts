@@ -27,37 +27,36 @@ export class FrameLines<Line> {
   start(): void {
     this.ctx.ui.on('view.opened', event => {
       // A frame still open from a run before takes this run's lines, one not loaded refuses them
-      this.send(event.instance)
+      void this.send(event.instance)
     })
     this.ctx.ui.on('view.closed', event => {
       this.instances.delete(event.instance)
     })
     this.ctx.ui.on('view.message', event => {
       if (!this.instances.has(event.instance)) return
-      if ((event.data as { type?: unknown } | null)?.type === 'ready') this.send(event.instance)
+      if ((event.data as { type?: unknown } | null)?.type === 'ready') void this.send(event.instance)
       else this.heard(event.data)
     })
   }
 
-  // Lines that are those already shown are not sent again
-  show(lines: readonly Line[]): void {
+  // Lines that are those already shown are not sent again. Done once hetu answered every post, so a caller that waits
+  // sends no faster than hetu takes them
+  async show(lines: readonly Line[]): Promise<void> {
     if (this.lines !== null && JSON.stringify(lines) === JSON.stringify(this.lines)) return
     this.lines = lines
-    for (const instance of this.instances.keys()) this.send(instance)
+    await Promise.all([...this.instances.keys()].map(instance => this.send(instance)))
   }
 
-  private send(instance: string, resends = 0): void {
+  private async send(instance: string, resends = 0): Promise<void> {
     const seq = ++this.seq
     this.instances.set(instance, seq)
+    if (this.lines === null) return
     // Every post of one send goes out before any of the next, so a frame gets the pieces in order
-    if (this.lines !== null) void this.deliver(instance, piecesOf(this.lines, seq), seq, resends)
-  }
-
-  private async deliver(instance: string, pieces: readonly unknown[], seq: number, resends: number): Promise<void> {
-    const posted = await Promise.all(pieces.map(piece => this.ctx.try(this.ctx.ui.views.post(instance, piece))))
+    const posted = await Promise.all(piecesOf(this.lines, seq).map(piece => this.ctx.try(this.ctx.ui.views.post(instance, piece))))
     const refused = posted.find(result => !result.ok)
     if (refused === undefined || refused.ok || NOT_LOADED.has(refused.refused.code) || resends >= RESENDS) return
-    await new Promise(resolve => setTimeout(resolve, RESEND_MS))
-    if (this.instances.get(instance) === seq) this.send(instance, resends + 1)
+    setTimeout(() => {
+      if (this.instances.get(instance) === seq) void this.send(instance, resends + 1)
+    }, RESEND_MS)
   }
 }
