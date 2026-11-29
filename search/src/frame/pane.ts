@@ -20,9 +20,10 @@ export class Pane {
   // This frame's queries are numbered under a name of its own, so no other frame's answer reads as one of its own
   private readonly run = runName()
   private asks = 0
-  // The number of the query sent last while it isn't answered, so no answer to an older one takes its words out of the
-  // box
-  private unanswered: string | null = null
+  // The number of the words in the box, null with none yet, and whether they wait for their answer, so no answer to an
+  // older one takes them out of the box
+  private ask: string | null = null
+  private waiting = false
 
   constructor(out: Out) {
     this.out = out
@@ -32,10 +33,12 @@ export class Pane {
     this.out.post({ type: 'ready' })
   }
 
-  // Whether the lines are new ones
+  // Whether there is something new to draw. Lines of a worker that was sent no words are those of one started again when
+  // this frame has some, so it is sent them and the lines shown stay until it answers
   receive(data: unknown): boolean {
     const lines = this.joiner.take(data)
     if (lines === null) return false
+    if (this.ask !== null && lines.some(line => line.kind === 'typed' && line.ask === null)) return !this.send(this.ask)
     this.status = null
     this.paths = lines.flatMap(line => (line.kind === 'note' ? [line.path] : []))
     for (const line of lines) {
@@ -48,17 +51,23 @@ export class Pane {
   // The words the lines answer, which are this box's own, or another view's or an earlier frame's once none of its own
   // wait
   private answered(text: string, ask: string | null): void {
-    if (this.unanswered !== null && this.unanswered !== ask) return
-    this.unanswered = null
+    if (this.waiting && this.ask !== ask) return
+    this.waiting = false
+    this.ask = ask
     this.typed = text
   }
 
-  // Whether the words were sent, which the status line says when they weren't
+  // Whether the words were sent
   type(text: string): boolean {
-    const ask = `${this.run}-${++this.asks}`
     this.typed = text
-    this.unanswered = ask
-    const sent = this.out.post({ type: 'query', text, ask })
+    return this.send(`${this.run}-${++this.asks}`)
+  }
+
+  // Sends the words in the box under that number, the status line saying so when they weren't sent
+  private send(ask: string): boolean {
+    this.ask = ask
+    this.waiting = true
+    const sent = this.out.post({ type: 'query', text: this.typed, ask })
     if (!sent) this.status = 'Too long to search for'
     return sent
   }
