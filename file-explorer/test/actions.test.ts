@@ -3,11 +3,12 @@ import { readFileSync } from 'node:fs'
 import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Explorer } from '../src/explorer.ts'
-import { keyOf, question } from '../src/frame/pane.ts'
+import { deleteWords, keyOf } from '../src/frame/pane.ts'
 import { click, close, core, manifest, type Mounted, QUICK_MS, row, rows, same, started, tick, until } from './helpers.ts'
 
 afterEach(close)
 
+const question = (path: string) => deleteWords(path, false).question
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
 // The plugin with every luoshu call it makes written down and a hook run just before a remove goes out
@@ -73,11 +74,23 @@ describe('creating a note', () => {
     await until(() => same(made.fake.stored('storage', 'open'), ['ideas']))
   })
 
+  it('opens the note made in front as the human\'s, on the press that made it', async () => {
+    const made = await started({ 'a.md': 'x' })
+    made.pane.creating()
+    made.frame.pressed()
+    made.pane.pressed()
+    name(made, 'b')
+    await until(() => made.opened.length > 0)
+    expect(made.drawer.isHuman(made.opened[0]!)).toBe(true)
+    expect(made.drawer.opened).toEqual([])
+    expect(made.fake.luoshu.read('b.md')).toBe('')
+  })
+
   it('says a name is taken and leaves that note and the name box as they were', async () => {
     const made = await started({ 'a.md': 'x' })
     made.pane.creating()
     name(made, 'a.md')
-    await until(() => made.pane.status === 'That name is taken')
+    await until(() => made.pane.boxLine === 'That name is taken')
     expect(made.fake.luoshu.read('a.md')).toBe('x')
     expect(value(made)).toBe('a.md')
   })
@@ -86,7 +99,7 @@ describe('creating a note', () => {
     const made = await started({ 'a.md': 'x' })
     made.pane.creating()
     name(made, '.obsidian/plugins/x')
-    await until(() => made.pane.status === 'Can’t create .obsidian/plugins/x.md: invalid')
+    await until(() => made.pane.boxLine === 'Can’t create .obsidian/plugins/x.md: invalid')
     expect(made.fake.luoshu.read('.obsidian/plugins/x.md')).toBeUndefined()
   })
 })
@@ -131,9 +144,9 @@ describe('renaming a note', () => {
     select(made, 'a')
     made.pane.renaming()
     name(made, 'b.md')
-    await until(() => made.pane.status === 'That name is taken')
+    await until(() => made.pane.boxLine === 'That name is taken')
     name(made, '.github/a.md')
-    await until(() => made.pane.status === 'Can’t move a.md to .github/a.md: invalid')
+    await until(() => made.pane.boxLine === 'Can’t move a.md to .github/a.md: invalid')
     expect([made.fake.luoshu.read('a.md'), made.fake.luoshu.read('b.md')]).toEqual(['x', 'y'])
   })
 
@@ -161,7 +174,7 @@ describe('renaming a note', () => {
 })
 
 describe('deleting a note', () => {
-  it('asks in the frame first, then moves the note to the recycle bin and selects the row in its place', async () => {
+  it('asks in the frame first, then moves the note to the recycle bin and leaves no row selected', async () => {
     const made = await started({ 'a.md': 'x', 'b.md': 'y' })
     ask(made, 'a')
     made.pane.cancel()
@@ -171,7 +184,8 @@ describe('deleting a note', () => {
     made.pane.confirm()
     await until(() => made.fake.luoshu.read('a.md') === undefined)
     await until(() => same(rows(made.pane), ['b']) && made.pane.mode.kind === 'none')
-    expect(made.pane.selected).toBe(row(made.pane, 'b'))
+    expect(made.pane.selected).toBeNull()
+    expect(made.pane.resting).toBe(row(made.pane, 'b'))
   })
 
   // A dialog a plugin draws must not pass for hetu's trusted window. Two notes of one name in two folders ask two
@@ -193,13 +207,13 @@ describe('deleting a note', () => {
     expect(question('a.md')).not.toMatch(/confirm|allow|hetu|security/i)
   })
 
-  it('says a refused create in the status line with the path as typed', async () => {
+  it('says a refused create beside its box with the path as typed', async () => {
     const own = JSON.parse(readFileSync(manifest, 'utf8')) as { capabilities: { type: string, paths?: string[] }[] }
     const capabilities = own.capabilities.map(item => (item.type === 'luoshu.write' ? { ...item, paths: ['a.md'] } : item))
     const made = await started({ 'a.md': '' }, core({ notes: { 'a.md': '' }, manifest: { ...own, capabilities } }))
     made.pane.creating()
     name(made, 'evil\u202egnp')
-    await until(() => made.pane.status === 'Can’t create evil\u202egnp.md: not-granted')
+    await until(() => made.pane.boxLine === 'Can’t create evil\u202egnp.md: not-granted')
   })
 
   it('leaves a note that changed between its read and its removal, says so and lists again', async () => {

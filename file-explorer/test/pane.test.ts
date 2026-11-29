@@ -1,19 +1,25 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { Pane, keyOf, labelOf, question, type Row } from '../src/frame/pane.ts'
+import { OPEN_GRACE_MS } from '../../hetu/core/api/ui-limits.ts'
+import { deleteWords, OPEN_WITHIN_MS, Pane, keyOf, labelOf, type Row } from '../src/frame/pane.ts'
 import { piecesOf, type ToWorker } from '../src/protocol.ts'
 import { shown } from '../../shared/shown.ts'
 import { treeOf } from '../src/tree.ts'
 
-// A pane with what it posts and opens written down, fed trees as the worker would send them
-function pane() {
+const question = (path: string) => deleteWords(path, false).question
+
+// A pane with what it posts and opens written down, fed trees as the worker would send them. clock.now is its time
+function pane(mac = false) {
+  const clock = { now: 0 }
   const posted: ToWorker[] = []
   const opened: string[] = []
-  const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path) })
+  const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path) }, { mac, now: () => clock.now })
   let seq = 0
   const feed = (paths: string[], open: string[] = []) => {
     for (const piece of piecesOf(treeOf([paths]), new Set(open), 'r1', ++seq)) made.receive(piece)
   }
-  return { pane: made, posted, opened, feed }
+  return { pane: made, posted, opened, feed, clock }
 }
 
 const text = (row: Row) => (row.kind === 'folder' ? `${row.open ? '▾' : '▸'} ${labelOf(row)}` : labelOf(row))
@@ -96,17 +102,62 @@ describe('the selected row', () => {
     expect(made.rows.indexOf(chosen(made)!)).toBe(2)
   })
 
-  it('moves to the row now in its place when its row went, and to none in an empty tree', () => {
+  it('moves to the row now in its place when its folder closed over it', () => {
+    const { pane: made, feed } = pane()
+    feed(['a/1.md', 'b.md', 'c.md'], ['a'])
+    made.select(at(made, '1'))
+    feed(['a/1.md', 'b.md', 'c.md'])
+    expect(text(chosen(made)!)).toBe('b')
+  })
+
+  // A second Delete or Rename would otherwise be about a note never picked
+  it('is none once its row went, the row now in its place kept for the keyboard', () => {
     const { pane: made, feed } = pane()
     feed(['a.md', 'b.md', 'c.md'])
     made.select(at(made, 'b'))
     feed(['a.md', 'c.md'])
-    expect(text(chosen(made)!)).toBe('c')
-    made.select(at(made, 'c'))
-    feed(['a.md'])
-    expect(text(chosen(made)!)).toBe('a')
-    feed([])
     expect(made.selected).toBeNull()
+    expect(made.resting).toBe(at(made, 'c'))
+    made.key('Delete')
+    made.key('F2')
+    made.key('Enter')
+    expect(made.mode).toEqual({ kind: 'none' })
+    made.key('ArrowDown')
+    expect(text(chosen(made)!)).toBe('c')
+    feed(['a.md'])
+    expect(made.resting).toBe(at(made, 'a'))
+    made.key('ArrowUp')
+    expect(text(chosen(made)!)).toBe('a')
+    expect(made.resting).toBeNull()
+    feed([])
+    expect([made.selected, made.resting]).toEqual([null, null])
+  })
+
+  it('keeps the keyboard on its place while more trees come, and lets it go on a row picked', () => {
+    const { pane: made, feed } = pane()
+    feed(['a.md', 'b.md', 'c.md', 'd.md'])
+    made.select(at(made, 'b'))
+    feed(['a.md', 'c.md', 'd.md'])
+    feed(['a.md', 'a2.md', 'c.md', 'd.md'])
+    expect(made.resting).toBe(at(made, 'c'))
+    feed(['a.md', 'a2.md', 'd.md'])
+    expect(made.resting).toBe(at(made, 'd'))
+    expect(made.selected).toBeNull()
+    made.select(at(made, 'a'))
+    expect(made.resting).toBeNull()
+  })
+
+  it('is the new path of a note renamed though the tree without its old row came before the answer', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['a.md', 'b.md'])
+    made.select(at(made, 'a'))
+    made.renaming()
+    made.typed('z')
+    made.submit()
+    feed(['b.md', 'z.md'])
+    made.receive({ type: 'answer', ask: (posted.at(-1) as { ask: number }).ask, ok: true, path: 'z.md' })
+    expect(text(chosen(made)!)).toBe('z')
+    expect(made.resting).toBeNull()
   })
 
   it('moves with the arrow keys, Home and End, staying in the rows', () => {
@@ -218,7 +269,7 @@ describe('naming a note', () => {
     const asked = posted.at(-1) as Extract<ToWorker, { type: 'create' }>
     expect(asked).toMatchObject({ type: 'create', path: 'ideas/first' })
     made.receive({ type: 'answer', ask: asked.ask, ok: false, text: 'That name is taken' })
-    expect(made.status).toBe('That name is taken')
+    expect([made.boxLine, made.status]).toEqual(['That name is taken', null])
     expect(made.mode).toEqual({ kind: 'create', value: 'ideas/first' })
     made.submit()
     const again = posted.at(-1) as Extract<ToWorker, { type: 'create' }>
@@ -321,6 +372,35 @@ describe('deleting a note', () => {
   it('words its question as the view\'s own, none of the trusted window\'s, naming the whole path', () => {
     expect(question('work/todo.md')).toBe('Move work/todo.md to the recycle bin?')
     expect(question('a.md')).not.toMatch(/confirm|allow|hetu|security/i)
+    expect(deleteWords('a.md', false).yes).toBe('Move to recycle bin')
+  })
+
+  it('names the Trash on macOS, where no recycle bin is', () => {
+    expect(deleteWords('work/todo.md', true)).toEqual({ question: 'Move work/todo.md to the Trash?', yes: 'Move to Trash' })
+  })
+
+  // The delete key of a Mac sends Backspace
+  it('asks on Backspace on macOS alone, never while a name is typed', () => {
+    const mac = pane(true)
+    mac.feed(['a.md'])
+    expect(mac.pane.key('Backspace')).toBe(true)
+    expect(mac.pane.mode).toEqual({ kind: 'none' })
+    mac.pane.select(at(mac.pane, 'a'))
+    expect(mac.pane.key('Backspace')).toBe(true)
+    expect(mac.pane.mode).toEqual({ kind: 'confirm', path: 'a.md' })
+    mac.pane.cancel()
+    for (const open of [() => mac.pane.creating(), () => mac.pane.renaming()]) {
+      open()
+      const { kind } = mac.pane.mode
+      expect(mac.pane.key('Backspace')).toBe(false)
+      expect(mac.pane.mode.kind).toBe(kind)
+      mac.pane.cancel()
+    }
+    const other = pane()
+    other.feed(['a.md'])
+    other.pane.select(at(other.pane, 'a'))
+    expect(other.pane.key('Backspace')).toBe(false)
+    expect(other.pane.mode).toEqual({ kind: 'none' })
   })
 })
 
@@ -334,9 +414,9 @@ describe('the status line', () => {
     made.typed('a')
     made.submit()
     made.receive({ type: 'answer', ask: (posted.at(-1) as { ask: number }).ask, ok: false, text: 'That name is taken' })
-    expect(made.status).toBe('That name is taken')
+    expect([made.boxLine, made.status]).toEqual(['That name is taken', 'Listing refused: throttled'])
     made.cancel()
-    expect(made.status).toBe('Listing refused: throttled')
+    expect([made.boxLine, made.status]).toEqual([null, 'Listing refused: throttled'])
     made.receive({ type: 'status', text: null })
     expect(made.status).toBeNull()
   })
@@ -482,5 +562,89 @@ describe('what can go astray between the worker and the frame', () => {
     made.typed('x\ufffdy/new')
     made.submit()
     expect(posted.at(-1)).toMatchObject({ type: 'create', path: `x${RLO}y/new` })
+  })
+})
+
+describe('a note just made', () => {
+  // Create asked by the human's press, then answered after ms
+  function made(ms: number, meanwhile: (of: ReturnType<typeof pane>) => void = () => {}, kind: 'create' | 'rename' = 'create') {
+    const of = pane()
+    of.feed(['a.md'])
+    of.pane.select(at(of.pane, 'a'))
+    if (kind === 'create') of.pane.creating()
+    else of.pane.renaming()
+    of.pane.typed('n')
+    of.clock.now = 10_000
+    of.pane.pressed()
+    of.pane.submit()
+    const { ask } = of.posted.at(-1) as { ask: number }
+    of.clock.now += ms
+    meanwhile(of)
+    of.pane.receive({ type: 'answer', ask, ok: true, path: 'n.md' })
+    return of
+  }
+
+  it('is opened while the press that made it is worth an open, and selected', () => {
+    const { pane: after, opened } = made(OPEN_WITHIN_MS)
+    expect(opened).toEqual(['n.md'])
+    expect(after.selected).toBe('note:n.md')
+    expect(after.mode).toEqual({ kind: 'none' })
+  })
+
+  // hetu would open it in the background as the plugin's
+  it('stays selected with nothing opened once the press is worth none', () => {
+    const { pane: after, opened } = made(OPEN_WITHIN_MS + 1)
+    expect(opened).toEqual([])
+    expect(after.selected).toBe('note:n.md')
+    expect(OPEN_WITHIN_MS).toBeLessThan(OPEN_GRACE_MS)
+  })
+
+  it.each<[string, (of: ReturnType<typeof pane>) => void]>([
+    ['pressed again', of => of.pane.pressed()],
+    ['opened another note', of => {
+      of.pane.pressed()
+      of.pane.activate(at(of.pane, 'a'))
+      of.opened.length = 0
+    }],
+    ['left the frame', of => of.pane.left()],
+    ['closed the box', of => of.pane.cancel()],
+  ])('is not opened when the human has %s meanwhile', (_, meanwhile) => {
+    expect(made(10, meanwhile).opened).toEqual([])
+  })
+
+  it('counts the press from its release, as hetu does', () => {
+    const { opened } = made(OPEN_WITHIN_MS + 100, of => {
+      of.clock.now -= OPEN_WITHIN_MS
+      of.pane.released()
+      of.clock.now += OPEN_WITHIN_MS
+    })
+    expect(opened).toEqual(['n.md'])
+  })
+
+  it('is not opened with no press behind it or for a rename', () => {
+    const { pane: plain, posted, opened, feed } = pane()
+    feed([])
+    plain.creating()
+    plain.typed('n')
+    plain.submit()
+    plain.receive({ type: 'answer', ask: (posted.at(-1) as { ask: number }).ask, ok: true, path: 'n.md' })
+    expect(opened).toEqual([])
+    expect(made(10, () => {}, 'rename').opened).toEqual([])
+  })
+})
+
+describe("the frame's page", () => {
+  const page = readFileSync(path.join(import.meta.dirname, '..', 'src', 'frame', 'files.html'), 'utf8')
+  const at = (id: string) => page.indexOf(`id="${id}"`)
+
+  it('puts the name box\'s line right after its bar, above the rows', () => {
+    expect(at('boxline')).toBeGreaterThan(at('cancel'))
+    expect(at('boxline')).toBeLessThan(at('tree'))
+    expect(at('status')).toBeGreaterThan(at('tree'))
+  })
+
+  it('holds a button that makes the note, before Cancel', () => {
+    expect(at('submit')).toBeGreaterThan(at('name'))
+    expect(at('submit')).toBeLessThan(at('cancel'))
   })
 })
