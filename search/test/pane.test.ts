@@ -11,7 +11,7 @@ function pane() {
   let seq = 0
   const feed = (typed: string, paths: string[], status: string | null = null, ask: string | null = 'another-1') => {
     const lines: Line[] = [{ kind: 'typed', text: typed, ask }, ...(status === null ? [] : [{ kind: 'status' as const, text: status }]), ...paths.map(path => ({ kind: 'note' as const, path }))]
-    for (const piece of piecesOf(lines, ++seq)) made.receive(piece)
+    return piecesOf(lines, ++seq).map(piece => made.receive(piece)).at(-1)
   }
   // The number the pane gave the words it sent last
   const asked = () => (posted.at(-1) as { ask: string }).ask
@@ -69,6 +69,45 @@ describe('the words typed', () => {
     expect(one.asked()).not.toBe(other.asked())
     one.feed('b', [], null, other.asked())
     expect(one.pane.typed).toBe('a')
+  })
+
+  // A worker started again has no words and no number of any frame's until one sends them
+  it('stay with what they found when the worker starts again and are sent to it under the same number', () => {
+    const { pane: made, posted, feed, asked } = pane()
+    made.type('fox')
+    const ask = asked()
+    feed('fox', ['a.md'], '1 note', ask)
+    posted.length = 0
+    expect(feed('', [], null, null)).toBe(false)
+    expect(made).toMatchObject({ typed: 'fox', paths: ['a.md'], status: '1 note' })
+    expect(posted).toEqual([{ type: 'query', text: 'fox', ask }])
+    feed('fox', ['b.md'], '1 note', ask)
+    expect(made.paths).toEqual(['b.md'])
+    feed('heron', [])
+    expect(made.typed).toBe('heron')
+  })
+
+  it('are sent again when the worker they were sent to stopped before it answered', () => {
+    const { pane: made, posted, feed, asked } = pane()
+    made.type('fox')
+    const ask = asked()
+    feed('', [], null, null)
+    expect(made.typed).toBe('fox')
+    expect(posted).toEqual([{ type: 'query', text: 'fox', ask }, { type: 'query', text: 'fox', ask }])
+  })
+
+  it('taken from another view are sent under its number, so two views send a worker started again the same', () => {
+    const { posted, feed } = pane()
+    feed('heron', ['h.md'], '1 note', 'another-4')
+    feed('', [], null, null)
+    expect(posted).toEqual([{ type: 'query', text: 'heron', ask: 'another-4' }])
+  })
+
+  it('are none in a frame where none were, whose lines are taken from a worker with none', () => {
+    const { pane: made, posted, feed } = pane()
+    expect(feed('', [], null, null)).toBe(true)
+    expect(made.typed).toBe('')
+    expect(posted).toEqual([])
   })
 
   it('stay in the box with the status line saying so when they are too long to send', () => {

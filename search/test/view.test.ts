@@ -154,6 +154,24 @@ describe('the view', () => {
     expect(pane.status).toBe('50 notes')
   })
 
+  it('keeps the words typed and finds them again when its worker starts again under an open frame', async () => {
+    const { fake, drawer } = core({ notes: { 'a.md': 'fox' } })
+    await fake.start(search)
+    const first = await mount(drawer)
+    await finds(fake, 'fox', ['a.md'])
+    first.pane.type('fox')
+    await until(() => same(rows(first.pane), ['a.md']))
+    await fake.stop()
+    await fake.start(search)
+    // The page stays, its pane's messages going to the worker of the new run
+    const { frame } = await mount(drawer, first)
+    await until(() => frame.received.length >= 2)
+    await tick(30)
+    expect(first.pane.typed).toBe('fox')
+    expect(rows(first.pane)).toEqual(['a.md'])
+    expect((frame.received.at(-1) as { lines: unknown[] }).lines).toEqual([{ kind: 'typed', text: 'fox', ask: expect.any(String) }, { kind: 'status', text: '1 note' }, { kind: 'note', path: 'a.md' }])
+  })
+
   it('answers each query under its number, the same words typed again too', async () => {
     const { fake, drawer } = core({ notes: { 'a.md': 'fox' } })
     await fake.start(search)

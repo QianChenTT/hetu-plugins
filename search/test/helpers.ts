@@ -45,20 +45,26 @@ export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.strin
 export const finds = (fake: FakeCore, text: string, paths: string[], ms?: number) => until(async () => same(await query(fake, text), paths), ms)
 
 // opened holds the note instance each open of the frame's answered, null when nothing opened
-export type Mounted = { frame: FakeFrame, pane: Pane, opened: (string | null)[] }
+// link is the frame the pane posts to now
+export type Mounted = { frame: FakeFrame, pane: Pane, opened: (string | null)[], link: { frame: FakeFrame } }
 
 // The view's frame loaded with a pane on it as the frame's script holds one, what the worker posts fed to it as it comes
-export async function mount(drawer: FakeDrawer): Promise<Mounted> {
+// With kept, its page and pane still open under a worker started again, told to the worker as opened
+export async function mount(drawer: FakeDrawer, kept?: Mounted): Promise<Mounted> {
   await until(() => drawer.instances().length > 0)
-  const frame = drawer.mountFrame(drawer.instances().at(-1)!.instance)
-  const opened: (string | null)[] = []
-  const pane = new Pane({ post: data => frame.post(data), open: path => void opened.push(frame.open(path)) })
+  const { instance, view } = drawer.instances().at(-1)!
+  const frame = drawer.mountFrame(instance)
+  const opened = kept?.opened ?? []
+  const link = kept?.link ?? { frame }
+  link.frame = frame
+  const pane = kept?.pane ?? new Pane({ post: data => link.frame.post(data), open: path => void opened.push(link.frame.open(path)) })
   let fed = 0
   pumps.push(setInterval(() => {
     while (fed < frame.received.length) pane.receive(frame.received[fed++])
   }, 2))
-  pane.ready()
-  return { frame, pane, opened }
+  if (kept === undefined) pane.ready()
+  else drawer.emit({ topic: 'view.opened', instance, view })
+  return { frame, pane, opened, link }
 }
 
 // The text each row shows
