@@ -297,3 +297,89 @@ describe("a callout's title", () => {
     expect(widgets(hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart, new Set(['quote'])).flatMap(element => element.marks))).toEqual([])
   })
 })
+
+// The text with every hidden range taken out, as the editor draws it, and each stretch styled as a link
+function drawn(text: string): { visible: string, links: string[] } {
+  const marks = marksOf(text)
+  let visible = ''
+  for (let at = 0; at < text.length; at++) if (!hides(marks).some(mark => mark.from <= at && at < (mark as { to: number }).to)) visible += text[at]
+  return { visible, links: marks.flatMap(mark => (mark.kind === 'mark' && mark.style === 'link' ? [text.slice(mark.from, mark.to)] : [])) }
+}
+
+describe('a wikilink', () => {
+  it('hides both brackets at each end as one marker and styles the whole as a link', () => {
+    expect(sorted(marksOf('[[note]]'))).toEqual([
+      { kind: 'hide', from: 0, to: 2, group: 'g0WikiLink', edge: 'open' },
+      { kind: 'mark', from: 0, to: 8, style: 'link' },
+      { kind: 'hide', from: 6, to: 8, group: 'g0WikiLink', edge: 'close' },
+    ])
+  })
+
+  it('shows an alias alone, the target and its | hidden with the brackets that open it', () => {
+    expect(sorted(marksOf('[[dir/note|the note]]'))).toEqual([
+      { kind: 'hide', from: 0, to: 11, group: 'g0WikiLink', edge: 'open' },
+      { kind: 'mark', from: 0, to: 21, style: 'link' },
+      { kind: 'hide', from: 19, to: 21, group: 'g0WikiLink', edge: 'close' },
+    ])
+  })
+
+  it.each([
+    ['a heading', 'see [[note#part one]] now', 'see note#part one now', ['[[note#part one]]']],
+    ['a second | in the alias', '[[a|b|c]]', 'b|c', ['[[a|b|c]]']],
+    ['two on a line', '[[a_b]] and [[c_d|e]]', 'a_b and e', ['[[a_b]]', '[[c_d|e]]']],
+    ['bold in its alias', '[[a|b **c**]]', 'b c', ['[[a|b **c**]]']],
+    ['an empty alias, which would leave nothing to see', '[[a|]]', 'a|', ['[[a|]]']],
+    ['an alias of spaces', '[[a| ]]', 'a| ', ['[[a| ]]']],
+    ['parentheses after it', '[[a]](u)', 'a(u)', ['[[a]]']],
+    ['brackets around it, which stay text', '[ask [[a|b]] about it]', '[ask b about it]', ['[[a|b]]']],
+    ['bold around it inside brackets', '[x **[[a]]**]', '[x a]', ['[[a]]']],
+  ])('is drawn with %s', (_, text, visible, links) => {
+    expect(drawn(text)).toEqual({ visible, links })
+  })
+
+  it('hides the | a table writes escaped with the target', () => {
+    expect(drawn('| t |\n|---|\n| [[a\\|b]] |').visible).toBe('| t |\n|---|\n| b |')
+  })
+
+  it.each([
+    ['in inline code', '`[[a|b]]`', '[[a|b]]'],
+    ['with its first bracket escaped', '\\[[a]]', '[a]'],
+    ['of spaces', '[[ ]]', '[ ]'],
+    ['across lines', '[[a\nb]]', '[a\nb]'],
+  ])('is none %s', (_, text, visible) => {
+    expect(marksOf(text).some(mark => mark.group?.endsWith('WikiLink'))).toBe(false)
+    expect(drawn(text).visible).toBe(visible)
+  })
+
+  it('shows its markdown while links are unticked', () => {
+    const state = stateOf('[[a|b]]')
+    const marks = hiddenMarks(state, [{ from: 0, to: 7 }], byStart, new Set(['link'])).flatMap(element => element.marks)
+    expect(marks).toEqual([{ kind: 'mark', from: 0, to: 7, style: 'link' }])
+  })
+
+  it('leaves a link of brackets and a target as it was', () => {
+    expect(drawn('[a](u) [b]')).toEqual({ visible: 'a b', links: ['[a](u)', '[b]'] })
+  })
+})
+
+describe('a footnote', () => {
+  it.each([
+    ['a reference', 'x[^1]'],
+    ['a named one', 'x[^my-note] y'],
+    ['two side by side', 'x[^1][^2]'],
+    ['two with a comma between', 'x[^1],[^2]'],
+    ['one after a !', 'wow![^1]'],
+    ['a definition', '[^1]: some text'],
+    ['a definition of one word', '[^1]: word'],
+    ['a definition of one URL', '[^1]: https://x.example'],
+    ['a reference in brackets', '[see [^1] there]'],
+  ])('is drawn as no link and hides nothing: %s', (_, text) => {
+    expect(drawn(text)).toEqual({ visible: text, links: [] })
+  })
+
+  it('keeps an image whose words start with ^ an image and other links links', () => {
+    expect(drawn('![^a](u)').visible).toBe('^a')
+    expect(drawn('[^a b]').links).toEqual(['[^a b]'])
+    expect(drawn('[a]: u').visible).toBe('[a] u')
+  })
+})
