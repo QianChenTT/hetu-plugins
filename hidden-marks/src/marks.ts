@@ -32,10 +32,56 @@ const Highlight: MarkdownConfig = {
   ],
 }
 
-// The markdown the editor parses notes with, GFM and its extensions and ==highlight==, as a bare parser: the editor's
+// [[target]] and [[target|alias]] on one line, as Obsidian writes them and the links plugin reads them
+const WIKILINK = /^\[\[([^[\]\n]+)\]\]/
+// [^id], as the footnotes plugin reads one
+const FOOTNOTE = /^\[\^[^[\]\s]+\]/
+
+// Wikilinks and footnotes' references as nodes of their own, whose brackets Lezer would read as links
+const Obsidian: MarkdownConfig = {
+  defineNodes: [{ name: 'WikiLink' }, { name: 'WikiLinkMark' }, { name: 'FootnoteReference' }],
+  parseInline: [
+    {
+      name: 'WikiLink',
+      // The marks are the brackets, the first with the target before an alias. A table writes the | between them as \|,
+      // so its \ goes with the target. What shows is parsed, so a run in it is drawn and the format keys find it
+      parse(cx, next, pos) {
+        if (next !== 91 || cx.char(pos + 1) !== 91) return -1
+        const inner = WIKILINK.exec(cx.slice(pos, cx.end))?.[1]
+        if (inner === undefined) return -1
+        const bar = inner.indexOf('|')
+        if (inner.slice(0, bar < 0 ? undefined : bar).trim() === '') return -1
+        // An alias of nothing would leave nothing to see
+        const at = bar < 0 || inner.slice(bar + 1).trim() === '' ? 0 : bar + 1
+        const from = pos + 2 + at
+        const to = pos + 2 + inner.length
+        return cx.addElement(cx.elt('WikiLink', pos, to + 2, [
+          cx.elt('WikiLinkMark', pos, from), ...cx.parser.parseInline(inner.slice(at), from), cx.elt('WikiLinkMark', to, to + 2),
+        ]))
+      },
+      before: 'Link',
+    },
+    {
+      name: 'FootnoteReference',
+      // A ! before one is text, not an image's, but for ![^words](url)
+      parse(cx, next, pos) {
+        const from = next === 33 ? pos + 1 : pos
+        if (cx.char(from) !== 91 || cx.char(from + 1) !== 94) return -1
+        const found = FOOTNOTE.exec(cx.slice(from, cx.end))
+        if (found === null) return -1
+        const to = from + found[0].length
+        if (from > pos && cx.char(to) === 40) return -1
+        return cx.addElement(cx.elt('FootnoteReference', from, to))
+      },
+      before: 'Link',
+    },
+  ],
+}
+
+// The markdown the editor parses notes with, GFM and its extensions, ==highlight==, wikilinks and footnotes, as a bare parser: the editor's
 // keys, completions and the HTML it reads inside a note are the page's and never reach a mark
 export function markdownSupport(): Extension {
-  return new LanguageSupport(new Language(defineLanguageFacet(), parser.configure([GFM, Subscript, Superscript, Emoji, Highlight]), [], 'markdown'))
+  return new LanguageSupport(new Language(defineLanguageFacet(), parser.configure([GFM, Subscript, Superscript, Emoji, Highlight, Obsidian]), [], 'markdown'))
 }
 
 const inlineStyles: Readonly<Record<string, MarkStyle>> = Object.freeze({
@@ -45,10 +91,11 @@ const inlineStyles: Readonly<Record<string, MarkStyle>> = Object.freeze({
   Highlight: 'highlight',
   InlineCode: 'code',
   Link: 'link',
+  WikiLink: 'link',
 })
 
 // Markers hidden whole, each one of the element its parent is
-const hiddenNodes = new Set(['EmphasisMark', 'StrikethroughMark', 'HighlightMark', 'LinkMark', 'CodeInfo', 'LinkTitle', 'CodeMark'])
+const hiddenNodes = new Set(['EmphasisMark', 'StrikethroughMark', 'HighlightMark', 'LinkMark', 'CodeInfo', 'LinkTitle', 'CodeMark', 'WikiLinkMark'])
 
 // A callout's marker as Obsidian writes it at the start of a quote: [!type], a fold sign - or + and the spaces before
 // the title, which stays visible. A ( or [ right after it makes it a link
@@ -81,10 +128,23 @@ function quoteOf(node: SyntaxNode): SyntaxNode {
 // The elements whose markdown the human may choose to show in the plugin's settings, by the node each is
 const kindOf: Readonly<Record<string, string>> = Object.freeze({
   StrongEmphasis: 'bold', Emphasis: 'italic', Strikethrough: 'strike', InlineCode: 'code', Highlight: 'highlight', ListItem: 'bullet',
-  Blockquote: 'quote', HorizontalRule: 'rule', Link: 'link', Image: 'link', FencedCode: 'fence',
+  Blockquote: 'quote', HorizontalRule: 'rule', Link: 'link', WikiLink: 'link', Image: 'link', FencedCode: 'fence',
 })
 export const elementKinds = Object.freeze(['bold', 'italic', 'strike', 'code', 'highlight', 'heading', 'bullet', 'quote', 'rule', 'link', 'fence'] as const)
 export type ElementKind = typeof elementKinds[number]
+
+// What Lezer reads as a link and isn't one: brackets around a wikilink or a footnote's reference, which close a link as
+// a link in it would, and a footnote's definition of one word
+function noLink(node: SyntaxNode, text: (from: number, to: number) => string): boolean {
+  if (node.name === 'LinkReference') return text(node.from, node.from + 2) === '[^'
+  if (node.name !== 'Link') return false
+  let found = false
+  node.cursor().iterate(({ name }) => {
+    found ||= name === 'WikiLink' || name === 'FootnoteReference'
+    return !found
+  })
+  return found
+}
 
 // The elements in the ranges given, each element's hidden markers in the group groupOf names. An element of a kind in
 // shown keeps its style and hides nothing
@@ -106,8 +166,9 @@ export function hiddenMarks(
     if (group === undefined) groups.set(key, group = groupOf({ name: owner.name, from: owner.from, to: owner.to }))
     return group
   }
+  const text = (from: number, to: number) => state.doc.sliceString(from, to)
   const hide = (owner: SyntaxNode, from: number, to: number, edge?: 'open' | 'close') => {
-    if (to <= from || showing(owner)) return
+    if (to <= from || showing(owner) || noLink(owner, text)) return
     const group = groupFor(owner)
     elementOf(owner).marks.push(edge === undefined ? { kind: 'hide', from, to, group } : { kind: 'hide', from, to, group, edge })
   }
@@ -117,7 +178,6 @@ export function hiddenMarks(
   const line = (owner: SyntaxNode, at: number, style: LineStyle) => {
     elementOf(owner).marks.push({ kind: 'line', from: state.doc.lineAt(at).from, style, group: groupFor(owner) })
   }
-  const text = (from: number, to: number) => state.doc.sliceString(from, to)
   // A callout's [!type] after the quote's first quote marker: where it starts and ends, with its fold sign and the
   // spaces before the title, its type and whether a title follows. Null for a quote that is no callout. The parser reads [!type] as a
   // link, which is left unmarked
@@ -156,7 +216,7 @@ export function hiddenMarks(
           if (anchor !== null) hide(node, node.to - anchor[0].length, node.to, 'close')
         }
         const style = inlineStyles[name]
-        if (style !== undefined && node.to > node.from) elementOf(node).marks.push({ kind: 'mark', from: node.from, to: node.to, style })
+        if (style !== undefined && node.to > node.from && !noLink(node, text)) elementOf(node).marks.push({ kind: 'mark', from: node.from, to: node.to, style })
         if (hiddenNodes.has(name)) return void hide(parent, node.from, node.to, name === 'CodeInfo' ? 'open' : edgeAt(parent, node.from))
         switch (name) {
           case 'HeaderMark': {
