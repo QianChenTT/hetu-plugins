@@ -1,5 +1,5 @@
 import { connect, type FrameView } from '@hetu/sdk/frame'
-import { dragNotes } from '../../../shared/drag.ts'
+import { followNotes, noteRow } from '../../../shared/note-rows.ts'
 import { followTheme, syncChildren } from '../../../shared/page.ts'
 import { shown } from '../../../shared/shown.ts'
 import type { Line } from '../protocol.ts'
@@ -9,8 +9,6 @@ import { Pane } from './pane.ts'
 // kept by its list and path so it keeps its focus across lines. Text only, so nothing a note holds is read as markup
 
 type Note = Extract<Line, { kind: 'note' }>
-
-const pathOf = (event: Event) => ((event.target as Element | null)?.closest('.note') as HTMLElement | null)?.dataset.hetuNote
 
 function made<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
@@ -25,15 +23,12 @@ function start(view: FrameView): void {
   let rows = new Map<string, HTMLElement>()
 
   function row(line: Note): HTMLElement {
-    const button = made('button', 'note', line.text)
-    button.type = 'button'
-    button.title = shown(line.path)
-    button.dataset.hetuNote = line.path
-    button.draggable = true
-    return button
+    const node = noteRow(line.path, line.text)
+    node.title = shown(line.path)
+    return node
   }
 
-  const drags = dragNotes(view, list, pathOf)
+  const drags = followNotes(view, list, path => pane.activate(path))
 
   function draw(): void {
     const next = new Map<string, HTMLElement>()
@@ -48,16 +43,6 @@ function start(view: FrameView): void {
     syncChildren(list, children)
     drags.again()
   }
-
-  list.addEventListener('click', event => {
-    const path = pathOf(event)
-    if (path !== undefined) pane.activate(path)
-  })
-  // hetu counts Enter with no modifier, once as it goes down, as the human's press, so a held one or one with a
-  // modifier opens nothing
-  list.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && (event.repeat || event.ctrlKey || event.metaKey || event.altKey)) event.preventDefault()
-  })
 
   followTheme(view)
   view.onMessage(data => {
