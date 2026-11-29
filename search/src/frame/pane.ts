@@ -1,4 +1,5 @@
 import { Joiner } from '../../../shared/lines.ts'
+import { runName } from '../../../shared/run.ts'
 import { lineOf, type ToWorker } from '../protocol.ts'
 
 // What the pane does outside itself: a message to the worker, a note opened in front as the human's
@@ -15,7 +16,11 @@ export class Pane {
   paths: readonly string[] = []
   private readonly out: Out
   private readonly joiner = new Joiner(lineOf)
-  // The words sent last and not yet answered, which no answer to older ones takes out of the box
+  // This frame's queries are numbered under a name of its own, so no other frame's answer reads as one of its own
+  private readonly run = runName()
+  private asks = 0
+  // The number of the query sent last while it isn't answered, so no answer to an older one takes its words out of the
+  // box
   private unanswered: string | null = null
 
   constructor(out: Out) {
@@ -34,23 +39,24 @@ export class Pane {
     this.paths = lines.flatMap(line => (line.kind === 'note' ? [line.path] : []))
     for (const line of lines) {
       if (line.kind === 'status') this.status = line.text
-      else if (line.kind === 'typed') this.answered(line.text)
+      else if (line.kind === 'typed') this.answered(line.text, line.ask)
     }
     return true
   }
 
   // The words the lines answer, which are this box's own, or another view's or an earlier frame's once none of its own
   // wait
-  private answered(text: string): void {
-    if (this.unanswered !== null && this.unanswered !== text) return
+  private answered(text: string, ask: string | null): void {
+    if (this.unanswered !== null && this.unanswered !== ask) return
     this.unanswered = null
     this.typed = text
   }
 
   type(text: string): void {
+    const ask = `${this.run}-${++this.asks}`
     this.typed = text
-    this.unanswered = text
-    this.out.post({ type: 'query', text })
+    this.unanswered = ask
+    this.out.post({ type: 'query', text, ask })
   }
 
   // A click on a result or Enter on it. A note in no row opens nothing

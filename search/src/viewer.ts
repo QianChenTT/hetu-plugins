@@ -12,6 +12,7 @@ export class Viewer {
   private readonly search: (text: string) => string[]
   private readonly frames: FrameLines<Line>
   private typed = ''
+  private ask: string | null = null
   private drawing = false
   private drawAgain = false
 
@@ -32,9 +33,10 @@ export class Viewer {
   }
 
   private queried(data: unknown): void {
-    const text = queryOf(data)
-    if (text === null) return
-    this.typed = text.slice(0, MAX_TEXT)
+    const query = queryOf(data)
+    if (query === null) return
+    this.typed = query.text.slice(0, MAX_TEXT)
+    this.ask = query.ask
     this.draw()
   }
 
@@ -48,7 +50,7 @@ export class Viewer {
     try {
       do {
         this.drawAgain = false
-        await this.frames.show(linesOf(this.typed, this.search(this.typed)))
+        await this.frames.show(linesOf(this.typed, this.ask, this.search(this.typed)))
       } while (this.drawAgain)
     } finally {
       this.drawing = false

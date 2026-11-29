@@ -13,11 +13,11 @@ export function counted(typed: string, total: number): string | null {
   return total === 1 ? '1 note' : `${total} notes`
 }
 
-// The words typed, the status line and each note found, up to MAX_ROWS
-export function linesOf(typed: string, hits: readonly string[]): Line[] {
+// The words typed with their number, the status line and each note found, up to MAX_ROWS
+export function linesOf(typed: string, ask: string | null, hits: readonly string[]): Line[] {
   const status = counted(typed, hits.length)
   return [
-    { kind: 'typed', text: typed },
+    { kind: 'typed', text: typed, ask },
     ...(status === null ? [] : [{ kind: 'status' as const, text: status }]),
     ...hits.slice(0, MAX_ROWS).map(path => ({ kind: 'note' as const, path })),
   ]
