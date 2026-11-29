@@ -98,6 +98,62 @@ describe("the lines sent to a view's frames", () => {
     expect(sent(frame)).toEqual([['a'], ['c']])
   })
 
+  // Every post refused, the first and each of the three again
+  async function givenUp(drawer: FakeDrawer, sender: FrameLines<string>, lines: string[]): Promise<void> {
+    const posts = () => drawer.calls.filter(verb => verb === 'view.post').length
+    const from = posts()
+    for (let refused = 0; refused < 4; refused++) {
+      drawer.refuseNext('view.post', 'throttled')
+      if (refused === 0) void sender.show(lines)
+      await until(() => posts() === from + refused + 1)
+    }
+    await tick(700)
+    expect(posts()).toBe(from + 4)
+  }
+
+  it('given up on go again when they are shown again, the same ones, and then no more', async () => {
+    const { drawer, instance, sender } = await started()
+    const frame = drawer.mountFrame(instance)
+    await givenUp(drawer, sender, ['a'])
+    expect(sent(frame)).toEqual([])
+    void sender.show(['a'])
+    await until(() => sent(frame).length === 1)
+    void sender.show(['a'])
+    await tick(30)
+    expect(sent(frame)).toEqual([['a']])
+  })
+
+  it('given up on go again when the view shows, and a view that has its lines is sent none', async () => {
+    const { drawer, instance, sender } = await started()
+    const frame = drawer.mountFrame(instance)
+    const shows = async () => {
+      drawer.emit({ topic: 'view.shown', instance, width: 100, height: 100 })
+      await tick(30)
+    }
+    void sender.show(['a'])
+    await until(() => sent(frame).length === 1)
+    await shows()
+    expect(sent(frame)).toEqual([['a']])
+    await givenUp(drawer, sender, ['b'])
+    await shows()
+    expect(sent(frame)).toEqual([['a'], ['b']])
+    await shows()
+    expect(sent(frame)).toEqual([['a'], ['b']])
+  })
+
+  it('given up on go nowhere once their view is closed', async () => {
+    const { drawer, instance, sender } = await started()
+    drawer.mountFrame(instance)
+    await givenUp(drawer, sender, ['a'])
+    drawer.emit({ topic: 'view.closed', instance })
+    await tick(20)
+    const posts = drawer.calls.length
+    void sender.show(['a'])
+    drawer.emit({ topic: 'view.shown', instance, width: 100, height: 100 })
+    await tick(30)
+    expect(drawer.calls).toHaveLength(posts)
+  })
+
   it('are done showing once hetu answered, so a caller that waits sends no faster than hetu takes them', async () => {
     const { drawer, instance, sender } = await started()
     drawer.mountFrame(instance)
