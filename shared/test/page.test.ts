@@ -1,11 +1,89 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FrameInbox, MAX_FRAME_MESSAGE } from '../../hetu/core/api/ui-limits.ts'
-import { poster } from '../page.ts'
+import { keepFocus, neighbour, poster } from '../page.ts'
 
 // Whether hetu takes the message from a frame, as JSON text
 const taken = (data: unknown) => new FrameInbox(Date.now).take(JSON.stringify(data)).ok
+
+afterEach(() => void vi.unstubAllGlobals())
+
+describe('the neighbour of a row gone', () => {
+  it.each<[string, string[], string | null]>([
+    ['the row itself while it is there', ['a', 'b', 'c'], 'b'],
+    ['itself wherever it went', ['c', 'a', 'b'], 'b'],
+    ['the row now in its place', ['a', 'c'], 'c'],
+    ['the last when its place is past the end', ['a'], 'a'],
+    ['none with no row left', [], null],
+  ])('is %s', (_, after, place) => {
+    expect(neighbour('b', ['a', 'b', 'c'], after)).toBe(place)
+  })
+})
+
+describe('the focus of a list across a draw', () => {
+  // A page of rows whose focus the test holds, as the browser gives body the focus of an element taken out
+  function page(hasFocus = true) {
+    const body = { focus: () => {} } as HTMLElement
+    const doc = { activeElement: body, body, hasFocus: () => hasFocus }
+    vi.stubGlobal('document', doc)
+    const focused: string[] = []
+    const row = (name: string) => {
+      const made = {
+        focus: () => {
+          focused.push(name)
+          doc.activeElement = made as HTMLElement
+        },
+      } as HTMLElement
+      return made
+    }
+    const before = new Map(['a', 'b', 'c'].map(name => [name, row(name)]))
+    const draws = (after: Map<string, HTMLElement>) => () => {
+      if (![...after.values()].includes(doc.activeElement)) doc.activeElement = body
+      return after
+    }
+    return { doc, focused, before, row, draws }
+  }
+  const without = (rows: Map<string, HTMLElement>, gone: string) => new Map([...rows].filter(([key]) => key !== gone))
+
+  it("goes to the neighbour when the focused row goes, as place says", () => {
+    const { doc, focused, before, draws } = page()
+    doc.activeElement = before.get('b')!
+    const asked: unknown[] = []
+    keepFocus(before, draws(without(before, 'b')), (key, was, now) => {
+      asked.push([key, was, now])
+      return 'c'
+    })
+    expect(asked).toEqual([['b', ['a', 'b', 'c'], ['a', 'c']]])
+    expect(focused).toEqual(['c'])
+  })
+
+  it('is left alone while its row is there', () => {
+    const { doc, focused, before, draws } = page()
+    doc.activeElement = before.get('b')!
+    keepFocus(before, draws(without(before, 'a')), key => key)
+    expect(focused).toEqual([])
+    expect(doc.activeElement).toBe(before.get('b'))
+  })
+
+  it.each(['footnotes', 'links'])("is kept by the rows of %s's page", async name => {
+    expect(await readFile(path.join(import.meta.dirname, '..', '..', name, 'src', 'frame', `${name}.ts`), 'utf8')).toContain('keepFocus(')
+  })
+
+  it('goes nowhere when no row held it, when no place is named and while the frame does not hold it', () => {
+    const none = page()
+    keepFocus(none.before, none.draws(without(none.before, 'b')), () => 'a')
+    expect(none.focused).toEqual([])
+    const nowhere = page()
+    nowhere.doc.activeElement = nowhere.before.get('b')!
+    keepFocus(nowhere.before, nowhere.draws(without(nowhere.before, 'b')), () => null)
+    expect(nowhere.focused).toEqual([])
+    const elsewhere = page(false)
+    elsewhere.doc.activeElement = elsewhere.before.get('b')!
+    keepFocus(elsewhere.before, elsewhere.draws(without(elsewhere.before, 'b')), () => 'a')
+    expect(elsewhere.focused).toEqual([])
+  })
+})
 
 describe('a message posted by a frame', () => {
   const posted: unknown[] = []

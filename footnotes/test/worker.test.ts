@@ -6,7 +6,7 @@ import { type FakeCore, fakeCore, FakeDrawer, type FakeFrame } from '@hetu/sdk/t
 import { afterEach, describe, expect, it } from 'vitest'
 import { bundleFrame } from '../../shared/bundle.ts'
 import { poster } from '../../shared/page.ts'
-import { Pane } from '../src/frame/pane.ts'
+import { Pane, placeAfter } from '../src/frame/pane.ts'
 import type { Line } from '../src/protocol.ts'
 import { MAX_TEXT } from '../src/view.ts'
 import footnotesPlugin, { type Footnotes, INSERT_KEY, startFootnotes } from '../src/worker.ts'
@@ -371,6 +371,16 @@ describe('the footnotes view', () => {
     drawer.openNote('a.md', NOTE)
     await until(() => rows(pane).length === 2)
     expect(drawer.calls).not.toContain('view.draw')
+  })
+})
+
+describe('the input the keyboard stands in', () => {
+  it('is the neighbour of one gone and none of another note, where text typed on must not land', () => {
+    expect(placeAfter('a-2', ['a-1', 'a-2', 'a-3'], ['a-1', 'a-3'])).toBe('a-3')
+    expect(placeAfter('a-2', ['a-1', 'a-2'], ['a-1'])).toBe('a-1')
+    expect(placeAfter('a-2', ['a-1', 'a-2'], ['a-2'])).toBe('a-2')
+    expect(placeAfter('a-2', ['a-1', 'a-2'], ['a-4', 'a-5'])).toBeNull()
+    expect(placeAfter('a-2', ['a-2'], [])).toBeNull()
   })
 })
 
