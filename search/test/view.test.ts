@@ -154,15 +154,27 @@ describe('the view', () => {
     expect(pane.status).toBe('50 notes')
   })
 
+  it('answers each query under its number, the same words typed again too', async () => {
+    const { fake, drawer } = core({ notes: { 'a.md': 'fox' } })
+    await fake.start(search)
+    const { frame } = await mount(drawer)
+    await finds(fake, 'fox', ['a.md'])
+    const answered = () => ((frame.received.at(-1) as { lines: unknown[] } | undefined)?.lines[0])
+    for (const ask of ['x-1', 'x-2']) {
+      frame.post({ type: 'query', text: 'fox', ask })
+      await until(() => same(answered(), { kind: 'typed', text: 'fox', ask }))
+    }
+  })
+
   it('cuts what its frame sends to MAX_TEXT and takes nothing else from it', async () => {
     const { fake, drawer } = core({ notes: { 'a.md': 'fox' } })
     await fake.start(search)
     const { frame, pane } = await mount(drawer)
     await finds(fake, 'fox', ['a.md'])
-    for (const bad of [null, 'fox', { type: 'query' }, { type: 'query', text: 1 }, { type: 'open', path: 'a.md' }]) expect(frame.post(bad)).toBe(true)
+    for (const bad of [null, 'fox', { type: 'query' }, { type: 'query', text: 1, ask: 'x-1' }, { type: 'query', text: 'fox' }, { type: 'query', text: 'fox', ask: 1 }, { type: 'open', path: 'a.md' }]) expect(frame.post(bad)).toBe(true)
     await tick(50)
     expect(pane.status).toBeNull()
-    frame.post({ type: 'query', text: `fox${' '.repeat(MAX_TEXT)}x` })
+    frame.post({ type: 'query', text: `fox${' '.repeat(MAX_TEXT)}x`, ask: 'x-1' })
     await until(() => same(rows(pane), ['a.md']))
     expect(pane.typed).toHaveLength(MAX_TEXT)
   })

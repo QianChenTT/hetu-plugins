@@ -9,11 +9,13 @@ function pane() {
   const opened: string[] = []
   const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path) })
   let seq = 0
-  const feed = (typed: string, paths: string[], status: string | null = null) => {
-    const lines: Line[] = [{ kind: 'typed', text: typed }, ...(status === null ? [] : [{ kind: 'status' as const, text: status }]), ...paths.map(path => ({ kind: 'note' as const, path }))]
+  const feed = (typed: string, paths: string[], status: string | null = null, ask: string | null = 'another-1') => {
+    const lines: Line[] = [{ kind: 'typed', text: typed, ask }, ...(status === null ? [] : [{ kind: 'status' as const, text: status }]), ...paths.map(path => ({ kind: 'note' as const, path }))]
     for (const piece of piecesOf(lines, ++seq)) made.receive(piece)
   }
-  return { pane: made, posted, opened, feed }
+  // The number the pane gave the words it sent last
+  const asked = () => (posted.at(-1) as { ask: string }).ask
+  return { pane: made, posted, opened, feed, asked }
 }
 
 describe('the words typed', () => {
@@ -22,21 +24,51 @@ describe('the words typed', () => {
     feed('fox', ['a.md'], '1 note')
     expect(made.typed).toBe('fox')
     made.type('fox o')
-    expect(posted).toEqual([{ type: 'query', text: 'fox o' }])
+    expect(posted).toEqual([{ type: 'query', text: 'fox o', ask: expect.any(String) }])
     expect(made.typed).toBe('fox o')
   })
 
   it('are never put back by the answer to older ones, and follow another view of the plugin once answered', () => {
-    const { pane: made, feed } = pane()
+    const { pane: made, feed, asked } = pane()
     made.type('f')
+    const first = asked()
     made.type('fo')
-    feed('f', ['a.md'])
+    feed('f', ['a.md'], null, first)
     expect(made.typed).toBe('fo')
     expect(made.paths).toEqual(['a.md'])
-    feed('fo', ['b.md'])
+    feed('fo', ['b.md'], null, asked())
     expect(made.typed).toBe('fo')
     feed('heron', ['c.md'])
     expect(made.typed).toBe('heron')
+  })
+
+  // The first answer holds the same words as the last, so words alone don't tell which were answered
+  it('are never put back by an answer between two to the same words', () => {
+    const { pane: made, feed, asked } = pane()
+    const asks = ['a', 'ab', 'a'].map(words => {
+      made.type(words)
+      return asked()
+    })
+    expect(new Set(asks).size).toBe(3)
+    feed('a', [], null, asks[0])
+    feed('ab', [], null, asks[1])
+    expect(made.typed).toBe('a')
+    made.type('abc')
+    feed('a', [], null, asks[2])
+    expect(made.typed).toBe('abc')
+    feed('abc', [], null, asked())
+    feed('heron', [])
+    expect(made.typed).toBe('heron')
+  })
+
+  it('are never put back by the answer to another view whose numbers are as many', () => {
+    const one = pane()
+    const other = pane()
+    one.pane.type('a')
+    other.pane.type('b')
+    expect(one.asked()).not.toBe(other.asked())
+    one.feed('b', [], null, other.asked())
+    expect(one.pane.typed).toBe('a')
   })
 
   it('come from no message that is no line of the worker', () => {
