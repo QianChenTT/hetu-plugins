@@ -369,6 +369,22 @@ describe('deleting a note', () => {
     expect(made.status).toBeNull()
   })
 
+  it('leaves nothing selected from the Yes on, before the next tree, and an arrow back on the row in its place', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['a.md', 'b.md'])
+    made.select(at(made, 'a'))
+    made.key('Delete')
+    made.confirm()
+    const asked = posted.length
+    expect(made.selected).toBeNull()
+    made.key('Delete')
+    expect(made.mode).toEqual({ kind: 'none' })
+    expect(posted).toHaveLength(asked)
+    feed(['b.md'])
+    made.key('ArrowDown')
+    expect(made.selected).toBe(at(made, 'b'))
+  })
+
   it('words its question as the view\'s own, none of the trusted window\'s, naming the whole path', () => {
     expect(question('work/todo.md')).toBe('Move work/todo.md to the recycle bin?')
     expect(question('a.md')).not.toMatch(/confirm|allow|hetu|security/i)
