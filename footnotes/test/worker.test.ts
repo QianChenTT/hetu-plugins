@@ -236,6 +236,31 @@ describe('the footnotes view', () => {
     expect(drawer.calls).not.toContain('editor.edit')
   })
 
+  // The other note is the open one before its rows are drawn while a draw still waits on the editor for the note before
+  it('changes nothing in a note just opened whose rows are not drawn yet, for a row of the note before', async () => {
+    const { drawer, frame, pane } = await started()
+    const a = drawer.openNote('a.md', NOTE)
+    await until(() => rows(pane).length === 2)
+    await tick(30)
+    const { key } = row(pane, '[^1]')
+    const decorates = () => drawer.calls.filter(verb => verb === 'editor.decorate').length
+    const before = decorates()
+    const answer = drawer.delay('editor.decorate')
+    drawer.type(a, { from: 0, insert: 'x' })
+    await until(() => decorates() > before)
+    const b = drawer.openNote('b.md', 'x[^1]\n\n[^1]: b')
+    await tick(30)
+    expect(drawer.calls.slice(drawer.calls.lastIndexOf('editor.decorate'))).toContain('editor.instances')
+    frame.post({ type: 'define', key, value: 'wrong' })
+    await tick(30)
+    expect(drawer.text(b)).toBe('x[^1]\n\n[^1]: b')
+    answer()
+    await until(() => same(rows(pane), ['[^1] = b']))
+    await tick(30)
+    expect(drawer.text(b)).toBe('x[^1]\n\n[^1]: b')
+    expect(drawer.calls).not.toContain('editor.edit')
+  })
+
   it('changes nothing for a row of a run before', async () => {
     const { fake, drawer, pane } = await started()
     const a = drawer.openNote('a.md', NOTE)
