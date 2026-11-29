@@ -97,6 +97,20 @@ describe("the lines sent to a view's frames", () => {
     expect(sent(frame)).toEqual([['a'], ['c']])
   })
 
+  it('are done showing once hetu answered, so a caller that waits sends no faster than hetu takes them', async () => {
+    const { drawer, instance, sender } = await started()
+    drawer.mountFrame(instance)
+    const answer = drawer.delay('view.post')
+    let done = false
+    const showing = sender.show(['a']).then(() => {
+      done = true
+    })
+    await tick(30)
+    expect(done).toBe(false)
+    answer()
+    await showing
+  })
+
   it('are not sent again to a frame that never loaded, which asks with ready', async () => {
     const { drawer, sender } = await started()
     sender.show(['a'])
