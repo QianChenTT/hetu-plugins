@@ -1,4 +1,5 @@
-import { connect, DRAG_PREFIX, type FrameView } from '@hetu/sdk/frame'
+import { connect, type FrameView } from '@hetu/sdk/frame'
+import { dragNotes } from '../../../shared/drag.ts'
 import { followTheme } from '../../../shared/page.ts'
 import { shown } from '../../../shared/shown.ts'
 import { keyOf, labelOf, type Mode, Pane, question, type Row } from './pane.ts'
@@ -6,11 +7,6 @@ import { keyOf, labelOf, type Mode, Pane, question, type Row } from './pane.ts'
 // The explorer's page in its frame: the pane drawn as rows of the browser's own, keyed by path so a row keeps its
 // element, its focus and its hover across trees. Focus moves only while the frame holds it, so a tree coming while the
 // human types in a note never takes focus from the note
-
-// A drag token is asked for a note row the pointer rests on for REST_MS, so it is held by the time a drag starts, and
-// kept until a drag takes it or it is TOKEN_MS old. hetu's last 30 minutes
-const REST_MS = 100
-const TOKEN_MS = 25 * 60 * 1000
 
 const element = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
@@ -147,7 +143,7 @@ function start(view: FrameView): void {
     // A new tree may change what the plugin reads, so notes given no token are asked again
     if (pane.rows !== drawnRowsOf) {
       drawnRowsOf = pane.rows
-      for (const [path, held] of tokens) if (held.token === null) tokens.delete(path)
+      drags.again()
     }
     drawRows()
     drawAsk()
@@ -189,54 +185,12 @@ function start(view: FrameView): void {
     if (pane.key(event.key)) event.preventDefault()
   })
 
-  // Drag tokens, each for one drag. null is a note hetu gave none for, outside the plugin's read, not asked again until
-  // the tree changes
-  const tokens = new Map<string, { token: string | null, at: number }>()
-  const asking = new Set<string>()
-  const token = (path: string) => {
-    const held = tokens.get(path)
-    if ((held !== undefined && (held.token === null || Date.now() - held.at < TOKEN_MS)) || asking.has(path)) return
-    asking.add(path)
-    void view.dragToken(path).then(given => {
-      asking.delete(path)
-      tokens.set(path, { token: given, at: Date.now() })
-    })
-  }
   const noteOf = (event: Event): Row | undefined => {
     const key = keyOfEvent(event)
     const row = key === undefined ? undefined : pane.find(key)
     return row?.kind === 'note' ? row : undefined
   }
-  // Asked once the pointer rests on a note row or presses it, so a scroll sliding rows under the pointer asks for none
-  // and the plugin stays far under hetu's 1000 tokens, past which the oldest end
-  let resting: ReturnType<typeof setTimeout> | undefined
-  tree.addEventListener('pointerover', event => {
-    clearTimeout(resting)
-    const row = noteOf(event)
-    if (row !== undefined) resting = setTimeout(() => token(row.path), REST_MS)
-  })
-  tree.addEventListener('pointerdown', event => {
-    const row = noteOf(event)
-    if (row !== undefined) token(row.path)
-  })
-  tree.addEventListener('dragstart', event => {
-    const row = noteOf(event)
-    if (row === undefined) return event.preventDefault()
-    const held = tokens.get(row.path)
-    if (held !== undefined && held.token === null) return event.preventDefault()
-    tokens.delete(row.path)
-    if (held === undefined || held.token === null || Date.now() - held.at >= TOKEN_MS || event.dataTransfer === null) {
-      event.preventDefault()
-      token(row.path)
-      return
-    }
-    event.dataTransfer.setData('text/plain', `${DRAG_PREFIX}${held.token}`)
-    event.dataTransfer.effectAllowed = 'copy'
-  })
-  tree.addEventListener('dragend', event => {
-    const row = noteOf(event)
-    if (row !== undefined) token(row.path)
-  })
+  const drags = dragNotes(view, tree, event => noteOf(event)?.path)
 
   buttons.new.addEventListener('click', () => pane.creating())
   buttons.rename.addEventListener('click', () => pane.renaming())
