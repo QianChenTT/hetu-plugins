@@ -20,7 +20,7 @@ Claude Code, in a project's `.mcp.json` or with `claude mcp add`:
 {
   "mcpServers": {
     "hetu": {
-      "command": "C:\\Program Files\\hetu\\hetu.exe",
+      "command": "C:\\Users\\<you>\\AppData\\Local\\Programs\\hetu\\hetu.exe",
       "args": ["--mcp-stdio"]
     }
   }
@@ -28,18 +28,18 @@ Claude Code, in a project's `.mcp.json` or with `claude mcp add`:
 ```
 
 ```
-claude mcp add --scope user hetu -- "C:\Program Files\hetu\hetu.exe" --mcp-stdio
+claude mcp add --scope user hetu -- "C:\Users\<you>\AppData\Local\Programs\hetu\hetu.exe" --mcp-stdio
 ```
 
 Codex, in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.hetu]
-command = 'C:\Program Files\hetu\hetu.exe'
+command = 'C:\Users\<you>\AppData\Local\Programs\hetu\hetu.exe'
 args = ["--mcp-stdio"]
 ```
 
-The path is where the MSI installs hetu. On Windows Electron writes an empty line before the shim's first answer, which a client meets before the first message
+The path is where the installer puts hetu, per user, with your account name in place of `<you>`. On Windows Electron writes an empty line before the shim's first answer, which a client meets before the first message
 
 The HTTP door on `127.0.0.1:4747` is not usable yet: hetu issues no token, so it answers every request 401. The `.mcp.json` in hetu's own repo points at the older daemon, not at this plugin
 
