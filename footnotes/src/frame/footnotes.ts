@@ -1,12 +1,12 @@
 import { connect, type FrameView } from '@hetu/sdk/frame'
-import { followTheme, syncChildren } from '../../../shared/page.ts'
+import { followTheme, poster, syncChildren } from '../../../shared/page.ts'
 import type { Line } from '../protocol.ts'
 import { Pane } from './pane.ts'
 
 // The view's page in its frame: the pane's lines drawn with the browser's own inputs, focus and scroll, a row kept by
 // its key so an input keeps its focus and its text across lines. Text only, so nothing a note holds is read as markup
 
-// The longest text typed in a row, whose message stays within hetu's cap whatever the characters
+// The longest text typed in a row, whose message is past hetu's cap only with characters JSON escapes
 const MAX_TYPED = 16_000
 
 type Row = Extract<Line, { kind: 'footnote' }>
@@ -20,8 +20,9 @@ function made<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, 
 }
 
 function start(view: FrameView): void {
+  const status = document.getElementById('status') as HTMLElement
   const list = document.getElementById('list') as HTMLElement
-  const pane = new Pane(data => view.post(data))
+  const pane = new Pane(poster(view))
   const drawn = new Map<string, Drawn>()
 
   function create(key: string): Drawn {
@@ -39,8 +40,12 @@ function start(view: FrameView): void {
     // Enter that ends an IME composition is the IME's
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.repeat && !event.isComposing) pane.entered(key, input.value)
+      drawStatus()
     })
-    input.addEventListener('blur', () => pane.left(key))
+    input.addEventListener('blur', () => {
+      pane.left(key)
+      drawStatus()
+    })
     row.append(label, input)
     return { row, label, input, text: null }
   }
@@ -61,7 +66,13 @@ function start(view: FrameView): void {
     return held.row
   }
 
+  function drawStatus(): void {
+    status.hidden = pane.status === null
+    status.textContent = pane.status ?? ''
+  }
+
   function draw(): void {
+    drawStatus()
     const keys = new Set(pane.lines.map(line => (line.kind === 'footnote' ? line.key : '')))
     for (const key of drawn.keys()) if (!keys.has(key)) drawn.delete(key)
     syncChildren(list, pane.lines.map(line => (line.kind === 'footnote' ? row(line) : made('div', 'words', line.text))))

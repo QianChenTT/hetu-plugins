@@ -19,5 +19,8 @@ export function sizeOf(value: unknown): number {
   return bytes
 }
 
+// Whether hetu takes the value as one message of a frame, which it holds to the cap as JSON text and as plain data
+export const fits = (value: unknown) => JSON.stringify(value).length <= MAX_MESSAGE_BYTES && sizeOf(value) <= MAX_MESSAGE_BYTES
+
 // What an item adds to an array at its index
 export const slot = (at: number, item: unknown) => 8 + String(at).length + sizeOf(item)

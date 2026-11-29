@@ -2,8 +2,9 @@ import { Joiner } from '../../../shared/lines.ts'
 import { runName } from '../../../shared/run.ts'
 import { lineOf, type ToWorker } from '../protocol.ts'
 
-// What the pane does outside itself: a message to the worker, a note opened in front as the human's
-export type Out = { post(data: ToWorker): void, open(path: string): void }
+// What the pane does outside itself: a message to the worker, answering whether it was sent, and a note opened in front
+// as the human's
+export type Out = { post(data: ToWorker): boolean, open(path: string): void }
 
 // Where the keyboard is: on the result of that path, or in the box with null
 export type Place = string | null
@@ -52,11 +53,14 @@ export class Pane {
     this.typed = text
   }
 
-  type(text: string): void {
+  // Whether the words were sent, which the status line says when they weren't
+  type(text: string): boolean {
     const ask = `${this.run}-${++this.asks}`
     this.typed = text
     this.unanswered = ask
-    this.out.post({ type: 'query', text, ask })
+    const sent = this.out.post({ type: 'query', text, ask })
+    if (!sent) this.status = 'Too long to search for'
+    return sent
   }
 
   // A click on a result or Enter on it. A note in no row opens nothing

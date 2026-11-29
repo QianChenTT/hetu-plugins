@@ -1,6 +1,17 @@
 import type { FrameView, Theme } from '@hetu/sdk/frame'
+import { fits } from './size.ts'
 
-// What a frame's page does with its DOM
+// What a frame's page does with its port and its DOM
+
+// Posts to the worker, answering whether it was sent. hetu drops a message past its cap with no word, so it is measured
+// here and one past it isn't sent
+export function poster(view: Pick<FrameView, 'post'>): (data: unknown) => boolean {
+  return data => {
+    if (!fits(data)) return false
+    view.post(data)
+    return true
+  }
+}
 
 // hetu's theme as the port has it, which can be newer than hetu-theme.css read at load, then each change. A variable a
 // new theme leaves out goes back to the stylesheet's

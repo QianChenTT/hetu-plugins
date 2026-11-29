@@ -1,6 +1,6 @@
 import { connect, type FrameView } from '@hetu/sdk/frame'
 import { followNotes, notePathOf, noteRow } from '../../../shared/note-rows.ts'
-import { followTheme, syncChildren } from '../../../shared/page.ts'
+import { followTheme, poster, syncChildren } from '../../../shared/page.ts'
 import { shown } from '../../../shared/shown.ts'
 import { MAX_TEXT } from '../view.ts'
 import { Pane, type Place } from './pane.ts'
@@ -13,7 +13,7 @@ function start(view: FrameView): void {
   const box = document.getElementById('query') as HTMLInputElement
   const status = document.getElementById('status') as HTMLElement
   const list = document.getElementById('rows') as HTMLElement
-  const pane = new Pane({ post: data => view.post(data), open: path => view.open(path) })
+  const pane = new Pane({ post: poster(view), open: path => view.open(path) })
   const drags = followNotes(view, list, path => pane.activate(path))
   let rows = new Map<string, HTMLElement>()
   let drawn: readonly string[] = []
@@ -34,7 +34,9 @@ function start(view: FrameView): void {
     drags.again()
   }
 
-  box.addEventListener('input', () => pane.type(box.value))
+  box.addEventListener('input', () => {
+    if (!pane.type(box.value)) draw()
+  })
   document.addEventListener('keydown', event => {
     if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
     const moved = pane.move(event.target === box ? null : notePathOf(event) ?? '', event.key)

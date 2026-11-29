@@ -5,11 +5,14 @@ import { type Line, lineOf, type ToWorker } from '../protocol.ts'
 // yet sent, by the row's key. The page draws it and hands it what the human types
 export class Pane {
   lines: readonly Line[] = []
-  private readonly post: (data: ToWorker) => void
+  // Answers whether the message was sent
+  private readonly post: (data: ToWorker) => boolean
   private readonly joiner = new Joiner(lineOf)
   private readonly drafts = new Map<string, string>()
+  // The rows whose text was too long to send
+  private readonly tooLong = new Set<string>()
 
-  constructor(post: (data: ToWorker) => void) {
+  constructor(post: (data: ToWorker) => boolean) {
     this.post = post
   }
 
@@ -36,10 +39,22 @@ export class Pane {
     this.drafts.set(key, value)
   }
 
-  // Enter sends what the row holds, typed or not, so an empty one gets its definition
+  // Enter sends what the row holds, typed or not, so an empty one gets its definition. Text too long to send stays the
+  // row's draft
   entered(key: string, value: string): void {
-    this.drafts.delete(key)
-    this.post({ type: 'define', key, value })
+    if (this.post({ type: 'define', key, value })) {
+      this.drafts.delete(key)
+      this.tooLong.delete(key)
+    } else {
+      this.drafts.set(key, value)
+      this.tooLong.add(key)
+    }
+  }
+
+  // What the view says of text too long to send while its row is there, the first row's of them, null with none
+  get status(): string | null {
+    for (const line of this.lines) if (line.kind === 'footnote' && this.tooLong.has(line.key)) return `Can’t send ${line.label}: too long`
+    return null
   }
 
   // The input left sends what was typed since

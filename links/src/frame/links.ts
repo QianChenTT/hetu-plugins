@@ -1,6 +1,6 @@
 import { connect, type FrameView } from '@hetu/sdk/frame'
 import { followNotes, noteRow } from '../../../shared/note-rows.ts'
-import { followTheme, syncChildren } from '../../../shared/page.ts'
+import { followTheme, poster, syncChildren } from '../../../shared/page.ts'
 import { shown } from '../../../shared/shown.ts'
 import type { Line } from '../protocol.ts'
 import { Pane } from './pane.ts'
@@ -19,7 +19,7 @@ function made<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, 
 
 function start(view: FrameView): void {
   const list = document.getElementById('list') as HTMLElement
-  const pane = new Pane({ post: data => view.post(data), open: path => view.open(path) })
+  const pane = new Pane({ post: poster(view), open: path => view.open(path) })
   let rows = new Map<string, HTMLElement>()
 
   function row(line: Note): HTMLElement {
