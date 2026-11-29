@@ -413,10 +413,13 @@ export class Pane {
     this.out.post(mode.kind === 'create' ? { type: 'create', ask, path: value } : { type: 'rename', ask, from: mode.from, to: value })
   }
 
-  // The question closes before the ask goes, so a Yes clicked again finds nothing to confirm
+  // The question closes before the ask goes, so a Yes clicked again finds nothing to confirm. Its row is no longer
+  // selected, gone or not, so a Delete before the next tree asks about nothing
   confirm(): void {
     if (this.mode.kind !== 'confirm') return
     const { path } = this.mode
+    this.selected = null
+    this.resting = keyOf({ kind: 'note', path })
     this.show(NONE)
     this.out.post({ type: 'delete', ask: ++this.asks, path })
   }
