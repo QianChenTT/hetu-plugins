@@ -3,9 +3,9 @@
   "name": "Links",
   "version": "0.1.0",
   "api": "^3",
-  "entries": { "worker": "dist/worker.js" },
+  "entries": { "worker": "dist/worker.js", "frames": { "links": "dist/links.html" } },
   "requires": ["luoshu"],
-  "views": { "links": { "title": "Links", "kind": "view" } },
+  "views": { "links": { "title": "Links", "kind": "view", "frame": "links" } },
   "capabilities": [
     { "type": "luoshu.read", "paths": ["**"] },
     { "type": "events.subscribe", "topics": ["luoshu.changed", "luoshu.outside"] },

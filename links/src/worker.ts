@@ -1,7 +1,9 @@
 import { definePlugin, type PluginContext } from '@hetu/sdk'
+import { FrameLines } from '../../shared/frame-lines.ts'
 import { Current } from './current.ts'
 import { LinkIndex, NOTE } from './links.ts'
-import { Ids, viewOf } from './view.ts'
+import type { Line } from './protocol.ts'
+import { linesOf } from './view.ts'
 
 // Reads at start and for a resync go this many at a time, so they never fill the calls the plugin may have in flight
 const BATCH = 16
@@ -16,8 +18,8 @@ function threw(err: unknown): void {
 
 async function start(ctx: PluginContext): Promise<void> {
   const index = new LinkIndex()
-  const ids = new Ids()
-  const instances = new Set<string>()
+  // The frame says nothing the worker acts on
+  const frames = new FrameLines<Line>(ctx, () => {})
   let listing = true
 
   let drawing = false
@@ -33,14 +35,12 @@ async function start(ctx: PluginContext): Promise<void> {
       do {
         drawAgain = false
         const note = current.get()?.path ?? null
-        const tree = viewOf({
+        await frames.show(linesOf({
           note,
           backlinks: note === null ? [] : index.backlinks(note),
           outgoing: note === null ? [] : index.outgoing(note),
           status: listing ? 'Reading the notes' : null,
-          ids,
-        })
-        for (const instance of instances) await ctx.try(ctx.ui.views.draw(instance, tree))
+        }))
       } while (drawAgain)
     } finally {
       drawing = false
@@ -82,13 +82,8 @@ async function start(ctx: PluginContext): Promise<void> {
     }
   }
 
-  ctx.ui.on('view.opened', event => {
-    instances.add(event.instance)
-    draw()
-  })
-  ctx.ui.on('view.closed', event => {
-    instances.delete(event.instance)
-  })
+  frames.start()
+  ctx.ui.on('view.opened', draw)
   // A note closed is told only to a plugin that marked it, so the open notes are listed again when the view shows
   ctx.ui.on('view.shown', () => void current.refresh().then(draw).catch(threw))
 

@@ -1,6 +1,6 @@
 # links
 
-Links, a sandboxed plugin built on `@hetu/sdk`. Its view lists, for the note open in the editor, the notes linking to it and the `[[wikilinks]]` it holds. Each row carries its note's path as a `note` payload, so hetu opens the note as the human's on a click, on Enter or Space and on a drag into the editor, while links may read it. It requires the luoshu
+Links, a sandboxed plugin built on `@hetu/sdk`. Its view, drawn in a frame of its own page, lists, for the note open in the editor, the notes linking to it and the `[[wikilinks]]` it holds. A row opens its note in front as the human's on a click or Enter, through hetu right after the press, and a drag into the editor carries a token of hetu's for the note, while links may read it. Space on a row opens its note in the background, since hetu counts no Space in a frame as the human's press. It requires the luoshu
 
 It holds `luoshu.read` on every note, which lists the notes too, `ui.view` and `events.subscribe` on `luoshu.changed` and `luoshu.outside`. No write, no `ui.read`, no `ui.edit`: it reads the notes as saved and never the text in the editor, so a link typed shows once the note is saved
 
@@ -13,7 +13,10 @@ hetu tells no plugin which note is current, so the view follows the note last op
 - `hetu-plugin.json`: the manifest the plugins manager checks and the fake core grants
 - `src/links.ts`: the wikilinks of a note and the index resolving them
 - `src/current.ts`: the note open in the editor as far as the plugin can tell
-- `src/view.ts`: the view's tree, its row ids and how a path is drawn
+- `src/view.ts`: the view's lines and how a path is drawn
+- `src/protocol.ts`: what the worker sends the frame
+- `src/frame/`: the frame's page, its state apart from the page in `pane.ts`
+- `../shared/`: what plugins with a frame share, the lines sent in pieces, drags, the theme and the build
 - `src/worker.ts`: the plugin
 - `test/`: the wikilinks and the index on their own, the plugin on `@hetu/sdk/testing` and its fake drawer
 

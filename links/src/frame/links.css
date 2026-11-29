@@ -1,0 +1,61 @@
+/* The view's looks from hetu's theme variables, with the defaults of hetu's own page where none is set */
+
+body {
+  margin: 0;
+  background-color: var(--hetu-color-bg, #ffffff);
+  color: var(--hetu-color-fg, #1f1f1f);
+  font-family: var(--hetu-font-ui, system-ui, sans-serif);
+  font-size: var(--hetu-font-size, 13px);
+}
+
+#list {
+  padding: 8px 4px;
+}
+
+.header {
+  padding: 6px 8px 2px;
+  color: var(--hetu-color-muted, #6b6b6b);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.words,
+.missing {
+  padding: 4px 8px;
+  color: var(--hetu-color-muted, #6b6b6b);
+  font-size: 12px;
+}
+
+.missing,
+.note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+
+.missing {
+  font-style: italic;
+}
+
+.note {
+  display: block;
+  width: 100%;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--hetu-radius, 4px);
+  background-color: transparent;
+  color: var(--hetu-color-fg, #1f1f1f);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.note:hover {
+  background-color: var(--hetu-color-surface, #f6f6f6);
+}
+
+.note:focus-visible {
+  outline: 1px solid var(--hetu-color-accent, #1a5fb4);
+  outline-offset: -1px;
+}
