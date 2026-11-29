@@ -1,17 +1,16 @@
-import type { PluginContext, UiEvent } from '@hetu/sdk'
+import type { PluginContext } from '@hetu/sdk'
+import { FrameLines } from '../../shared/frame-lines.ts'
+import { type Line, queryOf } from './protocol.ts'
 import { threw } from './threw.ts'
-import { counted, Ids, MAX_TEXT, viewOf } from './view.ts'
+import { linesOf, MAX_TEXT } from './view.ts'
 
-type ViewEvent = Extract<UiEvent, { topic: 'view.event' }>
-
-// The human's own view: the words typed, the notes holding them and the views that show them. It lists what search
-// finds with no filterReadable, since the human may read every note and search's own read on ** would drop nothing.
-// Each row carries its note's path, which hetu opens as the human's only while search may read that note
+// The human's own view: the words typed, the notes holding them and the frames that show them. It lists what search
+// finds with no filterReadable, since the human may read every note and search's own read on ** would drop nothing. A
+// row's note is opened by its frame through hetu, as the human's only while search may read that note
 export class Viewer {
   private readonly ctx: PluginContext
   private readonly search: (text: string) => string[]
-  private readonly instances = new Set<string>()
-  private readonly ids = new Ids()
+  private readonly frames: FrameLines<Line>
   private typed = ''
   private drawing = false
   private drawAgain = false
@@ -19,31 +18,24 @@ export class Viewer {
   constructor(ctx: PluginContext, search: (text: string) => string[]) {
     this.ctx = ctx
     this.search = search
+    this.frames = new FrameLines(ctx, data => this.queried(data), threw)
   }
 
-  // A new editor page numbers its instances afresh, so each opened view is drawn whole
   start(): void {
-    this.ctx.ui.on('view.opened', event => {
-      this.instances.add(event.instance)
-      this.draw()
-    })
-    this.ctx.ui.on('view.closed', event => {
-      this.instances.delete(event.instance)
-    })
-    this.ctx.ui.on('view.event', event => void this.queried(event).catch(threw))
+    this.frames.start()
+    this.ctx.ui.on('view.opened', () => this.draw())
   }
 
-  // Draws every view again with what the index holds now
+  // Sends every frame what the index holds now
   draw(): void {
     void this.paint().catch(threw)
   }
 
-  // A click on a row is left to hetu, which opens the note from the row's payload
-  private async queried(event: ViewEvent): Promise<void> {
-    if (!this.instances.has(event.instance) || event.node !== 'query') return
-    if (typeof event.value !== 'string') return
-    this.typed = event.value.slice(0, MAX_TEXT)
-    return this.paint()
+  private queried(data: unknown): void {
+    const text = queryOf(data)
+    if (text === null) return
+    this.typed = text.slice(0, MAX_TEXT)
+    this.draw()
   }
 
   // One draw at a time and one more after it when anything changed meanwhile
@@ -56,9 +48,7 @@ export class Viewer {
     try {
       do {
         this.drawAgain = false
-        const hits = this.search(this.typed)
-        const tree = viewOf({ typed: this.typed, hits, ids: this.ids, status: counted(this.typed, hits.length) })
-        for (const instance of this.instances) await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
+        await this.frames.show(linesOf(this.typed, this.search(this.typed)))
       } while (this.drawAgain)
     } finally {
       this.drawing = false

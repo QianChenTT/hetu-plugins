@@ -3,9 +3,9 @@
   "name": "Search",
   "version": "0.1.0",
   "api": "^3",
-  "entries": { "worker": "dist/worker.js" },
+  "entries": { "worker": "dist/worker.js", "frames": { "search": "dist/search.html" } },
   "requires": ["luoshu"],
-  "views": { "search": { "title": "Search", "kind": "view" } },
+  "views": { "search": { "title": "Search", "kind": "view", "frame": "search" } },
   "provides": { "actions": { "query": {} }, "topics": ["indexed"] },
   "capabilities": [
     { "type": "luoshu.read", "paths": ["**"] },
