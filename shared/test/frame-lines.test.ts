@@ -1,4 +1,4 @@
-import { definePlugin } from '@hetu/sdk'
+import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { FrameLines } from '../frame-lines.ts'
@@ -25,22 +25,23 @@ async function until(check: () => boolean, ms = 3000): Promise<void> {
 }
 
 // A plugin of one frame view, its sender handed back and what its frames said written down
-async function started() {
+async function started(change = (ctx: PluginContext) => ctx) {
   const drawer = new FakeDrawer()
   const fake = fakeCore({ manifest, drawer })
   cores.push(fake)
   const heard: unknown[] = []
+  const thrown: unknown[] = []
   let sender!: FrameLines<string>
   const plugin = definePlugin({
     start: ctx => {
-      sender = new FrameLines<string>(ctx, data => heard.push(data))
+      sender = new FrameLines<string>(change(ctx), data => heard.push(data), err => thrown.push(err))
       sender.start()
     },
   })
   expect(await fake.start(plugin)).toEqual({ state: 'ready' })
   await until(() => drawer.instances().length === 1)
   await tick(20)
-  return { drawer, instance: drawer.instances()[0]!.instance, sender, heard }
+  return { drawer, instance: drawer.instances()[0]!.instance, sender, heard, thrown }
 }
 
 const sent = (frame: { received: readonly unknown[] }) => frame.received.map(data => (data as { lines: string[] }).lines)
@@ -116,6 +117,18 @@ describe("the lines sent to a view's frames", () => {
     sender.show(['a'])
     await tick(700)
     expect(drawer.calls.filter(verb => verb === 'view.post')).toHaveLength(1)
+  })
+
+  // Nothing waits on a send a view or a frame asked for, so its throw is handed over and never left unhandled
+  it('hand a throw that is no refusal to the plugin, whichever send threw', async () => {
+    const broken = new TypeError('broken')
+    const { drawer, instance, sender, thrown } = await started(ctx => ({ ...ctx, ui: { ...ctx.ui, on: ctx.ui.on.bind(ctx.ui), views: { ...ctx.ui.views, post: () => Promise.reject(broken) } } }))
+    await sender.show(['a'])
+    expect(thrown).toEqual([broken])
+    drawer.mountFrame(instance).post({ type: 'ready' })
+    await until(() => thrown.length === 2)
+    drawer.emit({ topic: 'view.opened', instance, view: 'lines' })
+    await until(() => thrown.length === 3)
   })
 
   it('go no further to a closed view', async () => {
