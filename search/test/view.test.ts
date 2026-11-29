@@ -189,9 +189,13 @@ describe('the view', () => {
     await fake.start(search)
     const { frame, pane } = await mount(drawer)
     await finds(fake, 'fox', ['a.md'])
+    await until(() => frame.received.length > 0)
+    await tick(50)
+    const sent = frame.received.length
     for (const bad of [null, 'fox', { type: 'query' }, { type: 'query', text: 1, ask: 'x-1' }, { type: 'query', text: 'fox' }, { type: 'query', text: 'fox', ask: 1 }, { type: 'open', path: 'a.md' }]) expect(frame.post(bad)).toBe(true)
     await tick(50)
     expect(pane.status).toBeNull()
+    expect(frame.received).toHaveLength(sent)
     frame.post({ type: 'query', text: `fox${' '.repeat(MAX_TEXT)}x`, ask: 'x-1' })
     await until(() => same(rows(pane), ['a.md']))
     expect(pane.typed).toHaveLength(MAX_TEXT)

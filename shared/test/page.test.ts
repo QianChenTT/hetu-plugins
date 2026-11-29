@@ -13,7 +13,7 @@ describe('the neighbour of a row gone', () => {
   it.each<[string, string[], string | null]>([
     ['the row itself while it is there', ['a', 'b', 'c'], 'b'],
     ['itself wherever it went', ['c', 'a', 'b'], 'b'],
-    ['the row now in its place', ['a', 'c'], 'c'],
+    ['the row now in its place', ['a', 'c', 'd'], 'c'],
     ['the last when its place is past the end', ['a'], 'a'],
     ['none with no row left', [], null],
   ])('is %s', (_, after, place) => {

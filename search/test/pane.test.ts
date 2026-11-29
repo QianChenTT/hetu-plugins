@@ -123,7 +123,7 @@ describe('the words typed', () => {
 
   it('come from no message that is no line of the worker', () => {
     const { pane: made } = pane()
-    for (const bad of [null, { type: 'query', text: 'x' }, { type: 'lines', seq: 1, part: 0, last: true, lines: [{ kind: 'typed' }] }, { type: 'lines', seq: 1, part: 0, last: true, lines: [{ kind: 'note', path: 1 }] }]) expect(made.receive(bad)).toBe(false)
+    for (const bad of [null, { type: 'query', text: 'x' }, { type: 'lines', seq: 1, part: 0, last: true, lines: [{ kind: 'typed', ask: null }] }, { type: 'lines', seq: 1, part: 0, last: true, lines: [{ kind: 'typed', text: 'x' }] }, { type: 'lines', seq: 1, part: 0, last: true, lines: [{ kind: 'note', path: 1 }] }]) expect(made.receive(bad)).toBe(false)
     expect(made.typed).toBe('')
   })
 })

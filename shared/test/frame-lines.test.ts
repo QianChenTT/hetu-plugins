@@ -141,6 +141,29 @@ describe("the lines sent to a view's frames", () => {
     expect(sent(frame)).toEqual([['a'], ['b']])
   })
 
+  it('given up on while newer ones went out are not sent for the newer ones', async () => {
+    const { drawer, instance, sender } = await started()
+    const frame = drawer.mountFrame(instance)
+    const posts = () => drawer.calls.filter(verb => verb === 'view.post').length
+    void sender.show(['a'])
+    await until(() => posts() === 1)
+    for (let refused = 0; refused < 3; refused++) {
+      drawer.refuseNext('view.post', 'throttled')
+      if (refused === 0) void sender.show(['b'])
+      await until(() => posts() === refused + 2)
+    }
+    const answer = drawer.delay('view.post')
+    drawer.refuseNext('view.post', 'throttled')
+    await until(() => posts() === 5)
+    void sender.show(['c'])
+    await until(() => posts() === 6)
+    answer()
+    await tick(30)
+    void sender.show(['c'])
+    await tick(30)
+    expect(sent(frame)).toEqual([['a'], ['c']])
+  })
+
   it('given up on go nowhere once their view is closed', async () => {
     const { drawer, instance, sender } = await started()
     drawer.mountFrame(instance)
