@@ -46,7 +46,7 @@ export class Footnotes {
   constructor(ctx: PluginContext) {
     this.ctx = ctx
     this.current = new Current(ctx.editor, () => this.draw())
-    this.frames = new FrameLines(ctx, data => void this.heard(data).catch(threw))
+    this.frames = new FrameLines(ctx, data => void this.heard(data).catch(threw), threw)
   }
 
   async start(): Promise<void> {

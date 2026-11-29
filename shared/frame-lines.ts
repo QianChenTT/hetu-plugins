@@ -14,14 +14,17 @@ export class FrameLines<Line> {
   private readonly ctx: Pick<PluginContext, 'ui' | 'try'>
   // Every other message of a frame
   private readonly heard: (data: unknown) => void
+  // A throw that is no refusal, since nothing waits on most sends
+  private readonly threw: (err: unknown) => void
   // Each instance of the view and the seq of the lines last sent to it
   private readonly instances = new Map<string, number>()
   private lines: readonly Line[] | null = null
   private seq = 0
 
-  constructor(ctx: Pick<PluginContext, 'ui' | 'try'>, heard: (data: unknown) => void) {
+  constructor(ctx: Pick<PluginContext, 'ui' | 'try'>, heard: (data: unknown) => void, threw: (err: unknown) => void) {
     this.ctx = ctx
     this.heard = heard
+    this.threw = threw
   }
 
   start(): void {
@@ -47,7 +50,11 @@ export class FrameLines<Line> {
     await Promise.all([...this.instances.keys()].map(instance => this.send(instance)))
   }
 
-  private async send(instance: string, resends = 0): Promise<void> {
+  private send(instance: string, resends = 0): Promise<void> {
+    return this.deliver(instance, resends).catch(this.threw)
+  }
+
+  private async deliver(instance: string, resends: number): Promise<void> {
     const seq = ++this.seq
     this.instances.set(instance, seq)
     if (this.lines === null) return

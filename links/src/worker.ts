@@ -19,7 +19,7 @@ function threw(err: unknown): void {
 async function start(ctx: PluginContext): Promise<void> {
   const index = new LinkIndex()
   // The frame says nothing the worker acts on
-  const frames = new FrameLines<Line>(ctx, () => {})
+  const frames = new FrameLines<Line>(ctx, () => {}, threw)
   let listing = true
 
   let drawing = false
