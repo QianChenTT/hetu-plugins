@@ -52,7 +52,7 @@ export async function mount(drawer: FakeDrawer): Promise<Mounted> {
   await until(() => drawer.instances().length > 0)
   const frame = drawer.mountFrame(drawer.instances().at(-1)!.instance)
   const opened: (string | null)[] = []
-  const pane = new Pane({ post: data => void frame.post(data), open: path => void opened.push(frame.open(path)) })
+  const pane = new Pane({ post: data => frame.post(data), open: path => void opened.push(frame.open(path)) })
   let fed = 0
   pumps.push(setInterval(() => {
     while (fed < frame.received.length) pane.receive(frame.received[fed++])

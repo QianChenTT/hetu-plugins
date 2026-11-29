@@ -5,6 +5,7 @@ import { definePlugin } from '@hetu/sdk'
 import { type FakeCore, fakeCore, FakeDrawer, type FakeFrame } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { bundleFrame } from '../../shared/bundle.ts'
+import { poster } from '../../shared/page.ts'
 import { Pane } from '../src/frame/pane.ts'
 import type { Line } from '../src/protocol.ts'
 import { MAX_TEXT } from '../src/view.ts'
@@ -33,7 +34,7 @@ async function until(check: () => boolean, ms = 3000): Promise<void> {
 async function mount(drawer: FakeDrawer): Promise<{ frame: FakeFrame, pane: Pane }> {
   await until(() => drawer.instances().length > 0)
   const frame = drawer.mountFrame(drawer.instances().at(-1)!.instance)
-  const pane = new Pane(data => void frame.post(data))
+  const pane = new Pane(poster({ post: data => void frame.post(data) }))
   let fed = 0
   pumps.push(setInterval(() => {
     while (fed < frame.received.length) pane.receive(frame.received[fed++])
@@ -291,6 +292,43 @@ describe('the footnotes view', () => {
     await until(() => rows(pane).length === 1)
     await tick(50)
     expect(drawer.calls).not.toContain('editor.edit')
+  })
+
+  // Each of these characters is six in the JSON the frame sends, so the text typed is within the input's own cap
+  it('keeps text whose message hetu would drop in its row and says so, until what is sent fits', async () => {
+    const { drawer, pane } = await started()
+    const a = drawer.openNote('a.md', NOTE)
+    await until(() => rows(pane).length === 2)
+    const { key } = row(pane, '[^1]')
+    const long = '\ud800'.repeat(12_000)
+    pane.typed(key, long)
+    pane.left(key)
+    expect(pane.drafting(key)).toBe(true)
+    expect(pane.status).toBe('Can’t send [^1]: too long')
+    drawer.type(a, { from: 0, insert: 'x' })
+    await tick(50)
+    expect(pane.drafting(key)).toBe(true)
+    const other = row(pane, '[^2]').key
+    pane.entered(other, long)
+    expect(drawer.calls).not.toContain('editor.edit')
+    pane.entered(other, 'Two')
+    expect(pane.status).toBe('Can’t send [^1]: too long')
+    pane.typed(key, 'Uno')
+    pane.left(key)
+    expect(pane.drafting(key)).toBe(false)
+    expect(pane.status).toBeNull()
+    await until(() => drawer.text(a) === 'xFirst[^1] and second[^2].\n\n[^1]: Uno\n[^2]: Two')
+  })
+
+  it('says nothing more of text too long to send once its row is gone', async () => {
+    const { drawer, pane } = await started()
+    drawer.openNote('a.md', NOTE)
+    await until(() => rows(pane).length === 2)
+    pane.entered(row(pane, '[^2]').key, '\u0001'.repeat(12_000))
+    expect(pane.status).toBe('Can’t send [^2]: too long')
+    drawer.openNote('b.md', 'plain')
+    await until(() => texts(pane).includes('No footnotes in this note'))
+    expect(pane.status).toBeNull()
   })
 
   it("draws a definition past the node's cap cut and refuses to change it there", async () => {
