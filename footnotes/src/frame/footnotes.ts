@@ -1,7 +1,7 @@
 import { connect, type FrameView } from '@hetu/sdk/frame'
-import { followTheme, poster, syncChildren } from '../../../shared/page.ts'
+import { followTheme, keepFocus, poster, syncChildren } from '../../../shared/page.ts'
 import type { Line } from '../protocol.ts'
-import { Pane } from './pane.ts'
+import { Pane, placeAfter } from './pane.ts'
 
 // The view's page in its frame: the pane's lines drawn with the browser's own inputs, focus and scroll, a row kept by
 // its key so an input keeps its focus and its text across lines. Text only, so nothing a note holds is read as markup
@@ -24,6 +24,8 @@ function start(view: FrameView): void {
   const list = document.getElementById('list') as HTMLElement
   const pane = new Pane(poster(view))
   const drawn = new Map<string, Drawn>()
+  // The inputs that take the focus, in the order drawn
+  let inputs = new Map<string, HTMLInputElement>()
 
   function create(key: string): Drawn {
     const row = made('div', 'row')
@@ -75,7 +77,10 @@ function start(view: FrameView): void {
     drawStatus()
     const keys = new Set(pane.lines.map(line => (line.kind === 'footnote' ? line.key : '')))
     for (const key of drawn.keys()) if (!keys.has(key)) drawn.delete(key)
-    syncChildren(list, pane.lines.map(line => (line.kind === 'footnote' ? row(line) : made('div', 'words', line.text))))
+    keepFocus(inputs, () => {
+      syncChildren(list, pane.lines.map(line => (line.kind === 'footnote' ? row(line) : made('div', 'words', line.text))))
+      return inputs = new Map(pane.lines.flatMap(line => (line.kind === 'footnote' && !line.long ? [[line.key, drawn.get(line.key)!.input]] : [])))
+    }, placeAfter)
   }
 
   followTheme(view)

@@ -1,5 +1,12 @@
 import { Joiner } from '../../../shared/lines.ts'
+import { neighbour } from '../../../shared/page.ts'
 import { type Line, lineOf, type ToWorker } from '../protocol.ts'
+
+// The input the keyboard stands in after a draw, the neighbour of one gone. A key is its note's own, so with none left
+// the rows are another note's, where what the human types on must not land, and it is null
+export function placeAfter(key: string, before: readonly string[], after: readonly string[]): string | null {
+  return after.some(each => before.includes(each)) ? neighbour(key, before, after) : null
+}
 
 // The frame's state with no page under it: the lines the worker sent last and the text typed in a row's input and not
 // yet sent, by the row's key. The page draws it and hands it what the human types

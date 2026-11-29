@@ -27,6 +27,24 @@ export function followTheme(view: FrameView): void {
   view.onTheme(theme)
 }
 
+// Where the keyboard stands after a draw, by the rows' keys in order before and after it: on its row, else on the one
+// now in its place, else on the last, null with none
+export function neighbour(key: string, before: readonly string[], after: readonly string[]): string | null {
+  return after.includes(key) ? key : after[Math.min(before.indexOf(key), after.length - 1)] ?? null
+}
+
+// Draws rows, the focus one of those before held put where place says when it lost it. draw answers the rows after it.
+// Focus moves only while the frame holds it, so rows coming while the human types in a note never take it from the note
+export function keepFocus(before: ReadonlyMap<string, HTMLElement>, draw: () => ReadonlyMap<string, HTMLElement>, place = neighbour): void {
+  // Asked before the rows change, since a row gone takes the focus with it
+  const focused = [...before].find(([, row]) => row === document.activeElement)?.[0]
+  const after = draw()
+  if (focused === undefined || !document.hasFocus()) return
+  const to = place(focused, [...before.keys()], [...after.keys()])
+  const row = to === null ? undefined : after.get(to)
+  if (row !== document.activeElement) row?.focus()
+}
+
 // The parent's children made exactly these, in order. Those gone are taken out first, then each is put in place, moved
 // only when out of place, so the one holding focus stays where it is while others come and go around it
 export function syncChildren(parent: Element, children: readonly Element[]): void {

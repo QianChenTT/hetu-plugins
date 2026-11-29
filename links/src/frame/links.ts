@@ -1,6 +1,6 @@
 import { connect, type FrameView } from '@hetu/sdk/frame'
 import { followNotes, noteRow } from '../../../shared/note-rows.ts'
-import { followTheme, poster, syncChildren } from '../../../shared/page.ts'
+import { followTheme, keepFocus, poster, syncChildren } from '../../../shared/page.ts'
 import { shown } from '../../../shared/shown.ts'
 import type { Line } from '../protocol.ts'
 import { Pane } from './pane.ts'
@@ -39,8 +39,10 @@ function start(view: FrameView): void {
       next.set(key, node)
       return node
     })
-    rows = next
-    syncChildren(list, children)
+    keepFocus(rows, () => {
+      syncChildren(list, children)
+      return rows = next
+    })
     drags.again()
   }
 

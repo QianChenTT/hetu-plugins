@@ -1,5 +1,6 @@
 import { Joiner } from '../../../shared/lines.ts'
-import { runName } from '../../../shared/run.ts'
+import { neighbour } from '../../../shared/page.ts'
+import { runName }from '../../../shared/run.ts'
 import { lineOf, type ToWorker } from '../protocol.ts'
 
 // What the pane does outside itself: a message to the worker, answering whether it was sent, and a note opened in front
@@ -93,7 +94,6 @@ export class Pane {
   // Where the keyboard stands after new lines: on its result, else on the one now in its place among those drawn before,
   // else on the last, else in the box
   placeAfter(path: string, before: readonly string[]): Place {
-    if (this.paths.includes(path)) return path
-    return this.paths[Math.min(before.indexOf(path), this.paths.length - 1)] ?? null
+    return neighbour(path, before, this.paths)
   }
 }
