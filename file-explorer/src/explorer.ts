@@ -1,4 +1,5 @@
 import type { PluginContext, Refused, UiEvent } from '@hetu/sdk'
+import { runName } from '../../shared/run.ts'
 import { listAll } from './listing.ts'
 import { piecesOf, type ToFrame, type ToWorker, toWorker } from './protocol.ts'
 import { GAP_MS, Refresher } from './refresh.ts'
@@ -20,11 +21,6 @@ type Answer = Extract<ToFrame, { type: 'answer' }>
 const NOTE = '.md'
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
-
-// A name for this run, so a frame still open from a run before tells this run's trees, numbered from 1 again, as new
-function runName(): string {
-  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, '0')).join('')
-}
 
 // Lists again on each change the luoshu makes or sees made outside it and on events.dropped, which says changes were
 // missed

@@ -1,9 +1,9 @@
 import { checkManifest } from '@hetu/sdk/check-manifest'
 import { writeNotices } from '../notices.ts'
-import { bundle } from './bundle.ts'
+import { bundleFrame } from '../shared/bundle.ts'
 
 const root = import.meta.dirname
-const outputs = await bundle(root)
+const outputs = await bundleFrame(root, 'files')
 for (const output of outputs) {
   console.log(`${output.path}: ${output.bytes} bytes`)
 }

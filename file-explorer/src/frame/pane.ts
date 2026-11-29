@@ -1,5 +1,5 @@
 import { type Listed, toFrame, type ToWorker } from '../protocol.ts'
-import { shown } from '../shown.ts'
+import { shown } from '../../../shared/shown.ts'
 
 // The frame's state with no page under it: the rows of the last whole tree the worker sent, the selected row, what the
 // bar asks for and the status line. The page draws it and hands it the human's clicks and keys

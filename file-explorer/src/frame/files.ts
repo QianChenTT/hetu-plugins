@@ -1,5 +1,6 @@
-import { connect, DRAG_PREFIX, type FrameView, type Theme } from '@hetu/sdk/frame'
-import { shown } from '../shown.ts'
+import { connect, DRAG_PREFIX, type FrameView } from '@hetu/sdk/frame'
+import { followTheme } from '../../../shared/page.ts'
+import { shown } from '../../../shared/shown.ts'
 import { keyOf, labelOf, type Mode, Pane, question, type Row } from './pane.ts'
 
 // The explorer's page in its frame: the pane drawn as rows of the browser's own, keyed by path so a row keeps its
@@ -259,18 +260,7 @@ function start(view: FrameView): void {
     pane.cancel()
   })
 
-  // hetu's theme as the port has it, which can be newer than hetu-theme.css read at load, then each change. A variable
-  // a new theme leaves out goes back to the stylesheet's
-  let themed = new Set<string>()
-  const theme = (variables: Theme) => {
-    const root = document.documentElement.style
-    for (const variable of themed) if (!Object.hasOwn(variables, variable)) root.removeProperty(variable)
-    for (const [variable, value] of Object.entries(variables)) root.setProperty(variable, value)
-    themed = new Set(Object.keys(variables))
-  }
-  theme(view.theme())
-  view.onTheme(theme)
-
+  followTheme(view)
   view.onMessage(data => pane.receive(data))
   pane.ready()
   draw()
