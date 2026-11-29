@@ -53,7 +53,6 @@ export class Pane {
       this.drafts.delete(key)
       this.tooLong.delete(key)
     } else {
-      this.drafts.set(key, value)
       this.tooLong.add(key)
     }
   }
