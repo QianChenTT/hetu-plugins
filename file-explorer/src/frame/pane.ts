@@ -21,17 +21,26 @@ export type Mode =
 
 // What the pane does outside itself: a message to the worker, a note opened in front as the human's
 export type Out = { post(data: ToWorker): void, open(path: string): void }
+// Whether the frame runs on a Mac, whose delete key sends Backspace, and the frame's clock
+export type Where = { readonly mac: boolean, now(): number }
 
 const NOTE = '.md'
 const NONE: Mode = { kind: 'none' }
 // Trees in a row that neither show the note the selection waits for nor open a folder toward it, after which it is
 // taken as gone, made and removed before a tree showed it
 const WAIT_TREES = 3
+// How long after the human's press a note it made is still opened by the frame, under the OPEN_GRACE_MS hetu counts an
+// open as theirs for, since hetu saw the press before the frame did and hears of the open after it
+export const OPEN_WITHIN_MS = 400
 
 // A folder and a note may share a path, so a row is named by both
 export const keyOf = (row: Pick<Row, 'kind' | 'path'>) => `${row.kind}:${row.path}`
 export const labelOf = (row: Row) => shown(row.name)
-export const question = (path: string) => `Move ${shown(path)} to the recycle bin?`
+// The question a delete asks and its yes, with the name the system gives where the note goes
+export const deleteWords = (path: string, mac: boolean) => ({
+  question: `Move ${shown(path)} to the ${mac ? 'Trash' : 'recycle bin'}?`,
+  yes: `Move to ${mac ? 'Trash' : 'recycle bin'}`,
+})
 
 const join = (folder: string, name: string) => (folder === '' ? name : `${folder}/${name}`)
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
@@ -39,8 +48,11 @@ const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/
 export class Pane {
   rows: readonly Row[] = []
   selected: string | null = null
+  // Where the keyboard stands with no row selected: the row now in the place of the selected one that went
+  resting: string | null = null
   mode: Mode = NONE
   private readonly out: Out
+  private readonly where: Where
   private readonly at = new Map<string, number>()
   private listed = new Map<string, Listed>()
   // The worker's run, the tree whose pieces are coming, put together by folder with the count of pieces taken, the seq
@@ -59,17 +71,48 @@ export class Pane {
   private filled: { path: string, text: string } | null = null
   private listing: string | null = null
   private told: string | null = null
+  // Why the name box's ask was refused
+  private refused: string | null = null
   private asks = 0
   // The create or rename asked and not yet answered, whose answer closes the box
   private asked: number | null = null
+  // The human's last press in the frame while focus stays in it, not yet spent on an open, and the create it asked
+  private press: { at: number } | null = null
+  private made: { ask: number, press: { at: number } } | null = null
   private changed: () => void = () => {}
 
-  constructor(out: Out) {
+  constructor(out: Out, where: Where) {
     this.out = out
+    this.where = where
   }
 
   get status(): string | null {
     return this.told ?? this.listing
+  }
+
+  // The line beside the name box
+  get boxLine(): string | null {
+    return this.refused
+  }
+
+  // The human pressed in the frame, or pressed Enter in it, as hetu counts presses there
+  pressed(): void {
+    this.press = { at: this.where.now() }
+  }
+
+  // Letting go of the press counts it from then, as hetu does
+  released(): void {
+    if (this.press !== null) this.press.at = this.where.now()
+  }
+
+  // Focus left the frame, so a press in it is worth nothing anymore
+  left(): void {
+    this.press = null
+  }
+
+  private open(path: string): void {
+    this.press = null
+    this.out.open(path)
   }
 
   onChange(listener: () => void): void {
@@ -121,9 +164,11 @@ export class Pane {
     this.showTree()
   }
 
-  // The rows of the new tree, the selection kept on its row, else moved to the row now in its place
+  // The rows of the new tree, the selection kept on its row, else moved to the row now in its place when a folder closed
+  // over it. A row gone leaves none selected, so a second Delete is never about a note not picked
   private showTree(): void {
-    const before = this.selected === null ? -1 : this.at.get(this.selected) ?? -1
+    const held = this.selected ?? this.resting
+    const before = held === null ? -1 : this.at.get(held) ?? -1
     const rows: Row[] = []
     const walk = (path: string, depth: number) => {
       const folder = this.listed.get(path)
@@ -151,11 +196,20 @@ export class Pane {
         this.waiting = null
         this.selected = null
       }
-    } else if (this.selected !== null) {
-      const moved = rows[Math.min(before, rows.length - 1)]
-      this.selected = before < 0 || moved === undefined ? null : keyOf(moved)
+    } else if (held !== null && !this.at.has(held)) {
+      const row = before < 0 ? undefined : rows[Math.min(before, rows.length - 1)]
+      const moved = row === undefined ? null : keyOf(row)
+      const folded = this.selected !== null && this.hidden(held.slice(held.indexOf(':') + 1))
+      this.selected = folded ? moved : null
+      this.resting = folded ? null : moved
     }
     this.changed()
+  }
+
+  // Whether a closed folder of the tree holds the path
+  private hidden(path: string): boolean {
+    for (let up = parentOf(path); up !== ''; up = parentOf(up)) if (this.find(keyOf({ kind: 'folder', path: up }))?.open === false) return true
+    return false
   }
 
   // The first closed folder above the note the selection waits for opened, one each tree, so a note made or moved into
@@ -177,18 +231,25 @@ export class Pane {
   private answered(answer: Extract<ReturnType<typeof toFrame>, { type: 'answer' }>): void {
     const mine = answer.ask === this.asked
     if (mine) this.asked = null
+    const made = this.made?.ask === answer.ask ? this.made : null
+    if (made !== null) this.made = null
     if (!answer.ok) {
-      this.told = answer.text
+      if (mine) this.refused = answer.text
+      else this.told = answer.text
       return this.changed()
     }
     this.told = null
+    if (mine) this.refused = null
     if (answer.path !== null) {
+      this.resting = null
       this.selected = keyOf({ kind: 'note', path: answer.path })
       this.waiting = this.at.has(this.selected) ? null : answer.path
       this.misses = 0
       this.reveal()
     }
     if (mine && (this.mode.kind === 'create' || this.mode.kind === 'rename')) this.mode = NONE
+    // Only on the press that made the note and only while it counts, since hetu would open the note in the background
+    if (mine && answer.path !== null && made !== null && made.press === this.press && this.where.now() - made.press.at <= OPEN_WITHIN_MS) this.open(answer.path)
     this.changed()
   }
 
@@ -205,6 +266,7 @@ export class Pane {
   select(key: string): void {
     if (!this.at.has(key) || key === this.selected) return
     this.selected = key
+    this.resting = null
     this.waiting = null
     this.changed()
   }
@@ -220,7 +282,7 @@ export class Pane {
     const row = index === undefined ? undefined : this.rows[index]
     if (row === undefined) return
     this.select(key)
-    if (row.kind === 'note') this.out.open(row.path)
+    if (row.kind === 'note') this.open(row.path)
     else this.fold(row, !this.isOpen(row))
   }
 
@@ -248,6 +310,10 @@ export class Pane {
     if (this.typing()) return false
     const index = this.selected === null ? undefined : this.at.get(this.selected)
     const row = this.row()
+    if (this.resting !== null && (name === 'ArrowDown' || name === 'ArrowUp')) {
+      this.select(this.resting)
+      return true
+    }
     switch (name) {
       case 'ArrowDown':
         this.selectAt(index === undefined ? 0 : index + 1)
@@ -280,6 +346,10 @@ export class Pane {
       case 'F2':
         this.renaming()
         return true
+      case 'Backspace':
+        if (!this.where.mac) return false
+        this.asking()
+        return true
       case 'Delete':
         this.asking()
         return true
@@ -291,6 +361,7 @@ export class Pane {
   private show(mode: Mode): void {
     this.mode = mode
     this.told = null
+    this.refused = null
     this.changed()
   }
 
@@ -338,6 +409,7 @@ export class Pane {
     const value = filled !== null && mode.value.startsWith(filled.text) ? `${filled.path}${mode.value.slice(filled.text.length)}` : mode.value
     const ask = ++this.asks
     this.asked = ask
+    this.made = mode.kind === 'create' && this.press !== null ? { ask, press: this.press } : null
     this.out.post(mode.kind === 'create' ? { type: 'create', ask, path: value } : { type: 'rename', ask, from: mode.from, to: value })
   }
 

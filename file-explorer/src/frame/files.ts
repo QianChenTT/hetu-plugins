@@ -2,7 +2,7 @@ import { connect, type FrameView } from '@hetu/sdk/frame'
 import { dragNotes } from '../../../shared/drag.ts'
 import { followTheme } from '../../../shared/page.ts'
 import { shown } from '../../../shared/shown.ts'
-import { keyOf, labelOf, type Mode, Pane, question, type Row } from './pane.ts'
+import { deleteWords, keyOf, labelOf, type Mode, Pane, type Row } from './pane.ts'
 
 // The explorer's page in its frame: the pane drawn as rows of the browser's own, keyed by path so a row keeps its
 // element, its focus and its hover across trees. Focus moves only while the frame holds it, so a tree coming while the
@@ -25,13 +25,14 @@ type Drawn = { name: string, depth: number, open: boolean, selected: boolean, ta
 function start(view: FrameView): void {
   const tree = element<HTMLDivElement>('tree')
   const status = element<HTMLDivElement>('status')
-  const buttons = { new: element<HTMLButtonElement>('new'), rename: element<HTMLButtonElement>('rename'), delete: element<HTMLButtonElement>('delete'), cancel: element<HTMLButtonElement>('cancel') }
+  const boxLine = element<HTMLDivElement>('boxline')
+  const buttons = { new: element<HTMLButtonElement>('new'), rename: element<HTMLButtonElement>('rename'), delete: element<HTMLButtonElement>('delete'), submit: element<HTMLButtonElement>('submit'), cancel: element<HTMLButtonElement>('cancel') }
   const name = element<HTMLInputElement>('name')
   const bar = element<HTMLDivElement>('bar')
   const ask = made('div', 'ask')
   ask.setAttribute('role', 'alertdialog')
   const asked = made('p', '')
-  const yes = made('button', '', 'Move to recycle bin')
+  const yes = made('button', '')
   const no = made('button', '', 'Cancel')
   yes.type = 'button'
   no.type = 'button'
@@ -40,7 +41,8 @@ function start(view: FrameView): void {
   ask.append(asked, choices)
   ask.setAttribute('aria-label', 'Delete')
 
-  const pane = new Pane({ post: data => view.post(data), open: path => view.open(path) })
+  const mac = navigator.platform.startsWith('Mac')
+  const pane = new Pane({ post: data => view.post(data), open: path => view.open(path) }, { mac, now: () => performance.now() })
   const elements = new Map<string, HTMLDivElement>()
   const drawnRows = new WeakMap<HTMLDivElement, Drawn>()
   let drawnMode: Mode = pane.mode
@@ -86,7 +88,7 @@ function start(view: FrameView): void {
       elements.delete(key)
     }
     const selected = pane.selected !== null && keys.has(pane.selected) ? pane.selected : null
-    const tab = selected ?? (pane.rows[0] === undefined ? null : keyOf(pane.rows[0]))
+    const tab = selected ?? pane.resting ?? (pane.rows[0] === undefined ? null : keyOf(pane.rows[0]))
     let cursor = tree.firstElementChild
     for (const row of pane.rows) {
       const key = keyOf(row)
@@ -105,11 +107,18 @@ function start(view: FrameView): void {
   // The question under the row it asks about, or above the rows while that row isn't shown
   function drawAsk(): void {
     if (pane.mode.kind !== 'confirm') return ask.remove()
-    asked.textContent = question(pane.mode.path)
+    const words = deleteWords(pane.mode.path, mac)
+    asked.textContent = words.question
+    yes.textContent = words.yes
     const under = elements.get(keyOf({ kind: 'note', path: pane.mode.path }))
     if (under !== undefined) {
       if (ask.previousElementSibling !== under) under.after(ask)
     } else if (tree.firstElementChild !== ask) tree.prepend(ask)
+  }
+
+  function say(line: HTMLElement, text: string | null): void {
+    line.hidden = text === null
+    line.textContent = text === null ? '' : shown(text)
   }
 
   function drawBar(): void {
@@ -122,15 +131,16 @@ function start(view: FrameView): void {
     buttons.rename.disabled = !note
     buttons.delete.disabled = !note
     name.hidden = !asking
+    buttons.submit.hidden = !asking
+    buttons.submit.textContent = mode.kind === 'rename' ? 'Rename' : 'Create'
     buttons.cancel.hidden = !asking
     // The box is filled when it opens, then left to the human
     if (asking && (!typing(drawnMode) || drawnMode.kind !== mode.kind)) {
       name.value = mode.value
       name.placeholder = mode.kind === 'create' ? 'folder/name' : 'folder/new name'
     }
-    const text = pane.status
-    status.hidden = text === null
-    status.textContent = text === null ? '' : shown(text)
+    say(boxLine, pane.boxLine)
+    say(status, pane.status)
   }
 
   function draw(): void {
@@ -161,7 +171,7 @@ function start(view: FrameView): void {
     if (mode.kind === 'confirm' && before.kind !== 'confirm') return no.focus()
     const back = mode.kind === 'none' && before.kind !== 'none' && inAsk
     if (!inRows && !lost && !back) return
-    const row = pane.selected === null ? undefined : elements.get(pane.selected)
+    const row = elements.get(pane.selected ?? pane.resting ?? '')
     if (row !== undefined && document.activeElement !== row) row.focus()
   }
 
@@ -195,6 +205,11 @@ function start(view: FrameView): void {
   buttons.new.addEventListener('click', () => pane.creating())
   buttons.rename.addEventListener('click', () => pane.renaming())
   buttons.delete.addEventListener('click', () => pane.asking())
+  buttons.submit.addEventListener('click', () => {
+    pane.submit()
+    // Back to the box for another name should this one be refused
+    name.focus()
+  })
   buttons.cancel.addEventListener('click', () => pane.cancel())
   name.addEventListener('input', () => pane.typed(name.value))
   name.addEventListener('keydown', event => {
@@ -213,6 +228,15 @@ function start(view: FrameView): void {
     event.preventDefault()
     pane.cancel()
   })
+
+  // The human's presses as hetu counts them, heard before anything they do
+  const enter = (event: KeyboardEvent) => event.key === 'Enter' && !event.repeat && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey
+  window.addEventListener('mousedown', () => pane.pressed(), true)
+  window.addEventListener('mouseup', () => pane.released(), true)
+  window.addEventListener('keydown', event => {
+    if (enter(event)) pane.pressed()
+  }, true)
+  window.addEventListener('blur', () => pane.left())
 
   followTheme(view)
   view.onMessage(data => pane.receive(data))

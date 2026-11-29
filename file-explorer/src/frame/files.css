@@ -20,6 +20,7 @@ body {
 
 .bar {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 0 4px 8px;
 }
@@ -44,7 +45,7 @@ button:disabled {
 }
 
 #name {
-  flex: 1 1 auto;
+  flex: 1 1 8em;
   min-width: 0;
   padding: 2px 6px;
   border: 1px solid var(--hetu-color-border, #dddddd);
