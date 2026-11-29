@@ -7,9 +7,11 @@ import type { Line } from './protocol.ts'
 // view, so an edit never cuts it
 export const MAX_TEXT = 4000
 
-// Keys that stay with a footnote's row across draws, so an edit names the footnote of the row it was made in. A key
-// carries the run it was made in, so a frame still open from a run before names no row of this one
+// Keys that stay with a footnote's row across draws, so an edit names the note and the footnote of the row it was made
+// in. A key carries the run it was made in, so a frame still open from a run before names no row of this one
 export class Keys {
+  // The note the keys belong to, null with none
+  note: string | null = null
   private readonly run = runName()
   private readonly byFootnote = new Map<string, string>()
   private readonly byKey = new Map<string, string>()
@@ -29,8 +31,9 @@ export class Keys {
     return this.byKey.get(key)
   }
 
-  // Forgets every key, for another note
-  clear(): void {
+  // Forgets every key, for another note's
+  startNote(note: string | null): void {
+    this.note = note
     this.byFootnote.clear()
     this.byKey.clear()
   }

@@ -36,8 +36,6 @@ export class Footnotes {
   private readonly keys = new Keys()
   private highlighted: string | null = null
   private status: string | null = null
-  // The note the rows' keys belong to
-  private shownNote: string | null = null
   // The note and version the definitions were last hidden and the references marked for
   private marked: { instance: string, version: number } | null = null
   private drawing = false
@@ -112,14 +110,16 @@ export class Footnotes {
   private async heard(data: unknown): Promise<void> {
     const asked = defineOf(data)
     const id = asked === null ? undefined : this.keys.footnote(asked.key)
-    if (asked !== null && id !== undefined) await this.define(id, asked.value)
+    if (asked !== null && id !== undefined) await this.define(this.keys.note, id, asked.value)
   }
 
-  // The footnote's definition changed to value in the open note, as an edit the human then saves
-  private async define(id: string, value: string): Promise<void> {
+  // The footnote's definition changed to value in the open note, as an edit the human then saves. Nothing when the open
+  // note is another than the one the row was drawn for, as one just opened whose rows are not drawn yet
+  private async define(path: string | null, id: string, value: string): Promise<void> {
     const note = this.current.get()
-    const copy = note === null ? null : await this.textOf(note.instance)
-    if (note === null || copy === null) return
+    if (note === null || note.path !== path) return
+    const copy = await this.textOf(note.instance)
+    if (copy === null) return
     const footnote = footnotes(copy.text).find(each => each.id === id)
     // A definition too long for its row is drawn cut, so a change from the view would cut it
     if (footnote === undefined || footnote.text === value || (footnote.text ?? '').length > MAX_TEXT) return this.paint()
@@ -175,9 +175,8 @@ export class Footnotes {
       do {
         this.drawAgain = false
         const note = this.current.get()
-        if (note?.path !== this.shownNote) {
-          this.shownNote = note?.path ?? null
-          this.keys.clear()
+        if ((note?.path ?? null) !== this.keys.note) {
+          this.keys.startNote(note?.path ?? null)
           this.highlighted = null
           this.status = null
         }
