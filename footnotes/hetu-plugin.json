@@ -3,8 +3,8 @@
   "name": "Footnotes",
   "version": "0.1.0",
   "api": "^3",
-  "entries": { "worker": "dist/worker.js" },
-  "views": { "footnotes": { "title": "Footnotes", "kind": "view" } },
+  "entries": { "worker": "dist/worker.js", "frames": { "footnotes": "dist/footnotes.html" } },
+  "views": { "footnotes": { "title": "Footnotes", "kind": "view", "frame": "footnotes" } },
   "capabilities": [
     { "type": "ui.read", "paths": ["**"] },
     { "type": "ui.edit", "paths": ["**"] },

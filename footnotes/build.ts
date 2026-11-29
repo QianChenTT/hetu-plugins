@@ -1,10 +1,10 @@
 import { checkManifest } from '@hetu/sdk/check-manifest'
-import { buildPlugin } from '@hetu/sdk/esbuild'
 import { writeNotices } from '../notices.ts'
+import { bundleFrame } from '../shared/bundle.ts'
 
-// Builds the worker, then checks the manifest against what was built
+// Builds the worker and the frame, then checks the manifest against what was built
 const root = import.meta.dirname
-const outputs = await buildPlugin(root, { entries: { 'dist/worker.js': 'src/worker.ts' }, workers: ['dist/worker.js'] })
+const outputs = await bundleFrame(root, 'footnotes')
 for (const output of outputs) {
   console.log(`${output.path}: ${output.bytes} bytes`)
 }

@@ -1,9 +1,11 @@
-import { definePlugin, type PluginContext, type UiEvent } from '@hetu/sdk'
+import { definePlugin, type PluginContext } from '@hetu/sdk'
+import { FrameLines } from '../../shared/frame-lines.ts'
 import { Current } from './current.ts'
 import {
   applyChanges, type ChangeJson, definitionsBlock, type Footnote, footnoteOf, footnotes, insertFootnote, linkId, references, setDefinition,
 } from './footnotes.ts'
-import { Ids, viewOf } from './view.ts'
+import { defineOf, type Line } from './protocol.ts'
+import { Keys, linesOf, MAX_TEXT } from './view.ts'
 
 // The key that puts a numbered footnote in, the plugin's own binding until a shortcuts plugin holds the table
 export const INSERT_KEY = 'Mod-Shift-f'
@@ -13,7 +15,6 @@ const DEFINITIONS = 'definitions'
 // The set of link marks over the references in the text
 const REFERENCES = 'references'
 
-type ViewEvent = Extract<UiEvent, { topic: 'view.event' }>
 type CommandEvent = { command: string, instance: string | null, version?: number, selection?: { anchor: number, head: number }[] }
 type ChangedEvent = { instance: string, version: number, changes: ChangeJson }
 type LinkEvent = { instance: string, version: number, id: string }
@@ -30,13 +31,12 @@ function threw(err: unknown): void {
 export class Footnotes {
   private readonly ctx: PluginContext
   private readonly current: Current
-  private readonly instances = new Set<string>()
+  private readonly frames: FrameLines<Line>
   private readonly copies = new Map<string, Copy>()
-  private readonly ids = new Ids()
-  private readonly drafts = new Map<string, string>()
+  private readonly keys = new Keys()
   private highlighted: string | null = null
   private status: string | null = null
-  // The note the rows' ids and drafts belong to
+  // The note the rows' keys belong to
   private shownNote: string | null = null
   // The note and version the definitions were last hidden and the references marked for
   private marked: { instance: string, version: number } | null = null
@@ -46,6 +46,7 @@ export class Footnotes {
   constructor(ctx: PluginContext) {
     this.ctx = ctx
     this.current = new Current(ctx.editor, () => this.draw())
+    this.frames = new FrameLines(ctx, data => void this.heard(data).catch(threw))
   }
 
   async start(): Promise<void> {
@@ -54,16 +55,10 @@ export class Footnotes {
     this.ctx.editor.on('command', event => void this.command(event as unknown as CommandEvent).catch(threw))
     this.ctx.editor.on('link', event => void this.clicked(event as unknown as LinkEvent).catch(threw))
     this.current.start()
-    this.ctx.ui.on('view.opened', event => {
-      this.instances.add(event.instance)
-      this.draw()
-    })
-    this.ctx.ui.on('view.closed', event => {
-      this.instances.delete(event.instance)
-    })
+    this.frames.start()
+    this.ctx.ui.on('view.opened', () => this.draw())
     // A note closed is told only to a plugin that marked it, so the open notes are listed again when the view shows
     this.ctx.ui.on('view.shown', () => void this.current.refresh().then(() => this.draw()).catch(threw))
-    this.ctx.ui.on('view.event', event => void this.heard(event).catch(threw))
     // Kept by the SDK and sent again on each new port, so a refusal while no editor page is open passes
     await this.ctx.try(this.ctx.editor.bind([{ key: INSERT_KEY, command: INSERT }]))
   }
@@ -114,19 +109,10 @@ export class Footnotes {
     return copy
   }
 
-  private async heard(event: ViewEvent): Promise<void> {
-    if (!this.instances.has(event.instance)) return
-    const id = this.ids.footnote(event.node)
-    if (id === undefined || !event.node.startsWith('def-')) return
-    if (event.type === 'input' && typeof event.value === 'string') {
-      this.drafts.set(id, event.value)
-      return
-    }
-    if (event.type !== 'change' && event.type !== 'submit') return
-    const value = typeof event.value === 'string' ? event.value : this.drafts.get(id)
-    this.drafts.delete(id)
-    if (value === undefined) return
-    await this.define(id, value)
+  private async heard(data: unknown): Promise<void> {
+    const asked = defineOf(data)
+    const id = asked === null ? undefined : this.keys.footnote(asked.key)
+    if (asked !== null && id !== undefined) await this.define(id, asked.value)
   }
 
   // The footnote's definition changed to value in the open note, as an edit the human then saves
@@ -135,7 +121,8 @@ export class Footnotes {
     const copy = note === null ? null : await this.textOf(note.instance)
     if (note === null || copy === null) return
     const footnote = footnotes(copy.text).find(each => each.id === id)
-    if (footnote === undefined || footnote.text === value) return this.paint()
+    // A definition too long for its row is drawn cut, so a change from the view would cut it
+    if (footnote === undefined || footnote.text === value || (footnote.text ?? '').length > MAX_TEXT) return this.paint()
     const edited = await this.ctx.try(this.ctx.editor.edit(note.instance, copy.version, setDefinition(copy.text, footnote, value)))
     this.status = edited.ok ? null : `Can’t change [^${id}]: ${edited.refused.code}`
     if (!edited.ok) this.copies.delete(note.instance)
@@ -190,8 +177,7 @@ export class Footnotes {
         const note = this.current.get()
         if (note?.path !== this.shownNote) {
           this.shownNote = note?.path ?? null
-          this.ids.clear()
-          this.drafts.clear()
+          this.keys.clear()
           this.highlighted = null
           this.status = null
         }
@@ -200,8 +186,7 @@ export class Footnotes {
         const copy = note === null ? null : await this.textOf(note.instance)
         const listed: Footnote[] = copy === null ? [] : footnotes(copy.text)
         if (note !== null && copy !== null) await this.mark(note.instance, copy)
-        const tree = viewOf({ note: note?.path ?? null, footnotes: listed, drafts: this.drafts, highlighted: this.highlighted, status: this.status, ids: this.ids })
-        for (const instance of this.instances) await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
+        this.frames.show(linesOf({ note: note?.path ?? null, footnotes: listed, highlighted: this.highlighted, status: this.status, keys: this.keys }))
       } while (this.drawAgain)
     } finally {
       this.drawing = false

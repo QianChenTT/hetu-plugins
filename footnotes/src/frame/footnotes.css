@@ -1,0 +1,57 @@
+/* The view's looks from hetu's theme variables, with the defaults of hetu's own page where none is set */
+
+body {
+  margin: 0;
+  background-color: var(--hetu-color-bg, #ffffff);
+  color: var(--hetu-color-fg, #1f1f1f);
+  font-family: var(--hetu-font-ui, system-ui, sans-serif);
+  font-size: var(--hetu-font-size, 13px);
+}
+
+#list {
+  padding: 8px 4px;
+}
+
+.words {
+  padding: 4px 8px;
+  color: var(--hetu-color-muted, #6b6b6b);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: var(--hetu-radius, 4px);
+}
+
+.row.marked {
+  border-color: var(--hetu-color-accent, #1a5fb4);
+  background-color: var(--hetu-color-surface, #f6f6f6);
+}
+
+.label {
+  flex: none;
+  color: var(--hetu-color-muted, #6b6b6b);
+  font-family: var(--hetu-font-mono, ui-monospace, monospace);
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+
+.definition {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 1px solid var(--hetu-color-border, #dddddd);
+  border-radius: var(--hetu-radius, 4px);
+  background-color: var(--hetu-color-bg, #ffffff);
+  color: var(--hetu-color-fg, #1f1f1f);
+  font: inherit;
+}
+
+.definition:disabled {
+  color: var(--hetu-color-muted, #6b6b6b);
+}
