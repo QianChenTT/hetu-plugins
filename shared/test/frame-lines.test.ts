@@ -1,0 +1,123 @@
+import { definePlugin } from '@hetu/sdk'
+import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import { FrameLines } from '../frame-lines.ts'
+
+const manifest = {
+  id: 'lines', name: 'Lines', version: '0.1.0', api: '^3',
+  entries: { worker: 'dist/worker.js', frames: { lines: 'dist/lines.html' } },
+  views: { lines: { title: 'Lines', kind: 'view', frame: 'lines' } },
+  capabilities: [{ type: 'ui.view' }],
+}
+const cores: FakeCore[] = []
+
+afterEach(async () => {
+  for (const made of cores.splice(0)) await made.close()
+})
+
+const tick = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
+
+async function until(check: () => boolean, ms = 3000): Promise<void> {
+  for (const end = Date.now() + ms; !check();) {
+    if (Date.now() > end) throw new Error('nothing arrived in time')
+    await tick(10)
+  }
+}
+
+// A plugin of one frame view, its sender handed back and what its frames said written down
+async function started() {
+  const drawer = new FakeDrawer()
+  const fake = fakeCore({ manifest, drawer })
+  cores.push(fake)
+  const heard: unknown[] = []
+  let sender!: FrameLines<string>
+  const plugin = definePlugin({
+    start: ctx => {
+      sender = new FrameLines<string>(ctx, data => heard.push(data))
+      sender.start()
+    },
+  })
+  expect(await fake.start(plugin)).toEqual({ state: 'ready' })
+  await until(() => drawer.instances().length === 1)
+  await tick(20)
+  return { drawer, instance: drawer.instances()[0]!.instance, sender, heard }
+}
+
+const sent = (frame: { received: readonly unknown[] }) => frame.received.map(data => (data as { lines: string[] }).lines)
+
+describe("the lines sent to a view's frames", () => {
+  it('reach a frame that says ready after they were shown, and each change after', async () => {
+    const { drawer, instance, sender, heard } = await started()
+    sender.show(['a'])
+    await tick(30)
+    const frame = drawer.mountFrame(instance)
+    await tick(30)
+    expect(sent(frame)).toEqual([])
+    frame.post({ type: 'ready' })
+    await until(() => sent(frame).length === 1)
+    sender.show(['a', 'b'])
+    await until(() => sent(frame).length === 2)
+    expect(sent(frame)).toEqual([['a'], ['a', 'b']])
+    expect(heard).toEqual([])
+  })
+
+  it('wait for the first show when the frame is ready before it', async () => {
+    const { drawer, instance, sender } = await started()
+    const frame = drawer.mountFrame(instance)
+    frame.post({ type: 'ready' })
+    await tick(30)
+    expect(sent(frame)).toEqual([])
+    sender.show([])
+    await until(() => sent(frame).length === 1)
+  })
+
+  it('go out only when they changed', async () => {
+    const { drawer, instance, sender } = await started()
+    const frame = drawer.mountFrame(instance)
+    sender.show(['a'])
+    sender.show(['a'])
+    sender.show(['b'])
+    sender.show(['b'])
+    await tick(30)
+    expect(sent(frame)).toEqual([['a'], ['b']])
+  })
+
+  it('go again after hetu refused them, with no ask from the frame, and not past newer ones', async () => {
+    const { drawer, instance, sender } = await started()
+    const frame = drawer.mountFrame(instance)
+    drawer.refuseNext('view.post', 'throttled')
+    sender.show(['a'])
+    await until(() => sent(frame).length === 1)
+    expect(sent(frame)).toEqual([['a']])
+    drawer.refuseNext('view.post', 'throttled')
+    sender.show(['b'])
+    await tick(20)
+    sender.show(['c'])
+    await tick(700)
+    expect(sent(frame)).toEqual([['a'], ['c']])
+  })
+
+  it('are not sent again to a frame that never loaded, which asks with ready', async () => {
+    const { drawer, sender } = await started()
+    sender.show(['a'])
+    await tick(700)
+    expect(drawer.calls.filter(verb => verb === 'view.post')).toHaveLength(1)
+  })
+
+  it('go no further to a closed view', async () => {
+    const { drawer, instance, sender } = await started()
+    drawer.emit({ topic: 'view.closed', instance })
+    await tick(20)
+    sender.show(['a'])
+    await tick(20)
+    expect(drawer.calls).not.toContain('view.post')
+  })
+
+  it('leave every other message of a frame to the plugin, and none of a view not its own', async () => {
+    const { drawer, instance, heard } = await started()
+    drawer.mountFrame(instance).post({ type: 'define' })
+    drawer.emit({ topic: 'view.message', instance: 'v99', data: { type: 'define' } })
+    await tick(30)
+    expect(heard).toEqual([{ type: 'define' }])
+  })
+})

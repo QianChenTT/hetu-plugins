@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { checkManifest } from '@hetu/sdk/check-manifest'
 import { describe, expect, it } from 'vitest'
-import { bundle } from '../bundle.ts'
+import { bundleFrame } from '../../shared/bundle.ts'
 import { manifest } from './helpers.ts'
 
 const root = path.join(import.meta.dirname, '..')
@@ -32,14 +32,14 @@ describe('the explorer\'s manifest', () => {
   })
 
   it('passes the checks hetu\'s loader makes, built as its build script builds it', async () => {
-    await bundle(root)
+    await bundleFrame(root, 'files')
     expect(await checkManifest(root, { built: true })).toEqual([])
   })
 
   // The frame's policy takes scripts and styles only from the plugin's own files, so the page holds none of its own,
   // and hetu-theme.css sits at the root of the frame's ticket, one folder above the page
   it('builds a page that loads its script, its stylesheet and hetu\'s theme from files, with nothing inline', async () => {
-    await bundle(root)
+    await bundleFrame(root, 'files')
     const page = await readFile(path.join(root, 'dist', 'files.html'), 'utf8')
     expect(page).toMatch(/<link rel="stylesheet" href="\.\.\/hetu-theme\.css">/)
     expect(page).toMatch(/<link rel="stylesheet" href="files\.css">/)

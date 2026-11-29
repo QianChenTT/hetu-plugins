@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_FRAME_MESSAGE } from '../../hetu/core/api/ui-limits.ts'
 import { measurePlain, plainProblem } from '../../hetu/core/api/measure.ts'
-import { type Listed, MAX_MESSAGE_BYTES, piecesOf, sizeOf, toFrame, toWorker } from '../src/protocol.ts'
+import { MAX_MESSAGE_BYTES, sizeOf } from '../../shared/size.ts'
+import { type Listed, piecesOf, toFrame, toWorker } from '../src/protocol.ts'
 import { treeOf } from '../src/tree.ts'
 
 const tree = treeOf([['a/1.md', 'a/b/2.md', 'a/b/c/3.md', 'd.md']])

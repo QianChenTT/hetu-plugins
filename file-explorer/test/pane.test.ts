@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Pane, keyOf, labelOf, question, type Row } from '../src/frame/pane.ts'
 import { piecesOf, type ToWorker } from '../src/protocol.ts'
-import { shown } from '../src/shown.ts'
+import { shown } from '../../shared/shown.ts'
 import { treeOf } from '../src/tree.ts'
 
 // A pane with what it posts and opens written down, fed trees as the worker would send them
