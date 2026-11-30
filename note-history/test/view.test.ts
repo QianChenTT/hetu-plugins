@@ -9,7 +9,7 @@ import { parseDrawerCall } from '../../hetu/core/api/ui.ts'
 import { QUIET_MS } from '../src/schedule.ts'
 import { type Clock, Committer } from '../src/committer.ts'
 import { LOG_LIMIT, viewOf } from '../src/view.ts'
-import { Viewer } from '../src/viewer.ts'
+import { RELOAD_MS, Viewer } from '../src/viewer.ts'
 
 const manifestPath = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
 const declared = JSON.parse(readFileSync(manifestPath, 'utf8')) as { capabilities: unknown[] }
@@ -438,6 +438,9 @@ describe('a throw that is no refusal', () => {
     const { fake, drawer } = core()
     await commit(fake, 'n/a.md', 'one')
     await fake.start(wrapped(ctx => ({ history: { ...ctx.history, log: broken } })))
+    // The baseline's commit is heard with no note open, so it reads no log
+    await until(() => (fake.stored('storage', 'baselined') as unknown[] | null | undefined)?.length === 1)
+    await tick(2 * RELOAD_MS)
     const calls = () => vi.mocked(console.error).mock.calls.filter(([text]) => text === 'note-history: a task threw').length
     const a = drawer.openNote('n/a.md', 'one')
     await until(() => calls() === 1)
