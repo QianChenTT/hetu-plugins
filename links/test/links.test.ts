@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { LinkIndex, MAX_LINKS, wikilinks } from '../src/links.ts'
+import { LinkIndex, MAX_LINKS, MAX_OLD, wikilinks as foundWikilinks } from '../src/links.ts'
+import { markdownLinks as foundLinks, MAX_BRACKETS } from '../src/markdown.ts'
+
+const wikilinks = (text: string) => foundWikilinks(text).map(link => link.target)
+const markdownLinks = (text: string) => foundLinks(text).map(link => link.target)
+
 
 function indexOf(notes: Record<string, string>): LinkIndex {
   const index = new LinkIndex()
@@ -89,5 +94,234 @@ describe('the link index', () => {
     expect(index.backlinks('later.md')).toEqual(['n.md'])
     index.remove('n.md')
     expect(index.backlinks('later.md')).toEqual([])
+  })
+})
+
+describe('Markdown links', () => {
+  it('finds inline links, their titles and anchors left off and their <> and escapes read', () => {
+    expect(markdownLinks('[a](a.md) [b](<b c.md>) [d](d.md "title") [e](e.md#Part) [f](f%20g.md) [h](h\\(1\\).md) [c](C%23.md)'))
+      .toEqual(['a.md', 'b c.md', 'd.md', 'e.md', 'f g.md', 'h(1).md', 'C#.md'])
+  })
+
+  it('finds reference links by their definitions, full, collapsed and by the label alone, case and spaces not counted', () => {
+    expect(markdownLinks('[text][One] [two][] [Three  x] [none] [no][none]\n\n[one]: a.md\n[two]: <b c.md> "title"\n[three x]: c.md#Part\n[unused]: d.md'))
+      .toEqual(['a.md', 'b c.md', 'c.md'])
+  })
+
+  it('takes the first of two definitions of a label', () => {
+    expect(markdownLinks('[x]\n\n[x]: a.md\n[x]: b.md')).toEqual(['a.md'])
+  })
+
+  it('finds an image to a note, an image in a link and a link in a table, a list and a quote', () => {
+    expect(markdownLinks('![a](a.md) [![p](p.png)](b.md)\n\n| x |\n| - |\n| [c](c.md) |\n\n- [ ] [d](d.md)\n\n> [e](e.md)'))
+      .toEqual(['a.md', 'b.md', 'p.png', 'c.md', 'd.md', 'e.md'])
+  })
+
+  it('leaves out a web link, any other scheme, // and a link to the note itself', () => {
+    expect(markdownLinks('[a](https://x.test/a.md) [b](mailto:b@x.test) [c](//x.test/c.md) [d](#Part) [e]() [f](<>) <https://x.test/g.md> [h](C:/h.md)\n\n[e]: e.md')).toEqual([])
+  })
+
+  it('leaves out links in code of any kind, in HTML and in frontmatter', () => {
+    const hidden = ['`[a](a.md)`', '```\n[b](b.md)\n```', '~~~md\n[c](c.md)\n~~~', 'x\n\n    [d](d.md)', '<!-- [e](e.md) -->']
+    expect(markdownLinks(`---\nup: "[f](f.md)"\n[r]: g.md\n---\n[r]\n\n${hidden.join('\n\n')}\n\n[z](z.md)`)).toEqual(['z.md'])
+    expect(markdownLinks('---\nno end [a](a.md)')).toEqual(['a.md'])
+  })
+
+  it('reads a note with Windows line ends the same', () => {
+    expect(markdownLinks('---\r\nup: "[f](f.md)"\r\n---\r\n```\r\n[b](b.md)\r\n```\r\n[a](a.md) [r]\r\n\r\n[r]: r.md\r\n')).toEqual(['a.md', 'r.md'])
+  })
+
+  it('reads no footnote and no wikilink as a link', () => {
+    expect(markdownLinks('a[^1] [[w]] [[w]](x.md)\n\n[^1]: word\n[w]: w.md')).toEqual([])
+  })
+
+  it('leaves out a link to a folder', () => {
+    expect(markdownLinks('[a](sub/) [b](.) [c](..) [d](../)')).toEqual([])
+  })
+
+  it('keeps a target whose escapes do not decode as written', () => {
+    expect(markdownLinks('[a](100%.md)')).toEqual(['100%.md'])
+  })
+
+  // Lezer looks over the rest of a paragraph for each bracket, so this many unclosed links took it 50 s
+  it(`reads ${MAX_BRACKETS} brackets of a paragraph as links at most, so a crafted note takes no minutes`, () => {
+    expect(markdownLinks('[x](x.md) '.repeat(MAX_BRACKETS + 5))).toHaveLength(MAX_BRACKETS)
+    const at = performance.now()
+    expect(markdownLinks(`${'[a]('.repeat(50_000)}\n\n[z](z.md)`)).toEqual(['z.md'])
+    expect(performance.now() - at).toBeLessThan(10_000)
+  }, 15_000)
+})
+
+describe('Markdown links in the index', () => {
+  it("resolves a link from the note's folder, then from the notes root, with or without .md and case not counted", () => {
+    const index = indexOf({
+      'a/n.md': '[1](note) [2](./NOTE.md) [3](../top.md) [4](only.md) [5](a/sub/deep) [6](sub/../sub/deep.md) [7](/note.md)',
+      'a/note.md': '', 'note.md': '', 'top.md': '', 'only.md': '', 'a/sub/deep.md': '',
+    })
+    expect(index.outgoing('a/n.md').map(link => link.path)).toEqual(['a/note.md', 'top.md', 'only.md', 'a/sub/deep.md', 'note.md'])
+    expect(index.backlinks('only.md')).toEqual(['a/n.md'])
+  })
+
+  it('finds no note by its name alone in another folder and none above the notes root', () => {
+    const index = indexOf({ 'n.md': '[a](far.md) [b](../n.md) [c](../../n.md)', 'x/far.md': '' })
+    expect(index.outgoing('n.md').map(link => link.path)).toEqual([null, null, null])
+    expect(index.backlinks('x/far.md')).toEqual([])
+  })
+
+  it('counts a wikilink and Markdown links to one note once, in the order written', () => {
+    const index = indexOf({ 'n.md': '[m](b.md) [[b]] [[a]] [m](a.md) [r]\n\n[r]: ./b.md', 'a.md': '', 'b.md': '' })
+    expect(index.outgoing('n.md')).toEqual([{ target: 'b.md', path: 'b.md' }, { target: 'a', path: 'a.md' }])
+    expect(index.backlinks('b.md')).toEqual(['n.md'])
+    expect(index.backlinks('a.md')).toEqual(['n.md'])
+  })
+
+  it('lists a link to no note and leaves out one to a file that is no note', () => {
+    const index = indexOf({ 'n.md': '[a](later) [b](later2.md) ![c](pic.png) [d](paper.PDF) [e](v1.2)' })
+    expect(index.outgoing('n.md').map(link => link.target)).toEqual(['later', 'later2.md', 'v1.2'])
+  })
+
+  it(`keeps at most ${MAX_LINKS} links of one note, of both kinds`, () => {
+    const index = indexOf({ 'n.md': Array.from({ length: MAX_LINKS }, (_, at) => `[[w${at}]] [m](m${at}.md)\n\n`).join('') })
+    expect(index.outgoing('n.md')).toHaveLength(MAX_LINKS)
+    expect(index.outgoing('n.md').at(-1)!.target).toBe(`m${MAX_LINKS / 2 - 1}.md`)
+  })
+
+  it('leaves wikilinks as they were', () => {
+    const index = indexOf({ 'a/n.md': '---\nup: "[[top]]"\n---\n[[deep]] [[a/deep|x]] [[pic.png]]', 'a/b/deep.md': '', 'top.md': '', 'a/top.md': '' })
+    expect(index.outgoing('a/n.md')).toEqual([
+      { target: 'top', path: 'top.md' }, { target: 'deep', path: 'a/b/deep.md' }, { target: 'a/deep', path: null }, { target: 'pic.png', path: null },
+    ])
+  })
+
+  it('resolves a target composed, decomposed or percent-encoded to a note whose name is stored in the other form', () => {
+    const [composed, decomposed] = ['R\u00e9sum\u00e9', 'Re\u0301sume\u0301']
+    const index = indexOf({
+      [`in/${decomposed}.md`]: '', [`in/${composed} two.md`]: '',
+      'in/n.md': `[a](${composed}.md) [b](<${decomposed} two.md>)`, 'm.md': `[a](in/${encodeURIComponent(composed)}.md) [b](in/${encodeURIComponent(`${decomposed} two`)})`,
+    })
+    for (const path of ['in/n.md', 'm.md']) {
+      expect(index.outgoing(path).map(link => link.path)).toEqual([`in/${decomposed}.md`, `in/${composed} two.md`])
+    }
+    expect(index.backlinks(`in/${composed}.md`)).toEqual(['in/n.md', 'm.md'])
+  })
+
+  it('holds one entry for a path stored composed and decomposed, under the spelling heard last', () => {
+    const [composed, decomposed] = ['\u00e9.md', 'e\u0301.md']
+    const index = indexOf({ [composed]: '[[a]]', 'a.md': '[[\u00e9]]' })
+    index.set(decomposed, '[[a]]')
+    expect(index.paths().sort()).toEqual(['a.md', decomposed])
+    expect(index.backlinks('a.md')).toEqual([decomposed])
+    expect(index.outgoing('a.md')).toEqual([{ target: '\u00e9', path: decomposed }])
+    expect(index.backlinks(composed)).toEqual(['a.md'])
+    expect(index.outgoing(composed)).toEqual([{ target: 'a', path: 'a.md' }])
+    index.remove(composed)
+    expect(index.paths()).toEqual(['a.md'])
+  })
+
+  it('keeps two notes apart whose paths differ in case alone', () => {
+    const index = indexOf({ 'A.md': '[[t]]', 'a.md': '[[t]]', 't.md': '' })
+    expect(index.backlinks('t.md')).toEqual(['A.md', 'a.md'])
+  })
+
+  it('counts a decomposed letter once when it picks the note nearest the top', () => {
+    const index = indexOf({ 'e\u0301e\u0301/n.md': '', 'abc/n.md': '' })
+    expect(index.resolve('n')).toBe('e\u0301e\u0301/n.md')
+  })
+})
+
+describe('notes naming the old name of a moved note', () => {
+  // The index as the worker moves a note in it: gone from its old path, then read at the new one, then told of the move
+  function move(index: LinkIndex, from: string, to: string, text = ''): void {
+    index.remove(from)
+    index.set(to, text)
+    index.moved(from, to)
+  }
+
+  it('lists the notes whose wikilink or Markdown link names it, until they name it no more', () => {
+    const index = indexOf({ 'a.md': '', 'x/w.md': '[[A]]', 'x/m.md': '[a](../a.md)', 'x/r.md': '[r]\n\n[r]: /a', 'o.md': '[[other]]' })
+    move(index, 'a.md', 'b.md')
+    expect(index.oldNames('b.md')).toEqual({ names: ['a.md'], notes: ['x/m.md', 'x/r.md', 'x/w.md'] })
+    expect(index.backlinks('b.md')).toEqual([])
+    index.set('x/w.md', '[[b]]')
+    expect(index.oldNames('b.md').notes).toEqual(['x/m.md', 'x/r.md'])
+    expect(index.oldNames('o.md')).toEqual({ names: [], notes: [] })
+  })
+
+  it('leaves out a link that still leads to the note after the move', () => {
+    const index = indexOf({ 'a/n.md': '', 'bare.md': '[[n]]', 'path.md': '[[a/n]]', 'b/near.md': '[n](n.md)' })
+    move(index, 'a/n.md', 'b/n.md')
+    expect(index.backlinks('b/n.md')).toEqual(['b/near.md', 'bare.md'])
+    expect(index.oldNames('b/n.md').notes).toEqual(['path.md'])
+  })
+
+  it('leaves out every link after a change of case alone', () => {
+    const index = indexOf({ 'a.md': '', 'n.md': '[[a]] [a](a.md)' })
+    move(index, 'a.md', 'A.md')
+    expect(index.oldNames('A.md').notes).toEqual([])
+  })
+
+  it('lists a link that leads to another note since the move', () => {
+    const index = indexOf({ 'a.md': '', 'deep/a.md': '', 'n.md': '[[a]]' })
+    move(index, 'a.md', 'b.md')
+    expect(index.outgoing('n.md')).toEqual([{ target: 'a', path: 'deep/a.md' }])
+    expect(index.oldNames('b.md').notes).toEqual(['n.md'])
+  })
+
+  it("lists the moved note's own link to itself, read from its old folder too", () => {
+    const text = '[[a]] [self](a.md)'
+    const index = indexOf({ 'x/a.md': text })
+    move(index, 'x/a.md', 'y/b.md', text)
+    expect(index.oldNames('y/b.md').notes).toEqual(['y/b.md'])
+    index.set('y/b.md', '[self](a.md)')
+    expect(index.oldNames('y/b.md').notes).toEqual(['y/b.md'])
+  })
+
+  it('follows a note moved again and drops the names of one moved back', () => {
+    const index = indexOf({ 'a.md': '', 'n.md': '[[a]]', 'm.md': '[[b]]' })
+    move(index, 'a.md', 'b.md')
+    move(index, 'b.md', 'c.md')
+    expect(index.oldNames('c.md')).toEqual({ names: ['a.md', 'b.md'], notes: ['m.md', 'n.md'] })
+    expect(index.oldNames('b.md').notes).toEqual([])
+    move(index, 'c.md', 'a.md')
+    expect(index.oldNames('a.md')).toEqual({ names: ['b.md'], notes: ['m.md'] })
+  })
+
+  it(`keeps the last ${MAX_OLD} old names of a note`, () => {
+    const index = indexOf({ '0.md': '', 'n.md': Array.from({ length: MAX_OLD + 5 }, (_, at) => `[[${at}]]`).join(' ') })
+    for (let at = 0; at < MAX_OLD + 5; at++) move(index, `${at}.md`, `${at + 1}.md`)
+    expect(index.oldNames(`${MAX_OLD + 5}.md`).names).toEqual(Array.from({ length: MAX_OLD }, (_, at) => `${at + 5}.md`))
+  })
+
+  it('keeps the notes that named it once another note is at the old path and takes no later one', () => {
+    const index = indexOf({ 'a.md': '', 'n.md': '[[a]]' })
+    move(index, 'a.md', 'b.md')
+    index.set('a.md', 'another')
+    index.set('later.md', '[[a]]')
+    expect(index.oldNames('b.md').notes).toEqual(['n.md'])
+    expect(index.backlinks('a.md')).toEqual(['later.md', 'n.md'])
+    index.set('n.md', '')
+    expect(index.oldNames('b.md').notes).toEqual([])
+  })
+
+  it('keeps the notes that named it when another note is at the old path before the move is told', () => {
+    const index = indexOf({ 'a.md': 'another', 'n.md': '[[a]]', 'b.md': '' })
+    index.moved('a.md', 'b.md')
+    index.set('later.md', '[[a]]')
+    expect(index.oldNames('b.md').notes).toEqual(['n.md'])
+  })
+
+  it('keeps no old name for another note made where the moved one was', () => {
+    const index = indexOf({ 'a.md': '', 'n.md': '[[a]]' })
+    move(index, 'a.md', 'b.md')
+    index.remove('b.md')
+    index.set('b.md', 'another')
+    expect(index.oldNames('b.md')).toEqual({ names: [], notes: [] })
+  })
+
+  it('lists nothing for a note gone and another come with no move told', () => {
+    const index = indexOf({ 'a.md': 'same', 'n.md': '[[a]]' })
+    index.remove('a.md')
+    index.set('b.md', 'same')
+    expect(index.oldNames('b.md')).toEqual({ names: [], notes: [] })
   })
 })

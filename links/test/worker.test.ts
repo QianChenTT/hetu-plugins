@@ -5,9 +5,10 @@ import { DRAG_PREFIX } from '@hetu/sdk/frame'
 import { type FakeCore, fakeCore, type FakeCoreOptions, FakeDrawer, type FakeFrame } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { bundleFrame } from '../../shared/bundle.ts'
+import { Current } from '../src/current.ts'
 import { Pane } from '../src/frame/pane.ts'
 import type { Line } from '../src/protocol.ts'
-import { label, MAX_ROWS } from '../src/view.ts'
+import { label, linesOf, MAX_ROWS, MAX_TEXT } from '../src/view.ts'
 import links from '../src/worker.ts'
 
 const root = path.join(import.meta.dirname, '..')
@@ -55,8 +56,10 @@ async function mount(drawer: FakeDrawer): Promise<Mounted> {
 
 const texts = (pane: Pane) => pane.lines.map(line => line.text)
 // The header of a list and each line after it up to the next header, the rows of that list
-function section(pane: Pane, id: 'backlinks' | 'outgoing'): string[] {
-  const at = pane.lines.findIndex(line => line.kind === 'header' && line.text.startsWith(id === 'backlinks' ? 'Linked from' : 'Links'))
+type Section = 'old' | 'backlinks' | 'outgoing'
+const TITLES = { old: 'Old name', backlinks: 'Linked from', outgoing: 'Links' }
+function section(pane: Pane, id: Section): string[] {
+  const at = pane.lines.findIndex(line => line.kind === 'header' && line.text.startsWith(TITLES[id]))
   if (at === -1) return []
   const rows = [pane.lines[at]!]
   for (const line of pane.lines.slice(at + 1)) {
@@ -65,7 +68,7 @@ function section(pane: Pane, id: 'backlinks' | 'outgoing'): string[] {
   }
   return rows.map(line => line.text)
 }
-const has = (pane: Pane, id: 'backlinks' | 'outgoing', rows: string[]) => JSON.stringify(section(pane, id)) === JSON.stringify(rows)
+const has = (pane: Pane, id: Section, rows: string[]) => JSON.stringify(section(pane, id)) === JSON.stringify(rows)
 const notes = (pane: Pane) => pane.lines.filter((line): line is Extract<Line, { kind: 'note' }> => line.kind === 'note')
 function pathOf(pane: Pane, text: string): string {
   const found = notes(pane).find(line => line.text === text)
@@ -266,6 +269,66 @@ describe('the links view', () => {
     await until(() => has(pane, 'backlinks', ['Linked from (2)', 'spoke · notes', 'other']))
   })
 
+  it('counts Markdown links beside wikilinks', async () => {
+    const { fake, drawer } = core({ notes: { ...VAULT, 'deep/md.md': 'see [the hub](../notes/hub.md#Top) and [spoke]\n\n[spoke]: <../notes/spoke.md>' } })
+    await fake.start(links)
+    const { pane } = await mount(drawer)
+    drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
+    await until(() => has(pane, 'backlinks', ['Linked from (3)', 'leaf · deep', 'md · deep', 'spoke · notes']))
+    drawer.openNote('deep/md.md', '')
+    await until(() => has(pane, 'outgoing', ['Links (2)', 'hub · notes', 'spoke · notes']))
+  })
+
+  // A move as hetu makes one for a plugin that writes notes
+  async function move(fake: FakeCore, from: string, to: string): Promise<void> {
+    const grants = [{ type: 'luoshu.read' as const, paths: ['**'] }, { type: 'luoshu.write' as const, paths: ['**'] }]
+    expect(await fake.call('luoshu.move', { from, to }, { as: 'mover', grants })).toMatchObject({ ok: true })
+  }
+  const WORDS = 'This note was notes/hub. The notes below still link to it by that name and nothing in them was changed. Open one to fix its link or ask an agent to'
+
+  it('follows the open note to its new path and lists the notes that still name the old one, no note rewritten', async () => {
+    const { fake, drawer } = core({ notes: VAULT })
+    await fake.start(links)
+    const { pane } = await mount(drawer)
+    drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
+    await until(() => has(pane, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']))
+    await move(fake, 'notes/hub.md', 'notes/centre.md')
+    await until(() => has(pane, 'old', ['Old name still used (2)', WORDS, 'leaf · deep', 'spoke · notes']))
+    expect(section(pane, 'backlinks')).toEqual(['Linked from (0)', 'None'])
+    expect(section(pane, 'outgoing')).toEqual(['Links (3)', 'spoke · notes', 'Missing (no note)', 'leaf · deep'])
+    expect(notes(pane).filter(row => row.list === 'old').map(row => row.path)).toEqual(['deep/leaf.md', 'notes/spoke.md'])
+    expect(fake.luoshu.read('notes/spoke.md')).toBe(VAULT['notes/spoke.md'])
+    expect(fake.luoshu.read('deep/leaf.md')).toBe(VAULT['deep/leaf.md'])
+    await fake.luoshu.write('deep/leaf.md', 'up to [[centre]]')
+    await until(() => has(pane, 'old', ['Old name still used (1)', WORDS, 'spoke · notes']))
+    expect(section(pane, 'backlinks')).toEqual(['Linked from (1)', 'leaf · deep'])
+    await fake.luoshu.write('notes/spoke.md', 'back to [hub](centre.md)')
+    await until(() => has(pane, 'old', []) && has(pane, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']))
+  })
+
+  it('lists nothing for a move by another program, which names no old path', async () => {
+    const { fake, drawer } = core({ notes: VAULT })
+    await fake.start(links)
+    const { pane } = await mount(drawer)
+    drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
+    await until(() => has(pane, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']))
+    await fake.luoshu.remove('notes/hub.md', { outside: true })
+    await fake.luoshu.write('notes/centre.md', VAULT['notes/hub.md'], { outside: true })
+    drawer.openNote('notes/centre.md', VAULT['notes/hub.md'])
+    await until(() => has(pane, 'backlinks', ['Linked from (0)', 'None']) && has(pane, 'outgoing', ['Links (3)', 'spoke · notes', 'Missing (no note)', 'leaf · deep']))
+    expect(section(pane, 'old')).toEqual([])
+  })
+
+  it('lists a move made while the notes are still read at start', async () => {
+    const { fake, drawer } = core({ notes: VAULT, latencyMs: 60 })
+    await fake.start(links)
+    const { pane } = await mount(drawer)
+    drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
+    await until(() => texts(pane).includes('Reading the notes'))
+    await move(fake, 'notes/hub.md', 'notes/centre.md')
+    await until(() => has(pane, 'old', ['Old name still used (2)', WORDS, 'leaf · deep', 'spoke · notes']))
+  })
+
   it('reads every page of the listing at start', async () => {
     const notes: Record<string, string> = { 'hub.md': '' }
     for (let at = 0; at < 300; at++) notes[`n/${String(at).padStart(3, '0')}.md`] = '[[hub]]'
@@ -291,7 +354,36 @@ describe('the links view', () => {
     expect(frame.received.some(data => (data as { last: boolean }).last === false)).toBe(true)
   })
 
+  it("says what a note's old names were, one or more, within what one line draws", () => {
+    const said = (names: string[]) => linesOf({ note: 'n.md', old: { names, notes: ['z.md'] }, backlinks: [], outgoing: [], status: null })[1]!.text
+    expect(said(['a.md', 'x/b.md'])).toMatch(/^This note was a, then x\/b\. The notes below/)
+    expect(said(Array.from({ length: 200 }, (_, at) => `${'x'.repeat(400)}${at}.md`)).length).toBeLessThanOrEqual(MAX_TEXT)
+  })
+
   it('draws a path with a control character as U+FFFD', () => {
     expect(label('a‮b/c\u0007.md')).toBe('c� · a�b')
+  })
+})
+
+describe('the current note', () => {
+  type Open = { instance: string, path: string, version: number }
+  async function current(open: Open[]): Promise<Current> {
+    const made = new Current({ instances: async () => open, on: () => {}, viewports: async () => {} } as never, () => {})
+    await made.refresh()
+    return made
+  }
+
+  it('is named by its new path once moved, and no other note is', async () => {
+    const made = await current([{ instance: 'n1', path: 'other.md', version: 0 }, { instance: 'n2', path: 'a.md', version: 0 }])
+    made.moved('b.md', 'c.md')
+    expect(made.get()).toEqual({ instance: 'n2', path: 'a.md' })
+    made.moved('a.md', 'b.md')
+    expect(made.get()).toEqual({ instance: 'n2', path: 'b.md' })
+  })
+
+  it("keeps its path when another open note is at the new one, as hetu's editor keeps it", async () => {
+    const made = await current([{ instance: 'n1', path: 'b.md', version: 0 }, { instance: 'n2', path: 'a.md', version: 0 }])
+    made.moved('a.md', 'b.md')
+    expect(made.get()).toEqual({ instance: 'n2', path: 'a.md' })
   })
 })

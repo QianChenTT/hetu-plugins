@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { embeds, ImageIndex, isImage, joined, MAX_EMBEDS } from '../src/images.ts'
+import { joined } from '../../shared/joined.ts'
+import { embeds, ImageIndex, isImage, MAX_EMBEDS } from '../src/images.ts'
 
 describe('image embeds', () => {
   it('reads wikilink and Markdown embeds in the order written, an alt kept and a size dropped', () => {
