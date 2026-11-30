@@ -552,7 +552,7 @@ describe('the notes as they are on disk at start', () => {
     expect(second.made.committer!.parked('n/020.md')).toBeNull()
   })
 
-  it.each(['starting', 'policy-down', 'unavailable', 'timeout', 'throttled', 'guard-down', 'crashed'] as const)('tries a batch refused %s again as it is every 30 s, with its own message', async code => {
+  it.each(['starting', 'policy-down', 'unavailable', 'throttled', 'guard-down', 'crashed'] as const)('tries a batch refused %s again as it is every 30 s, with its own message', async code => {
     const paths = names(100)
     const fake = core(notesOf(paths))
     const clock = new TestClock()
@@ -623,7 +623,7 @@ describe('the notes as they are on disk at start', () => {
       clock,
       commit: async (sent, real, n) => {
         if (n === 1) throw new Refused('invalid', 'history.commit')
-        if (n === 2) throw new Refused('timeout', 'history.commit')
+        if (n === 2) throw new Refused('unavailable', 'history.commit')
         return real(sent)
       },
     })
@@ -636,7 +636,55 @@ describe('the notes as they are on disk at start', () => {
   })
 
   // The answer is the same for every note, so asking about each would only fill the log, or ask the human again
-  it.each(['not-granted', 'switched-off', 'guard-refused', 'needs-confirm'] as const)('ends until the next start at once when refused %s, parking nothing', async code => {
+  // A folder whose name git reads as its own is listed and then refused for one path
+  it('cuts a batch refused not-granted down to the note behind it and goes on with the rest', async () => {
+    const paths = names(100)
+    const fake = core(notesOf(paths))
+    const { spec, made } = plugin({
+      commit: async (sent, real) => {
+        if (sent.paths.includes('n/007.md')) throw new Refused('not-granted', 'history.commit')
+        return real(sent)
+      },
+    })
+    await fake.start(spec)
+    await keeps(fake, 99)
+    expect(made.committer!.parked('n/007.md')).toBe('not granted')
+    expect(kept(fake)).toEqual(paths.filter(note => note !== 'n/007.md'))
+    // 64, 32, 16, 8, 4, 2 and 1 hold the note, with a half beside each but the first, then the rest
+    expect(made.sent).toHaveLength(14)
+  })
+
+  it('cuts a batch that times out three times in a row and goes on past the note behind it', async () => {
+    const paths = names(100)
+    const fake = core(notesOf(paths))
+    const clock = new TestClock()
+    const { spec, made } = plugin({
+      clock,
+      commit: async (sent, real) => {
+        if (sent.paths.includes('n/007.md')) throw new Refused('timeout', 'history.commit')
+        return real(sent)
+      },
+    })
+    await fake.start(spec)
+    for (let tried = 1; tried <= 2; tried++) {
+      await until(() => made.sent.length === tried)
+      await tick(20)
+      expect(made.committer!.parked('n/007.md')).toBeNull()
+      clock.advance(QUIET_MS)
+    }
+    await keeps(fake, 99)
+    expect(made.sent.slice(0, 3).map(sent => sent.paths)).toEqual([paths.slice(0, 64), paths.slice(0, 64), paths.slice(0, 64)])
+    expect(made.committer!.parked('n/007.md')).toBe('timeout')
+    const { length } = made.sent
+    expect(length).toBe(16)
+    for (let round = 0; round < 5; round++) {
+      clock.advance(QUIET_MS)
+      await tick(10)
+    }
+    expect(made.sent).toHaveLength(length)
+  })
+
+  it.each(['switched-off', 'guard-refused', 'needs-confirm'] as const)('ends until the next start at once when refused %s, parking nothing', async code => {
     const paths = names(100)
     const fake = core(notesOf(paths))
     const clock = new TestClock()
@@ -657,10 +705,10 @@ describe('the notes as they are on disk at start', () => {
   })
 
   // Every batch would be refused down to each note, 127 calls a batch
-  it('ends until the next start once as many notes as a batch holds were refused in a row', async () => {
+  it.each(['invalid', 'not-granted'] as const)('ends until the next start once as many notes as a batch holds were refused %s in a row', async code => {
     const fake = core(notesOf(names(300)))
     const clock = new TestClock()
-    const { spec, made } = plugin({ clock, commit: async () => { throw new Refused('invalid', 'history.commit') } })
+    const { spec, made } = plugin({ clock, commit: async () => { throw new Refused(code, 'history.commit') } })
     await fake.start(spec)
     await until(() => made.sent.length === 2 * MAX_COMMIT_PATHS - 1)
     for (let round = 0; round < 5; round++) {
