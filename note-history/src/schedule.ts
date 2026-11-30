@@ -37,8 +37,15 @@ export function passing(refused: { readonly code: string }): boolean {
   return PASSING.has(refused.code)
 }
 
-// Refusals by the gate, a guard or a question for the human, taken as the answer for every note of the baseline
-const POLICY: ReadonlySet<string> = new Set(['not-granted', 'switched-off', 'guard-refused', 'needs-confirm'])
+// Whether a batch of the baseline is sent again as it is however often. One that times out may hold the note behind it,
+// so its tries are counted
+export function sentAgain(refused: { readonly code: string }): boolean {
+  return passing(refused) && refused.code !== 'timeout'
+}
+
+// Refusals by the gate, a guard or a question for the human, taken as the answer for every note of the baseline. Not
+// not-granted, which history also answers for one path alone
+const POLICY: ReadonlySet<string> = new Set(['switched-off', 'guard-refused', 'needs-confirm'])
 
 export function byPolicy(refused: { readonly code: string }): boolean {
   return POLICY.has(refused.code)

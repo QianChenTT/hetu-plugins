@@ -1,7 +1,7 @@
 import { actionPathProblem, type BusEvent, type PluginContext } from '@hetu/sdk'
 import {
   baseline, byPolicy, type Cause, type Commit, changed, dropped, due, halves, type Held, MAX_COMMIT_PATHS, none, notesOf, outside, passing,
-  type Pending, permanent, QUIET_MS, restored, resumed, sample, type Step, stop, wake,
+  type Pending, permanent, QUIET_MS, restored, resumed, sample, sentAgain, type Step, stop, wake,
 } from './schedule.ts'
 import { threw } from './threw.ts'
 
@@ -381,8 +381,8 @@ export class Committer {
   // the one path behind it. A permanent refusal leaves that path out of the list storage holds until its next change.
   // One that may pass keeps it waiting and tried again, its reason shown meanwhile. Either reason is kept for the view
   // until a commit of the path lands. The baseline's batch is cut the same but its notes never wait as changed ones
-  // do: one refused for a reason that may pass is sent again as it is, one refused by policy ends the baseline and a note
-  // it gives up is left to the next start
+  // do: one refused for a reason that may pass, a timeout aside, is sent again as it is, one refused by policy ends the
+  // baseline and a note it gives up is left to the next start
   private async commit(commit: Commit): Promise<void> {
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
     const made = await this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
@@ -395,7 +395,7 @@ export class Committer {
       }
       if (commit.cause === 'baseline') this.landed(commit)
     } else if (commit.cause === 'baseline' && made !== null && byPolicy(made.refused)) this.endBaseline()
-    else if (commit.cause === 'baseline' && made !== null && passing(made.refused)) this.batchLater(commit)
+    else if (commit.cause === 'baseline' && made !== null && sentAgain(made.refused)) this.batchLater(commit)
     else if (made !== null && permanent(made.refused)) {
       for (const path of commit.paths) this.failures.delete(path)
       if (commit.paths.length > 1) this.split(commit)
