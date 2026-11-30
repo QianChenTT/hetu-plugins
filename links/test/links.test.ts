@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { MarkdownParser } from '@lezer/markdown'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LinkIndex, MAX_LINKS, MAX_OLD, wikilinks as foundWikilinks } from '../src/links.ts'
 import { markdownLinks as foundLinks, MAX_BRACKETS } from '../src/markdown.ts'
 
@@ -143,13 +144,32 @@ describe('Markdown links', () => {
     expect(markdownLinks('[a](100%.md)')).toEqual(['100%.md'])
   })
 
-  // Lezer looks over the rest of a paragraph for each bracket, so this many unclosed links took it 50 s
-  it(`reads ${MAX_BRACKETS} brackets of a paragraph as links at most, so a crafted note takes no minutes`, () => {
+  it(`reads ${MAX_BRACKETS} brackets of a paragraph as links at most`, () => {
     expect(markdownLinks('[x](x.md) '.repeat(MAX_BRACKETS + 5))).toHaveLength(MAX_BRACKETS)
-    const at = performance.now()
-    expect(markdownLinks(`${'[a]('.repeat(50_000)}\n\n[z](z.md)`)).toEqual(['z.md'])
-    expect(performance.now() - at).toBeLessThan(10_000)
-  }, 15_000)
+  })
+
+  it('reads a link inside emphasis, between brackets that close nothing and in a list in quotes', () => {
+    expect(markdownLinks('**[a](a.md)** *x [b](b.md)* ] ]] [c](c.md)]\n\n> - > 1. [d](d.md)')).toEqual(['a.md', 'b.md', 'c.md', 'd.md'])
+  })
+
+  // Each took Lezer alone from 0.6 s to over 12 s, as its time grows with the square of the brackets, markers or depth
+  const hostile: Record<string, string> = {
+    'emphasis and ]': '*]'.repeat(100_000), 'mixed emphasis': '*_'.repeat(100_000), 'emphasis in brackets': '[*]'.repeat(66_000),
+    'quotes in quotes': '>'.repeat(200_000), 'lists in lists': '1. '.repeat(66_000), 'lists of + in lists': '+ '.repeat(100_000),
+    'brackets in brackets': '['.repeat(100_000) + ']'.repeat(100_000), 'bare brackets': '[a]'.repeat(100_000),
+    'unclosed links': '[a]('.repeat(50_000), 'unclosed images': '![a]('.repeat(40_000), 'unclosed titles': '[a](b ('.repeat(28_000),
+    'escapes and ]': '\\*]'.repeat(66_000), 'entities and ]': '&amp;]'.repeat(33_000), 'code and ]': '`a`]'.repeat(50_000),
+    'wikilinks and ]': '[[a]]]'.repeat(33_000), 'links in a row': '[a](b) '.repeat(28_000), 'paragraphs of links': `${'[a]('.repeat(1000)}\n\n`.repeat(40),
+  }
+  for (const [name, text] of Object.entries(hostile)) {
+    // Under 0.5 s on a PC of 2026, with room for a slow runner
+    it(`bounds the time of ${text.length} characters of ${name} and reads the link after them`, () => {
+      const at = performance.now()
+      const found = markdownLinks(`${text}\n\n[z](z.md)`)
+      expect(performance.now() - at).toBeLessThan(2500)
+      expect(found).toContain('z.md')
+    }, 60_000)
+  }
 })
 
 describe('Markdown links in the index', () => {
@@ -229,6 +249,30 @@ describe('Markdown links in the index', () => {
   })
 })
 
+describe('a note whose parse throws', () => {
+  afterEach(() => void vi.restoreAllMocks())
+
+  it('has no links, leaves every other note whole and is logged by its length alone', () => {
+    const real = MarkdownParser.prototype.createParse
+    vi.spyOn(MarkdownParser.prototype, 'createParse').mockImplementation(function (this: MarkdownParser, input, ...rest) {
+      if (input.read(0, 4) === 'deep') throw new RangeError('Maximum call stack size exceeded in secret')
+      return real.call(this, input, ...rest)
+    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const index = indexOf({ 'n.md': '[a](a.md)', 'a.md': '[n](n.md)', 'hostile.md': 'deep [a](a.md) [[a]]' })
+    expect(index.outgoing('hostile.md')).toEqual([])
+    expect(index.backlinks('a.md')).toEqual(['n.md'])
+    expect(index.backlinks('n.md')).toEqual(['a.md'])
+    expect(index.paths()).toContain('hostile.md')
+    expect(logged.mock.calls).toEqual([['links: the links of a note of 20 characters could not be read, RangeError']])
+  })
+
+  // Emphasis nested 20,000 deep overflowed the stack as Lezer wrote its tree
+  it('is none of emphasis nested deep', () => {
+    expect(markdownLinks(`${'*a '.repeat(20_000)}${'a* '.repeat(20_000)}\n\n[z](z.md)`)).toEqual(['z.md'])
+  })
+})
+
 describe('notes naming the old name of a moved note', () => {
   // The index as the worker moves a note in it: gone from its old path, then read at the new one, then told of the move
   function move(index: LinkIndex, from: string, to: string, text = ''): void {
@@ -286,10 +330,44 @@ describe('notes naming the old name of a moved note', () => {
     expect(index.oldNames('a.md')).toEqual({ names: ['b.md'], notes: ['m.md'] })
   })
 
-  it(`keeps the last ${MAX_OLD} old names of a note`, () => {
-    const index = indexOf({ '0.md': '', 'n.md': Array.from({ length: MAX_OLD + 5 }, (_, at) => `[[${at}]]`).join(' ') })
-    for (let at = 0; at < MAX_OLD + 5; at++) move(index, `${at}.md`, `${at + 1}.md`)
-    expect(index.oldNames(`${MAX_OLD + 5}.md`).names).toEqual(Array.from({ length: MAX_OLD }, (_, at) => `${at + 5}.md`))
+  it(`keeps the last ${MAX_OLD} old names in all`, () => {
+    const index = indexOf({ '0.md': '', 'n.md': Array.from({ length: 5 }, (_, at) => `[[${at}]]`).join(' '), 'x.md': '', 'm.md': '[[x]]' })
+    move(index, 'x.md', 'y.md')
+    for (let at = 0; at < MAX_OLD; at++) move(index, `${at}.md`, `${at + 1}.md`)
+    expect(index.oldNames(`${MAX_OLD}.md`).names).toEqual(['0.md', '1.md', '2.md', '3.md', '4.md'])
+    expect(index.oldNames('y.md').names).toEqual([])
+    move(index, `${MAX_OLD}.md`, 'end.md')
+    expect(index.oldNames('end.md').names).toEqual(['1.md', '2.md', '3.md', '4.md'])
+  })
+
+  it('knows no old name of a note removed', () => {
+    const index = indexOf({ 'a.md': '', 'n.md': '[[a]]' })
+    move(index, 'a.md', 'b.md')
+    index.remove('b.md')
+    expect(index.oldNames('b.md')).toEqual({ names: [], notes: [] })
+  })
+
+  it('lists a link by the end of the old path and one by a name nearer the top than the note it leads to now', () => {
+    const index = indexOf({ 'x/y/a.md': '', 'deep/deep/deep/y/a.md': '', 'w.md': '[[y/a]]', 'o.md': '[[z/a]]' })
+    move(index, 'x/y/a.md', 'b.md')
+    expect(index.outgoing('w.md')[0]!.path).toBe('deep/deep/deep/y/a.md')
+    expect(index.oldNames('b.md').notes).toEqual(['w.md'])
+  })
+
+  // 25 moves of one note among 2000 took a draw to 0.56 s, as each old path built a resolver of its own
+  it('answers for a note moved many times among 2000 in the time of a draw', () => {
+    const index = new LinkIndex()
+    for (let at = 0; at < 2000; at++) index.set(`f${at % 40}/n${at}.md`, `${Array.from({ length: 20 }, (_, link) => `[[n${at * 7 + link}]]`).join(' ')} [[f0/hub]]`)
+    index.set('f0/hub.md', '')
+    let from = 'f0/hub.md'
+    for (let at = 0; at < 25; at++) {
+      move(index, from, `f${at % 40}/hub${at}.md`)
+      from = `f${at % 40}/hub${at}.md`
+    }
+    index.backlinks(from)
+    const at = performance.now()
+    expect(index.oldNames(from).notes).toHaveLength(2000)
+    expect(performance.now() - at).toBeLessThan(250)
   })
 
   it('keeps the notes that named it once another note is at the old path and takes no later one', () => {

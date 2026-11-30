@@ -3,7 +3,8 @@ import path from 'node:path'
 import { checkManifest } from '@hetu/sdk/check-manifest'
 import { DRAG_PREFIX } from '@hetu/sdk/frame'
 import { type FakeCore, fakeCore, type FakeCoreOptions, FakeDrawer, type FakeFrame } from '@hetu/sdk/testing'
-import { afterEach, describe, expect, it } from 'vitest'
+import { MarkdownParser } from '@lezer/markdown'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bundleFrame } from '../../shared/bundle.ts'
 import { Current } from '../src/current.ts'
 import { Pane } from '../src/frame/pane.ts'
@@ -17,6 +18,7 @@ const cores: FakeCore[] = []
 const pumps: ReturnType<typeof setInterval>[] = []
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const pump of pumps.splice(0)) clearInterval(pump)
   for (const made of cores.splice(0)) await made.close()
 })
@@ -284,7 +286,9 @@ describe('the links view', () => {
     const grants = [{ type: 'luoshu.read' as const, paths: ['**'] }, { type: 'luoshu.write' as const, paths: ['**'] }]
     expect(await fake.call('luoshu.move', { from, to }, { as: 'mover', grants })).toMatchObject({ ok: true })
   }
-  const WORDS = 'This note was notes/hub. The notes below still link to it by that name and nothing in them was changed. Open one to fix its link or ask an agent to'
+  // The words under the old names' header, and that list with them left out
+  const words = (pane: Pane) => pane.lines[pane.lines.findIndex(line => line.text.startsWith(TITLES.old)) + 1]!
+  const oldIs = (pane: Pane, rows: string[]) => JSON.stringify(section(pane, 'old').filter(text => text !== words(pane).text)) === JSON.stringify(rows)
 
   it('follows the open note to its new path and lists the notes that still name the old one, no note rewritten', async () => {
     const { fake, drawer } = core({ notes: VAULT })
@@ -293,14 +297,17 @@ describe('the links view', () => {
     drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
     await until(() => has(pane, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']))
     await move(fake, 'notes/hub.md', 'notes/centre.md')
-    await until(() => has(pane, 'old', ['Old name still used (2)', WORDS, 'leaf · deep', 'spoke · notes']))
+    await until(() => oldIs(pane, ['Old name still used (2)', 'leaf · deep', 'spoke · notes']))
+    // Which name, that nothing was changed and both ways to fix a link
+    expect(words(pane).kind).toBe('words')
+    for (const said of ['notes/hub', 'nothing in them was changed', 'fix its link', 'agent to fix it']) expect(words(pane).text).toContain(said)
     expect(section(pane, 'backlinks')).toEqual(['Linked from (0)', 'None'])
     expect(section(pane, 'outgoing')).toEqual(['Links (3)', 'spoke · notes', 'Missing (no note)', 'leaf · deep'])
     expect(notes(pane).filter(row => row.list === 'old').map(row => row.path)).toEqual(['deep/leaf.md', 'notes/spoke.md'])
     expect(fake.luoshu.read('notes/spoke.md')).toBe(VAULT['notes/spoke.md'])
     expect(fake.luoshu.read('deep/leaf.md')).toBe(VAULT['deep/leaf.md'])
     await fake.luoshu.write('deep/leaf.md', 'up to [[centre]]')
-    await until(() => has(pane, 'old', ['Old name still used (1)', WORDS, 'spoke · notes']))
+    await until(() => oldIs(pane, ['Old name still used (1)', 'spoke · notes']))
     expect(section(pane, 'backlinks')).toEqual(['Linked from (1)', 'leaf · deep'])
     await fake.luoshu.write('notes/spoke.md', 'back to [hub](centre.md)')
     await until(() => has(pane, 'old', []) && has(pane, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']))
@@ -319,6 +326,41 @@ describe('the links view', () => {
     expect(section(pane, 'old')).toEqual([])
   })
 
+  // The fake luoshu knows a note by one spelling alone, so its read of the old one is played here as a disk that knows
+  // no case answers it
+  it('drops the old spelling of a note whose case alone changed, on a disk that knows no case', async () => {
+    const { fake, drawer } = core({ notes: { 'Note.md': 'to [[t]]', 't.md': '', 'n.md': '[[note]]' } })
+    type Read = (call: { action: string }, prepared: { scope: { paths?: string[] } }) => Promise<unknown>
+    const { memory } = fake as unknown as { memory: { perform: Read } }
+    const perform = memory.perform.bind(memory)
+    memory.perform = (call, prepared) => {
+      const gone = call.action === 'luoshu.read' && prepared.scope.paths?.[0] === 'Note.md' && fake.luoshu.read('Note.md') === undefined
+      return perform(call, gone ? { scope: { paths: ['note.md'] } } : prepared)
+    }
+    await fake.start(links)
+    const { pane } = await mount(drawer)
+    drawer.openNote('t.md', '')
+    await until(() => has(pane, 'backlinks', ['Linked from (1)', 'Note']))
+    await move(fake, 'Note.md', 'note.md')
+    await until(() => has(pane, 'backlinks', ['Linked from (1)', 'note']))
+    await tick(50)
+    expect(section(pane, 'backlinks')).toEqual(['Linked from (1)', 'note'])
+  })
+
+  it('reads every other note at start when the parse of one throws', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const real = MarkdownParser.prototype.createParse
+    vi.spyOn(MarkdownParser.prototype, 'createParse').mockImplementation(function (this: MarkdownParser, input, ...rest) {
+      if (input.read(0, 4) === 'deep') throw new RangeError('Maximum call stack size exceeded')
+      return real.call(this, input, ...rest)
+    })
+    const { fake, drawer } = core({ notes: { ...VAULT, 'a-first.md': 'deep [hub](notes/hub.md)' } })
+    await fake.start(links)
+    const { pane } = await mount(drawer)
+    drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
+    await until(() => has(pane, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']) && !texts(pane).includes('Reading the notes'))
+  })
+
   it('lists a move made while the notes are still read at start', async () => {
     const { fake, drawer } = core({ notes: VAULT, latencyMs: 60 })
     await fake.start(links)
@@ -326,7 +368,7 @@ describe('the links view', () => {
     drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
     await until(() => texts(pane).includes('Reading the notes'))
     await move(fake, 'notes/hub.md', 'notes/centre.md')
-    await until(() => has(pane, 'old', ['Old name still used (2)', WORDS, 'leaf · deep', 'spoke · notes']))
+    await until(() => oldIs(pane, ['Old name still used (2)', 'leaf · deep', 'spoke · notes']))
   })
 
   it('reads every page of the listing at start', async () => {
