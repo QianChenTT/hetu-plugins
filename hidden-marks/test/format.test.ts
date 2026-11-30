@@ -1,6 +1,6 @@
-import { EditorState } from '@codemirror/state'
+import { ChangeSet, EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
-import { type Format, formatKeys, toggle } from '../src/format.ts'
+import { emptied, type Format, formatKeys, toggle } from '../src/format.ts'
 import { markdownSupport } from '../src/marks.ts'
 
 // The text after the format's key at the selection from anchor to head, or null when the key changes nothing
@@ -110,5 +110,29 @@ describe('a format key beside block markers, code and other runs', () => {
   it('takes whole a run of another format it partly holds, so the runs nest', () => {
     expect(pressed('a *b c* d', 'bold', 5, 9)).toBe('a ***b c* d**')
     expect(pressed('a *b c* d', 'bold', 0, 4)).toBe('**a *b c*** d')
+  })
+})
+
+describe('a format key in frontmatter', () => {
+  const NOTE = ['---', 'title: a word', 'tags: **b**', '---', 'body word'].join(String.fromCharCode(10))
+
+  it('changes nothing on a selection, at a cursor or beside its ---', () => {
+    for (const [anchor, head] of [[13, 17], [15, 15], [26, 26], [24, 29], [0, 3], [30, 33], [33, 33]] as const) {
+      for (const format of Object.keys(formatKeys) as Format[]) expect(pressed(NOTE, format, anchor, head), `${format} ${anchor} ${head}`).toBeNull()
+    }
+  })
+
+  it('still formats the body after it and a note whose --- is never closed', () => {
+    expect(pressed(NOTE, 'bold', 39, 43)).toBe(NOTE.replace('body word', 'body **word**'))
+    const open = NOTE.replace(/---(?=.body)/s, 'x')
+    expect(pressed(open, 'bold', 13, 17)).toBe(open.replace('a word', 'a **word**'))
+  })
+
+  it('takes no markers away when a run in it is emptied', () => {
+    const state = EditorState.create({ doc: NOTE, extensions: [markdownSupport()] })
+    const at = NOTE.indexOf('**b**') + 2
+    expect(emptied(state, ChangeSet.of({ from: at, to: at + 1 }, state.doc.length))).toBeNull()
+    const body = EditorState.create({ doc: '**b**', extensions: [markdownSupport()] })
+    expect(emptied(body, ChangeSet.of({ from: 2, to: 3 }, 5))).not.toBeNull()
   })
 })

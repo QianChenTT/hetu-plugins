@@ -383,3 +383,122 @@ describe('a footnote', () => {
     expect(drawn('[a]: u').visible).toBe('[a] u')
   })
 })
+
+describe('frontmatter', () => {
+  const NOTE = '---\ntitle: Plan\ntags: [a, b]\n---\n# Plan\n\n**text**\n\n---'
+  // Its lines drawn as code, each --- muted and nothing hidden
+  const frontmatter = (lines: number[], close: number): Mark[] => [
+    ...lines.map((from): Mark => ({ kind: 'line', from, style: 'codeblock' })),
+    { kind: 'mark', from: 0, to: 3, style: 'muted' },
+    { kind: 'mark', from: close, to: close + 3, style: 'muted' },
+  ]
+  const same = (marks: Mark[], wanted: Mark[]) => expect(sorted(marks)).toEqual(sorted(wanted))
+
+  it('is drawn as code with each --- muted, nothing in it hidden and the body after it as before', () => {
+    same(marksOf(NOTE), [
+      ...frontmatter([0, 4, 16, 29], 29),
+      { kind: 'hide', from: 33, to: 35, group: 'g33ATXHeading1', edge: 'open' },
+      { kind: 'line', from: 33, style: 'h1', group: 'g33ATXHeading1' },
+      { kind: 'hide', from: 41, to: 43, group: 'g41StrongEmphasis', edge: 'open' },
+      { kind: 'mark', from: 41, to: 49, style: 'strong' },
+      { kind: 'hide', from: 47, to: 49, group: 'g41StrongEmphasis', edge: 'close' },
+      { kind: 'hide', from: 51, to: 54, group: 'g51HorizontalRule' },
+      { kind: 'line', from: 51, style: 'rule', group: 'g51HorizontalRule' },
+    ])
+  })
+
+  it('draws no markdown in it, whatever the block', () => {
+    const yaml = ['# note', '- [[a|b]]', '> q', '**b** ==h== `c`', '[x]: y', 'a | b', '\\*', '', '    code']
+    const text = `---\n${yaml.join('\n')}\n---\nbody`
+    const lines = ['', ...yaml, ''].map((_, at) => stateOf(text).doc.line(at + 1).from)
+    same(marksOf(text), frontmatter(lines, text.lastIndexOf('---')))
+  })
+
+  it('is the whole of a note with nothing after it', () => {
+    same(marksOf('---\na: b\n---'), frontmatter([0, 4, 9], 9))
+    same(marksOf('---\na: b\n---\n'), frontmatter([0, 4, 9], 9))
+  })
+
+  it('may be empty, with a blank line or none', () => {
+    same(marksOf('---\n---\nbody'), frontmatter([0, 4], 4))
+    same(marksOf('---\n\n---\nbody'), frontmatter([0, 4, 5], 5))
+  })
+
+  it('reads the same with CRLF line ends', () => {
+    const state = stateOf(NOTE.replaceAll('\n', '\r\n'))
+    expect(hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart).flatMap(element => element.marks)).toEqual(marksOf(NOTE))
+  })
+
+  it('may have spaces or tabs after either ---', () => {
+    const text = '--- \na: b\n---\t\nbody'
+    const marks = marksOf(text)
+    expect(hides(marks)).toEqual([])
+    expect(marks.filter(mark => mark.kind === 'line').map(mark => mark.from)).toEqual([0, 5, 10])
+    expect(marks.flatMap(mark => (mark.kind === 'mark' ? [text.slice(mark.from, mark.to)] : []))).toEqual(['--- ', '---\t'])
+  })
+
+  const lines = (text: string) => marksOf(text).flatMap(mark => (mark.kind === 'line' ? [[mark.from, mark.style]] : []))
+
+  it.each<[string, string, unknown]>([
+    ['with no --- to close it, its first line a rule', '---\ntitle: Plan\n# Plan', [[0, 'rule'], [16, 'h1']]],
+    ['closed by ---- alone', '---\na: b\n\n----', [[0, 'rule'], [10, 'rule']]],
+    ['closed by an indented --- alone', '---\na: b\n\n ---', [[0, 'rule'], [10, 'rule']]],
+    ['opened by ----', '----\na: b\n---', [[0, 'rule'], [5, 'h2']]],
+    ['opened by ***', '***\na: b\n---', [[0, 'rule'], [4, 'h2']]],
+    ['opened by an indented ---', ' ---\na: b\n---', [[0, 'rule'], [5, 'h2']]],
+    ['opened on line 2', '\n---\na: b\n---', [[1, 'rule'], [5, 'h2']]],
+    ['opened on line 2 under text', 'Title\n---\na: b\n---', [[0, 'h2'], [10, 'h2']]],
+    ['for a rule in the middle', 'text\n\n---\n\nmore', [[6, 'rule']]],
+    ['of one ---', '---', [[0, 'rule']]],
+  ])('is none %s', (_, text, wanted) => {
+    expect(lines(text)).toEqual(wanted)
+    expect(marksOf(text).some(mark => mark.kind === 'mark' && mark.style === 'muted')).toBe(false)
+  })
+
+  it('ends at the first --- after it, a later one a rule or a heading as before', () => {
+    expect(lines('---\na: b\n---\n\n---\n\nT\n---')).toEqual([[0, 'codeblock'], [4, 'codeblock'], [9, 'codeblock'], [14, 'rule'], [19, 'h2']])
+  })
+
+  it('is drawn the same whatever the human chose to show', () => {
+    const state = stateOf('---\n# a\n---')
+    const marks = hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart, new Set(['fence', 'rule', 'heading'])).flatMap(element => element.marks)
+    same(marks, frontmatter([0, 4, 8], 8))
+  })
+
+  // The parser takes the closing --- into a fence or an HTML block left open above it, so the body is marked only past
+  // that block's end
+  it.each([['a fence', '```'], ['an HTML comment', '<!--']])('still ends at its --- with %s left open in it', (_, open) => {
+    const text = `---\n${open}\n---\nbody **b**`
+    const close = 5 + open.length
+    same(marksOf(text), frontmatter([0, 4, close], close))
+  })
+
+  it('hides no fence in the body that closes one left open in it', () => {
+    expect(hides(marksOf('---\n```\n---\nbody\n```'))).toEqual([])
+  })
+
+  // More lines than the 5000 marks the bridge takes for a note
+  const LONG = `---\n${Array.from({ length: 6000 }, (_, n) => `k${n}: **v**`).join('\n')}\n---\n**b**`
+
+  it('longer than the marks a note may have is drawn only where asked, each --- only where its line is', () => {
+    const state = stateOf(LONG)
+    const [middle, next, end] = [state.doc.line(3000), state.doc.line(3001), state.doc.line(6002)]
+    const marks = hiddenMarks(state, [{ from: middle.from + 2, to: next.to }], byStart).flatMap(element => element.marks)
+    expect(marks).toEqual([middle.from, next.from].map(from => ({ kind: 'line', from, style: 'codeblock' })))
+    const kept = keepNearest(hiddenMarks(state, [{ from: end.from, to: state.doc.length }], byStart), { from: end.from, to: end.to }, 5)
+    same(kept, [
+      { kind: 'line', from: end.from, style: 'codeblock' },
+      { kind: 'mark', from: end.from, to: end.to, style: 'muted' },
+      { kind: 'hide', from: end.to + 1, to: end.to + 3, group: `g${end.to + 1}StrongEmphasis`, edge: 'open' },
+      { kind: 'mark', from: end.to + 1, to: end.to + 6, style: 'strong' },
+      { kind: 'hide', from: end.to + 4, to: end.to + 6, group: `g${end.to + 1}StrongEmphasis`, edge: 'close' },
+    ])
+  })
+
+  it('is none in a long note that never closes it', () => {
+    const state = stateOf(LONG.replace('\n---\n', '\n'))
+    const marks = hiddenMarks(state, [{ from: 0, to: 2000 }], byStart).flatMap(element => element.marks)
+    expect(marks).toContainEqual({ kind: 'line', from: 0, style: 'rule', group: 'g0HorizontalRule' })
+    expect(marks.some(mark => mark.kind === 'line' && mark.style === 'codeblock')).toBe(false)
+  })
+})
