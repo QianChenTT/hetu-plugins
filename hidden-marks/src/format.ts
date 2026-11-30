@@ -1,6 +1,7 @@
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { ChangeSet, type EditorState } from '@codemirror/state'
 import type { SyntaxNode } from '@lezer/common'
+import { frontmatterEnd } from './marks.ts'
 
 // The format keys as changes to the markdown: a key wraps the selection in its format's markers or takes them off and
 // a run the human empties loses its markers. The drawer rebases each change over what the human typed since its
@@ -72,14 +73,14 @@ function inCode(state: EditorState, pos: number): boolean {
 // holds, else the selection wrapped with the runs it crosses joined into one. A cursor takes its run or the word it is
 // inside. At a run's end the cursor steps out past the closing marker, which is put back so the edit's range holds the
 // cursor. The same key past it steps back in. A line's block markers are never wrapped and nothing is wrapped inside
-// code. A run of another format the selection partly holds is taken whole, so the runs nest. Null when the key changes
-// nothing
+// code or frontmatter. A run of another format the selection partly holds is taken whole, so the runs nest. Null when
+// the key changes nothing
 export function toggle(state: EditorState, format: Format, range: Cursor): { changes: ChangeSet, selection?: Cursor } | null {
   const { node, marker } = formats[format]
   let from = Math.min(range.anchor, range.head)
   let to = Math.max(range.anchor, range.head)
   const line = state.doc.lineAt(from)
-  if (line.number !== state.doc.lineAt(to).number) return null
+  if (line.number !== state.doc.lineAt(to).number || line.from <= frontmatterEnd(state.doc)) return null
   const textFrom = line.from + (BLOCK.exec(line.text)?.[0].length ?? 0)
   if (to < textFrom || (from === to && from < textFrom)) return null
   from = Math.max(from, textFrom)
@@ -126,16 +127,17 @@ export function toggle(state: EditorState, format: Format, range: Cursor): { cha
 }
 
 // The markers of each run a change left with nothing between them, a run inside another taken with it, as changes to
-// the text after it. A run that was empty before the change is the human's own and stays
+// the text after it. A run that was empty before the change is the human's own and stays, and so is all of frontmatter
 export function emptied(before: EditorState, changes: ChangeSet): ChangeSet | null {
   const runs: Run[] = []
+  const frontmatter = frontmatterEnd(before.doc)
   changes.iterChangedRanges((fromA, toA) => {
     treeOf(before, toA).iterate({
       from: fromA,
       to: toA,
       enter: ref => {
         const run = runOf(ref.node)
-        if (run !== null && run.open.to < run.close.from) runs.push(run)
+        if (run !== null && run.from > frontmatter && run.open.to < run.close.from) runs.push(run)
       },
     })
   })

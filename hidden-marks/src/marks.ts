@@ -1,5 +1,5 @@
 import { defineLanguageFacet, ensureSyntaxTree, Language, LanguageSupport, syntaxTree } from '@codemirror/language'
-import type { EditorState, Extension } from '@codemirror/state'
+import type { EditorState, Extension, Text } from '@codemirror/state'
 import { IterMode, type SyntaxNode } from '@lezer/common'
 import { Emoji, GFM, type MarkdownConfig, parser, Subscript, Superscript } from '@lezer/markdown'
 import type { EditorClient } from '@hetu/sdk'
@@ -111,6 +111,19 @@ function titleOf(type: string): string | null {
   return title.charAt(0).toUpperCase() + title.slice(1)
 }
 
+// A note's YAML frontmatter, from a first line of --- to the next such line: where that line ends, -1 for a note with
+// none. The parser has no node for it and reads its lines as a rule, text and a heading
+const FENCE = /^---[ \t]*$/
+export function frontmatterEnd(doc: Text): number {
+  if (doc.lines === 1 || !FENCE.test(doc.line(1).text)) return -1
+  let end = doc.line(1).to
+  for (const line of doc.iterLines(2)) {
+    end += 1 + line.length
+    if (FENCE.test(line)) return end
+  }
+  return -1
+}
+
 // How long one call may parse to reach the ranges asked for. Whatever isn't parsed yet comes on a later call
 const PARSE_MS = 50
 
@@ -192,8 +205,20 @@ export function hiddenMarks(
   }
   const end = ranges.reduce((most, range) => Math.max(most, range.to), 0)
   const tree = ensureSyntaxTree(state, end, PARSE_MS) ?? syntaxTree(state)
+  const frontmatter = frontmatterEnd(state.doc)
 
   for (const { from, to } of ranges) {
+    // Frontmatter's lines inside the range drawn as code, each --- muted. It hides nothing, so its marks need no group
+    for (let at = from; at <= Math.min(frontmatter, to);) {
+      const each = state.doc.lineAt(at)
+      const key = `Frontmatter ${each.from}`
+      if (!elements.has(key)) {
+        const marks: Mark[] = [{ kind: 'line', from: each.from, style: 'codeblock' }]
+        if (each.from === 0 || each.to === frontmatter) marks.push({ kind: 'mark', from: each.from, to: each.to, style: 'muted' })
+        elements.set(key, { from: each.from, to: each.to, marks })
+      }
+      at = each.to + 1
+    }
     tree.iterate({
       from,
       to,
@@ -202,6 +227,8 @@ export function hiddenMarks(
         const node = ref.node
         const name = node.name
         const parent = node.parent ?? node
+        // What the parser reads in frontmatter is none of it markdown
+        if (node.parent !== null && node.from <= frontmatter) return false
         // A callout's marker is hidden with its quote marker below, so the link the parser reads in it is no link
         if (name === 'Link') {
           const quote = quoteOf(node)
