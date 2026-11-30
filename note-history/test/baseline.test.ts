@@ -1,0 +1,681 @@
+import path from 'node:path'
+import { definePlugin, type PluginContext, Refused } from '@hetu/sdk'
+import { type FakeCore, fakeCore } from '@hetu/sdk/testing'
+import { afterEach, describe, expect, it } from 'vitest'
+import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
+import { type Clock, Committer, type CommitterOptions, MESSAGES } from '../src/committer.ts'
+import { MAX_COMMIT_PATHS, QUIET_MS } from '../src/schedule.ts'
+
+const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
+const MiB = 1024 * 1024
+// The key the baselined paths are kept under, named here so a change of it in the source fails
+const KEPT = 'baselined'
+
+class TestClock implements Clock {
+  at = 0
+  private timers: { due: number, fn: () => void }[] = []
+
+  now(): number {
+    return this.at
+  }
+
+  after(ms: number, fn: () => void): () => void {
+    const timer = { due: this.at + ms, fn }
+    this.timers.push(timer)
+    return () => { this.timers = this.timers.filter(other => other !== timer) }
+  }
+
+  advance(ms: number): void {
+    this.at += ms
+    const ready = this.timers.filter(timer => timer.due <= this.at)
+    this.timers = this.timers.filter(timer => timer.due > this.at)
+    for (const timer of ready) timer.fn()
+  }
+}
+
+const cores: FakeCore[] = []
+afterEach(async () => {
+  for (const made of cores.splice(0)) await made.close()
+})
+
+function core(notes: Record<string, string>): FakeCore {
+  const fake = fakeCore({ manifest, notes })
+  cores.push(fake)
+  return fake
+}
+
+const tick = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
+
+async function until(check: () => boolean | Promise<boolean>, ms = 4000): Promise<void> {
+  for (let waited = 0; !(await check()); waited += 10) {
+    if (waited > ms) throw new Error('nothing arrived in time')
+    await tick(10)
+  }
+}
+
+const names = (count: number) => Array.from({ length: count }, (_, n) => `n/${String(n).padStart(3, '0')}.md`)
+const notesOf = (paths: readonly string[]) => Object.fromEntries(paths.map(note => [note, `text of ${note}`]))
+
+type Sent = { message: string, paths: string[] }
+type Real = (args: Sent) => ReturnType<PluginContext['history']['commit']>
+type Page = { paths: string[], next: string | null }
+type Options = CommitterOptions & {
+  // Answers each commit in history's place, real being history's own and n the count of commits sent
+  commit?: (sent: Sent, real: Real, n: number) => ReturnType<Real>
+  // Answers each page in the luoshu's place, real being the luoshu's own cut into pages of 100
+  list?: (after: string | undefined, real: () => Promise<Page>) => Promise<Page>
+  log?: () => void
+  // Runs before each storage.set
+  set?: (key: string) => Promise<void>
+}
+
+const PAGE = 100
+
+// The worker on a clock the test moves, with the calls it made kept
+function plugin(options: Options = {}) {
+  const made = { committer: null as Committer | null, sent: [] as Sent[], lists: 0, logs: 0, busiest: 0 }
+  let busy = 0
+  const spec = definePlugin({
+    start: ctx => {
+      const commit: PluginContext['history']['commit'] = async (args, more) => {
+        const sent = { message: args.message, paths: [...args.paths] }
+        made.sent.push(sent)
+        made.busiest = Math.max(made.busiest, ++busy)
+        try {
+          const real: Real = asked => ctx.history.commit(asked, more)
+          return await (options.commit === undefined ? real(sent) : options.commit(sent, real, made.sent.length))
+        } finally {
+          busy--
+        }
+      }
+      const log: PluginContext['history']['log'] = async (args, more) => {
+        made.logs++
+        options.log?.()
+        return ctx.history.log(args, more)
+      }
+      const list: PluginContext['luoshu']['list'] = async args => {
+        made.lists++
+        const real = async () => {
+          const { paths } = await ctx.luoshu.list(args)
+          return { paths: paths.slice(0, PAGE), next: paths.length > PAGE ? paths[PAGE - 1]! : null }
+        }
+        return options.list === undefined ? real() : options.list(args?.after, real)
+      }
+      const set: PluginContext['storage']['set'] = async args => {
+        await options.set?.(args.key)
+        return ctx.storage.set(args)
+      }
+      const used = { ...ctx, history: { ...ctx.history, commit, log }, luoshu: { ...ctx.luoshu, list }, storage: { ...ctx.storage, set } }
+      made.committer = new Committer(used, { clock: new TestClock(), ...options })
+      return made.committer.start()
+    },
+  })
+  return { spec, made }
+}
+
+async function log(fake: FakeCore, under = 'n'): Promise<HistoryCommit[]> {
+  const reply = await fake.call('history.log', { path: under, limit: 200 }, { grants: [{ type: 'history', access: 'read', paths: ['**'] }] })
+  if (!reply.ok) throw new Error(`log refused: ${reply.refusal.code}`)
+  return (reply.result as { commits: HistoryCommit[] }).commits
+}
+
+async function textAt(fake: FakeCore, note: string, commit: string): Promise<string> {
+  const reply = await fake.call('history.read', { path: note, commit }, { grants: [{ type: 'history', access: 'read', paths: ['**'] }] })
+  if (!reply.ok) throw new Error(`read refused: ${reply.refusal.code}`)
+  return (reply.result as { text: string }).text
+}
+
+// A commit made before the worker runs, by another caller
+async function before(fake: FakeCore, paths: readonly string[]): Promise<void> {
+  const reply = await fake.call('history.commit', { paths, message: 'before' }, { grants: [{ type: 'history', access: 'commit', paths: ['**'] }] })
+  if (!reply.ok) throw new Error(`commit refused: ${reply.refusal.code}`)
+}
+
+const kept = (fake: FakeCore) => fake.stored('storage', KEPT) as string[] | null | undefined
+const keeps = (fake: FakeCore, count: number) => until(() => kept(fake)?.length === count)
+
+// What an earlier run left in the plugin's storage
+async function keep(fake: FakeCore, values: Record<string, unknown>): Promise<void> {
+  await fake.start(definePlugin({
+    start: async ctx => {
+      for (const [key, value] of Object.entries(values)) await ctx.storage.set({ key, value })
+    },
+  }))
+  await fake.stop()
+}
+
+// A commit held open until the test lets it go
+function gate() {
+  let open = () => {}
+  const opened = new Promise<void>(resolve => { open = resolve })
+  return { open: () => open(), opened }
+}
+
+describe('the notes as they are on disk at start', () => {
+  it('commits every note once from every page of the listing, in batches one after another', async () => {
+    const paths = names(300)
+    const all = ['n/UPPER.MD', ...paths].sort()
+    const fake = core({ ...notesOf(all), 'n/picture.png': 'not a note' })
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await keeps(fake, 301)
+    expect(made.lists).toBe(4)
+    expect(made.busiest).toBe(1)
+    expect(made.sent.map(sent => sent.paths.length)).toEqual([64, 64, 64, 64, 45])
+    expect(new Set(made.sent.map(sent => sent.message))).toEqual(new Set([MESSAGES.baseline]))
+    expect(made.sent.flatMap(sent => sent.paths)).toEqual(all)
+    expect(kept(fake)).toEqual(all)
+    expect(await log(fake, 'n/picture.png')).toEqual([])
+    for (const note of ['n/000.md', 'n/299.md', 'n/UPPER.MD']) {
+      const commits = await log(fake, note)
+      expect(commits.map(commit => commit.message)).toEqual([MESSAGES.baseline])
+      expect(await textAt(fake, note, commits[0]!.commit)).toBe(fake.luoshu.read(note))
+    }
+    expect(made.committer!.waiting()).toEqual([])
+  })
+
+  it('sends no commit on a start with nothing left and checks three kept notes', async () => {
+    const fake = core(notesOf(names(150)))
+    await fake.start(plugin().spec)
+    await keeps(fake, 150)
+    await fake.stop()
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await until(() => made.logs === 3)
+    await tick(50)
+    expect({ sent: made.sent, lists: made.lists, logs: made.logs }).toEqual({ sent: [], lists: 2, logs: 3 })
+    expect(kept(fake)).toHaveLength(150)
+  })
+
+  it('costs a note with a commit already no second one', async () => {
+    const fake = core(notesOf(names(3)))
+    await before(fake, ['n/001.md'])
+    await fake.start(plugin().spec)
+    await keeps(fake, 3)
+    expect((await log(fake, 'n/001.md')).map(commit => commit.message)).toEqual(['before'])
+    expect((await log(fake, 'n/002.md')).map(commit => commit.message)).toEqual([MESSAGES.baseline])
+  })
+
+  // A quit stops after the batch under way and a crash has every batch before it kept
+  it('keeps the batches done when it stops halfway and goes on from there at the next start', async () => {
+    const paths = names(300)
+    const fake = core(notesOf(paths))
+    const third = gate()
+    const first = plugin({
+      commit: async (sent, real, n) => {
+        if (n === 3) await third.opened
+        return real(sent)
+      },
+    })
+    await fake.start(first.spec)
+    await until(() => first.made.sent.length === 3)
+    expect(kept(fake)).toEqual(paths.slice(0, 128))
+    expect(fake.stored('storage', 'pending') ?? []).toEqual([])
+    const stopping = fake.stop()
+    third.open()
+    await stopping
+    expect(first.made.sent).toHaveLength(3)
+    expect(kept(fake)).toEqual(paths.slice(0, 192))
+    const second = plugin()
+    await fake.start(second.spec)
+    await keeps(fake, 300)
+    expect(second.made.sent.map(sent => sent.paths.length)).toEqual([64, 44])
+    expect(second.made.sent.flatMap(sent => sent.paths)).toEqual(paths.slice(192))
+    expect(await log(fake)).toHaveLength(5)
+  })
+
+  it('cuts no refused batch further once it stops', async () => {
+    const fake = core(notesOf(names(100)))
+    const first = gate()
+    const { spec, made } = plugin({
+      commit: async () => {
+        await first.opened
+        throw new Refused('invalid', 'history.commit')
+      },
+    })
+    await fake.start(spec)
+    await until(() => made.sent.length === 1)
+    const stopping = fake.stop()
+    first.open()
+    await stopping
+    expect(made.sent).toHaveLength(1)
+  })
+
+  it('drops the kept list on another notes folder and commits its notes', async () => {
+    const paths = names(200)
+    const fake = core(notesOf(paths))
+    // As another folder left it, with some names the same and one committed there too
+    await keep(fake, { [KEPT]: ['another/a.md', ...paths.slice(0, 90)] })
+    await before(fake, [paths[0]!])
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await keeps(fake, 200)
+    expect(made.logs).toBeLessThanOrEqual(3)
+    expect(made.sent.flatMap(sent => sent.paths)).toEqual(paths)
+    expect(kept(fake)).toEqual(paths)
+  })
+
+  it('takes a kept note gone from disk off the list and keeps the rest', async () => {
+    const paths = names(10)
+    const fake = core(notesOf(paths))
+    await fake.start(plugin().spec)
+    await keeps(fake, 10)
+    await fake.stop()
+    await fake.luoshu.remove('n/000.md')
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await keeps(fake, 9)
+    expect(made.sent).toEqual([])
+    expect(kept(fake)).toEqual(paths.slice(1))
+  })
+
+  it('keeps the list when the check is refused', async () => {
+    const fake = core(notesOf(names(10)))
+    await keep(fake, { [KEPT]: names(10) })
+    const { spec, made } = plugin({ log: () => { throw new Refused('timeout', 'history.log') } })
+    await fake.start(spec)
+    await until(() => made.logs > 0)
+    await tick(50)
+    expect(made.sent).toEqual([])
+    expect(kept(fake)).toEqual(names(10))
+  })
+
+  it.each([['an object', { 'n/000.md': true }], ['a list with a number', ['n/000.md', 1]], ['a text', 'n/000.md']])('reads %s kept as none', async (_, value) => {
+    const fake = core(notesOf(names(3)))
+    await keep(fake, { [KEPT]: value })
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await keeps(fake, 3)
+    expect(made.sent.map(sent => sent.paths)).toEqual([names(3)])
+    expect(made.logs).toBe(0)
+  })
+
+  it('leaves out a path the contract refuses', async () => {
+    const fake = core(notesOf(names(3)))
+    await keep(fake, { [KEPT]: ['../up.md'] })
+    const { spec, made } = plugin({ list: async () => ({ paths: ['../up.md', 'n/.hidden/a.md', ...names(3)], next: null }) })
+    await fake.start(spec)
+    await keeps(fake, 3)
+    expect(made.sent.map(sent => sent.paths)).toEqual([names(3)])
+  })
+
+  it.each(['unavailable', 'tampered'] as const)('meets a kept list whose read is refused %s', async code => {
+    const fake = core(notesOf(names(3)))
+    await keep(fake, { [KEPT]: ['n/000.md'] })
+    await fake.start(definePlugin({
+      start: ctx => new Committer({
+        ...ctx,
+        storage: {
+          ...ctx.storage,
+          get: async args => {
+            if (args.key === KEPT) throw new Refused(code, 'storage.get')
+            return ctx.storage.get(args)
+          },
+        },
+      }, { clock: new TestClock() }).start(),
+    }))
+    await fake.luoshu.write('n/001.md', 'pulled', { outside: true })
+    await until(async () => (await log(fake, 'n/001.md')).length > 0)
+    if (code === 'tampered') return keeps(fake, 3)
+    // A refusal that may pass leaves the list as it is for the next start
+    await tick(50)
+    expect(kept(fake)).toEqual(['n/000.md'])
+    expect(await log(fake, 'n/002.md')).toEqual([])
+  })
+
+  it('asks for a throttled page again a second later', async () => {
+    const paths = names(250)
+    const fake = core(notesOf(paths))
+    const clock = new TestClock()
+    let refusals = 2
+    const { spec, made } = plugin({
+      clock,
+      list: async (after, real) => {
+        if (after !== undefined && refusals > 0) {
+          refusals--
+          throw new Refused('throttled', 'luoshu.list')
+        }
+        return real()
+      },
+    })
+    await fake.start(spec)
+    for (let asked = 2; asked <= 3; asked++) {
+      await until(() => made.lists === asked)
+      await tick(20)
+      expect(made.sent).toEqual([])
+      clock.advance(1000)
+    }
+    await keeps(fake, 250)
+    expect(made.sent.flatMap(sent => sent.paths)).toEqual(paths)
+  })
+
+  it('ends the listing after a minute of throttled pages', async () => {
+    const paths = names(150)
+    const fake = core(notesOf(paths))
+    const clock = new TestClock()
+    const { spec, made } = plugin({
+      clock,
+      list: async (after, real) => {
+        if (after !== undefined) throw new Refused('throttled', 'luoshu.list')
+        return real()
+      },
+    })
+    await fake.start(spec)
+    for (let asked = 2; asked <= 61; asked++) {
+      await until(() => made.lists === asked)
+      await tick(0)
+      clock.advance(1000)
+    }
+    await keeps(fake, 100)
+    expect(made.lists).toBe(62)
+  })
+
+  // A note the listing did not reach is not gone from disk
+  it('commits what was listed before another refusal and takes nothing off the list', async () => {
+    const paths = names(250)
+    const fake = core(notesOf(paths))
+    await before(fake, paths.slice(0, 3))
+    await keep(fake, { [KEPT]: [...paths.slice(0, 3), 'n/240.md'] })
+    const { spec, made } = plugin({
+      list: async (after, real) => {
+        if (after !== undefined) throw new Refused('unavailable', 'luoshu.list')
+        return real()
+      },
+    })
+    await fake.start(spec)
+    await keeps(fake, 101)
+    expect(made.sent.flatMap(sent => sent.paths)).toEqual(paths.slice(3, 100))
+    expect(kept(fake)).toContain('n/240.md')
+  })
+
+  it('leaves a note a lock holds to the next start', async () => {
+    const paths = names(100)
+    const fake = core(notesOf(paths))
+    let locked = true
+    const first = plugin({ held: note => locked && note === 'n/005.md' })
+    await fake.start(first.spec)
+    await keeps(fake, 99)
+    expect(first.made.sent.flatMap(sent => sent.paths)).not.toContain('n/005.md')
+    expect(first.made.sent.map(sent => sent.paths.length)).toEqual([64, 35])
+    locked = false
+    await fake.luoshu.write('n/006.md', 'pulled', { outside: true })
+    await until(async () => (await log(fake, 'n/006.md')).length === 2)
+    await tick(50)
+    expect(await log(fake, 'n/005.md')).toEqual([])
+    await fake.stop()
+    const second = plugin()
+    await fake.start(second.spec)
+    await keeps(fake, 100)
+    expect(second.made.sent.map(sent => sent.paths)).toEqual([['n/005.md']])
+  })
+
+  it('cuts a batch refused for good down to the note behind it and tries that note again at the next start', async () => {
+    const paths = names(100)
+    const fake = core({ ...notesOf(paths), 'n/020.md': 'x'.repeat(17 * MiB) })
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await keeps(fake, 99)
+    expect(made.committer!.parked('n/020.md')).toBe('too large')
+    expect(kept(fake)).not.toContain('n/020.md')
+    expect(new Set(made.sent.map(sent => sent.message))).toEqual(new Set([MESSAGES.baseline]))
+    expect(made.sent.length).toBeLessThan(20)
+    await fake.stop()
+    await fake.luoshu.write('n/020.md', 'small now')
+    const second = plugin()
+    await fake.start(second.spec)
+    await keeps(fake, 100)
+    expect(second.made.sent.map(sent => sent.paths)).toEqual([['n/020.md']])
+    expect(second.made.committer!.parked('n/020.md')).toBeNull()
+  })
+
+  it('tries a batch again 30 s after a refusal that may pass, with its own message', async () => {
+    const paths = names(100)
+    const fake = core(notesOf(paths))
+    const clock = new TestClock()
+    const { spec, made } = plugin({
+      clock,
+      commit: async (sent, real, n) => {
+        if (n === 1) throw new Refused('timeout', 'history.commit')
+        return real(sent)
+      },
+    })
+    await fake.start(spec)
+    await until(() => made.sent.length === 1)
+    await tick(30)
+    clock.advance(QUIET_MS - 1)
+    await tick(30)
+    expect(made.sent).toHaveLength(1)
+    expect(made.committer!.waiting()).toEqual([])
+    clock.advance(1)
+    await keeps(fake, 100)
+    expect(made.sent.map(sent => sent.paths)).toEqual([paths.slice(0, 64), paths.slice(0, 64), paths.slice(64)])
+    expect(new Set(made.sent.map(sent => sent.message))).toEqual(new Set([MESSAGES.baseline]))
+    expect(fake.stored('storage', 'pending') ?? []).toEqual([])
+  })
+
+  it('cuts a batch that keeps being refused after three tries and goes on past the note behind it', async () => {
+    const paths = names(100)
+    const fake = core(notesOf(paths))
+    const clock = new TestClock()
+    const { spec, made } = plugin({
+      clock,
+      commit: async (sent, real) => {
+        if (sent.paths.includes('n/007.md')) throw new Refused('failed', 'history.commit')
+        return real(sent)
+      },
+    })
+    await fake.start(spec)
+    for (let tried = 1; tried <= 2; tried++) {
+      await until(() => made.sent.length === tried)
+      await tick(30)
+      clock.advance(QUIET_MS)
+    }
+    await keeps(fake, 99)
+    expect(made.committer!.parked('n/007.md')).toBe('failed')
+    const { length } = made.sent
+    for (let round = 0; round < 5; round++) {
+      clock.advance(QUIET_MS)
+      await tick(10)
+    }
+    expect(made.sent).toHaveLength(length)
+    // A change of it later counts its own tries from none
+    await fake.luoshu.write('n/007.md', 'typed')
+    await until(() => made.committer!.waiting().includes('n/007.md'))
+    clock.advance(QUIET_MS)
+    await until(() => made.sent.length === length + 1)
+    await tick(30)
+    expect(made.committer!.parked('n/007.md')).toBeNull()
+  })
+
+  // With history off every batch would be refused down to each note, 127 calls a batch
+  it('ends until the next start once as many notes as a batch holds were refused in a row', async () => {
+    const fake = core(notesOf(names(300)))
+    const clock = new TestClock()
+    const { spec, made } = plugin({ clock, commit: async () => { throw new Refused('switched-off', 'history.commit') } })
+    await fake.start(spec)
+    await until(() => made.sent.length === 2 * MAX_COMMIT_PATHS - 1)
+    for (let round = 0; round < 5; round++) {
+      clock.advance(QUIET_MS)
+      await tick(10)
+    }
+    expect(made.sent).toHaveLength(2 * MAX_COMMIT_PATHS - 1)
+    expect(kept(fake) ?? []).toEqual([])
+  })
+
+  it('goes past any number of refused notes while others land between them', async () => {
+    const paths = names(200)
+    const odd = (note: string) => Number(note.slice(2, 5)) % 2 === 1
+    const fake = core(notesOf(paths))
+    const { spec } = plugin({
+      commit: async (sent, real) => {
+        if (sent.paths.some(odd)) throw new Refused('invalid', 'history.commit')
+        return real(sent)
+      },
+    })
+    await fake.start(spec)
+    await keeps(fake, 100)
+    expect(kept(fake)).toEqual(paths.filter(note => !odd(note)))
+  })
+
+  it('sends a batch only once the one before it is kept', async () => {
+    const fake = core(notesOf(names(100)))
+    const write = gate()
+    const { spec, made } = plugin({ set: async key => { if (key === KEPT) await write.opened } })
+    await fake.start(spec)
+    await until(async () => (await log(fake)).length === 1)
+    await tick(50)
+    expect(made.sent).toHaveLength(1)
+    write.open()
+    await keeps(fake, 100)
+    expect(made.sent).toHaveLength(2)
+  })
+
+  it('commits what waited from the last run first', async () => {
+    const fake = core(notesOf(names(100)))
+    await keep(fake, { pending: ['n/050.md'] })
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await keeps(fake, 100)
+    expect(made.sent[0]).toEqual({ message: MESSAGES.start, paths: ['n/050.md'] })
+    expect(made.sent.slice(1).flatMap(sent => sent.paths)).not.toContain('n/050.md')
+    expect((await log(fake, 'n/050.md')).map(commit => commit.message)).toEqual([MESSAGES.start])
+  })
+
+  it.each([[['n/001.md']], [[]]])('waits for a read of what waited, %j, that was refused at start', async waited => {
+    const fake = core(notesOf(names(3)))
+    await keep(fake, { pending: waited })
+    const clock = new TestClock()
+    let refusing = true
+    await fake.start(definePlugin({
+      start: ctx => new Committer({
+        ...ctx,
+        storage: {
+          ...ctx.storage,
+          get: async args => {
+            if (refusing && args.key === 'pending') throw new Refused('timeout', 'storage.get')
+            return ctx.storage.get(args)
+          },
+        },
+      }, { clock }).start(),
+    }))
+    await tick(50)
+    expect(await log(fake)).toEqual([])
+    refusing = false
+    clock.advance(QUIET_MS)
+    await keeps(fake, 3)
+    expect((await log(fake)).map(commit => commit.message)).toEqual([MESSAGES.baseline, ...waited.map(() => MESSAGES.start)])
+  })
+
+  it('leaves a note changed meanwhile to its own commit 30 s after its last change', async () => {
+    const fake = core(notesOf(names(200)))
+    const clock = new TestClock()
+    const first = gate()
+    const { spec, made } = plugin({
+      clock,
+      commit: async (sent, real, n) => {
+        if (n === 1) await first.opened
+        return real(sent)
+      },
+    })
+    await fake.start(spec)
+    await until(() => made.sent.length === 1)
+    await fake.luoshu.write('n/100.md', 'typed')
+    await until(() => made.committer!.waiting().includes('n/100.md'))
+    // The batch under way is never kept as what waits, or the next start would commit its notes as edits
+    await until(() => fake.stored('storage', 'pending') !== undefined && fake.stored('storage', 'pending') !== null)
+    await tick(30)
+    expect(fake.stored('storage', 'pending')).toEqual(['n/100.md'])
+    first.open()
+    await keeps(fake, 199)
+    expect(made.sent.flatMap(sent => sent.paths)).not.toContain('n/100.md')
+    clock.advance(QUIET_MS - 1)
+    await tick(30)
+    expect(await log(fake, 'n/100.md')).toEqual([])
+    clock.advance(1)
+    await keeps(fake, 200)
+    expect((await log(fake, 'n/100.md')).map(commit => commit.message)).toEqual([MESSAGES.quiet])
+  })
+
+  it('lets a change commit before the next batch and between the halves of one', async () => {
+    const fake = core(notesOf(names(200)))
+    const gates = [gate(), gate()]
+    const { spec, made } = plugin({
+      commit: async (sent, real, n) => {
+        if (n === 1) {
+          await gates[0]!.opened
+          throw new Refused('invalid', 'history.commit')
+        }
+        if (n === 3) await gates[1]!.opened
+        return real(sent)
+      },
+    })
+    await fake.start(spec)
+    await until(() => made.sent.length === 1)
+    // Let go as soon as it is heard, while it is still gathered with others
+    await fake.luoshu.write('n/070.md', 'pulled', { outside: true })
+    await until(() => JSON.stringify(fake.stored('storage', 'pending')) === '["n/070.md"]')
+    gates[0]!.open()
+    await until(() => made.sent.length === 3)
+    await fake.luoshu.write('n/040.md', 'pulled', { outside: true })
+    await tick(80)
+    gates[1]!.open()
+    await keeps(fake, 200)
+    const { baseline, outside } = MESSAGES
+    expect(made.sent.slice(0, 5).map(sent => [sent.message, sent.paths.length])).toEqual([
+      [baseline, 64], [outside, 1], [baseline, 32], [outside, 1], [baseline, 31],
+    ])
+    for (const note of ['n/070.md', 'n/040.md']) expect((await log(fake, note)).map(commit => commit.message)).toEqual([outside])
+    expect(made.busiest).toBe(1)
+  })
+
+  // A batch queued behind another commit would name its notes before a change of one was heard
+  it('picks a batch only once every commit queued before it landed', async () => {
+    const fake = core(notesOf(names(128)))
+    const gates = [gate(), gate()]
+    const { spec, made } = plugin({
+      commit: async (sent, real, n) => {
+        if (n === 1) await gates[0]!.opened
+        if (n === 3) await gates[1]!.opened
+        return real(sent)
+      },
+    })
+    await fake.start(spec)
+    await until(() => made.sent.length === 1)
+    for (const note of ['n/001.md', 'n/002.md']) {
+      await fake.luoshu.write(note, 'pulled', { outside: true })
+      await tick(80)
+    }
+    gates[0]!.open()
+    await until(() => made.sent.length === 3)
+    await fake.luoshu.write('n/100.md', 'typed')
+    await until(() => made.committer!.waiting().includes('n/100.md'))
+    gates[1]!.open()
+    await keeps(fake, 127)
+    expect(made.sent.map(sent => sent.paths.length)).toEqual([64, 1, 1, 63])
+    expect(await log(fake, 'n/100.md')).toEqual([])
+  })
+
+  it('keeps a change of a note in the batch under way for its own commit', async () => {
+    const fake = core(notesOf(names(5)))
+    const clock = new TestClock()
+    const first = gate()
+    const { spec, made } = plugin({
+      clock,
+      commit: async (sent, real, n) => {
+        const landed = await real(sent)
+        if (n === 1) await first.opened
+        return landed
+      },
+    })
+    await fake.start(spec)
+    await until(async () => (await log(fake)).length === 1)
+    await fake.luoshu.write('n/002.md', 'typed')
+    await until(() => made.committer!.waiting().includes('n/002.md'))
+    first.open()
+    await keeps(fake, 5)
+    expect(made.committer!.waiting()).toEqual(['n/002.md'])
+    clock.advance(QUIET_MS)
+    await until(async () => (await log(fake, 'n/002.md')).length === 2)
+    expect((await log(fake, 'n/002.md')).map(commit => commit.message)).toEqual([MESSAGES.quiet, MESSAGES.baseline])
+  })
+})

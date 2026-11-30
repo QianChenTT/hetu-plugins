@@ -482,6 +482,7 @@ describe('the note history worker', () => {
       stop: 'Edited in hetu, committed at stop',
       start: 'Edited in hetu, committed at start',
       dropped: 'Edited in hetu, committed after missed events',
+      baseline: 'First commit of the note in hetu\'s history, as it was on disk',
     })
   })
 
@@ -817,7 +818,9 @@ describe('the note history worker', () => {
           seen.commits++
           return { commit: null }
         },
+        log: async () => ({ commits: [] }),
       },
+      luoshu: { list: async () => ({ paths: [], next: null }) },
       events: {
         on: async () => {
           seen.subscribed++

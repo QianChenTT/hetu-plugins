@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  changed, type Commit, dropped, due, halves, permanent, MAX_COMMIT_PATHS, none, outside, type Pending, QUIET_MS, restored, saved,
+  baseline, changed, type Commit, dropped, due, halves, permanent, MAX_COMMIT_PATHS, none, notesOf, outside, type Pending, QUIET_MS, restored, saved,
   start, stop, wake,
 } from '../src/schedule.ts'
 import { MAX_COMMIT_PATHS as hetuPaths } from '../../hetu/core/api/exec.ts'
@@ -19,6 +19,17 @@ const paths = (commits: readonly Commit[]) => commits.map(commit => [...commit.p
 describe('what the note history view commits and when', () => {
   it('holds hetu\'s cap on the paths of one commit', () => {
     expect(MAX_COMMIT_PATHS).toBe(hetuPaths)
+  })
+
+  it('reads a listing\'s notes in name order without the paths the contract refuses', () => {
+    expect(notesOf(['b.md', 'a.MD', 'a.png', '../up.md', 'n/.hidden/a.md', 'md', ''])).toEqual(['a.MD', 'b.md'])
+  })
+
+  it('makes a batch of the first notes that neither wait nor are held and names the held it met', () => {
+    const many = Array.from({ length: 200 }, (_, n) => `${String(n).padStart(3, '0')}.md`)
+    const batch = baseline(many, changes(['001.md', 0]), heldOnly('000.md', '199.md'))
+    expect(batch).toEqual({ paths: many.slice(2, 2 + MAX_COMMIT_PATHS), held: ['000.md'] })
+    expect(baseline([], none, free)).toEqual({ paths: [], held: [] })
   })
 
   it('makes a burst of changes one commit, 30 s after the last', () => {
