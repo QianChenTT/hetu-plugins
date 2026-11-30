@@ -8,6 +8,8 @@ The format keys are its own bindings until a shortcuts plugin holds the table: M
 
 Its settings are an item in the status row, not a view taking a place in the layout, whose button opens a popover with a box for each element that hides: bold, italic, strikethrough, inline code, highlight, headings, bullets, quotes, horizontal rules, links' targets and code fences, each ticked at first. An unticked element keeps its style and shows its markdown. The choice is kept in the plugin's storage and every open note is marked again
 
+A task, `- [ ] ` or `1. [x] `, has its place marked, from the list marker through the space after its box, and hetu draws the box and turns it on a click. The plugin reads no click and asks no edit for it. Its bullet is not drawn and nothing is hidden over its marker. A task is a bullet in the settings: unticking bullets shows its markdown. It needs a hetu that knows the task mark, as an older one refuses the marks of any note holding one
+
 A callout, a quote whose first line starts `> [!type]` as Obsidian writes it, has its `[!type]`, its fold sign `-` or `+` and the spaces after them hidden in the same range as the quote marker, so the caret meets one marker. Its title stays visible and its lines are drawn as a quote. A callout with no title shows its type as the title, `[!warning]` as Warning, in a widget over its `[!type]`, the quote marker hidden apart, as Obsidian does. A callout is a quote in the settings: unticking quotes shows its markdown too
 
 A wikilink, `[[target]]` or `[[target|alias]]` on one line, shows its alias, or its target with none written, as a link. Its brackets are hidden, with an alias the target and the `|` too. A footnote's `[^id]`, its definition's included, is drawn as it is written and as no link
