@@ -27,9 +27,9 @@ describe('what the note history view commits and when', () => {
 
   it('makes a batch of the first notes that neither wait nor are held and names the held it met', () => {
     const many = Array.from({ length: 200 }, (_, n) => `${String(n).padStart(3, '0')}.md`)
-    const batch = baseline(many, changes(['001.md', 0]), heldOnly('000.md', '199.md'))
+    const batch = baseline(many, heldOnly('001.md'), heldOnly('000.md', '199.md'))
     expect(batch).toEqual({ paths: many.slice(2, 2 + MAX_COMMIT_PATHS), held: ['000.md'] })
-    expect(baseline([], none, free)).toEqual({ paths: [], held: [] })
+    expect(baseline([], free, free)).toEqual({ paths: [], held: [] })
   })
 
   it('samples up to 8 paths spread over the list, its two ends among them', () => {

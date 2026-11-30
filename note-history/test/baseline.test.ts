@@ -1,10 +1,11 @@
 import path from 'node:path'
 import { definePlugin, type PluginContext, Refused } from '@hetu/sdk'
-import { type FakeCore, fakeCore } from '@hetu/sdk/testing'
+import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
 import { type Clock, Committer, type CommitterOptions, MESSAGES } from '../src/committer.ts'
 import { MAX_COMMIT_PATHS, QUIET_MS } from '../src/schedule.ts'
+import { Viewer } from '../src/viewer.ts'
 
 const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
 const MiB = 1024 * 1024
@@ -38,8 +39,8 @@ afterEach(async () => {
   for (const made of cores.splice(0)) await made.close()
 })
 
-function core(notes: Record<string, string>): FakeCore {
-  const fake = fakeCore({ manifest, notes })
+function core(notes: Record<string, string>, drawer = new FakeDrawer()): FakeCore {
+  const fake = fakeCore({ manifest, notes, drawer })
   cores.push(fake)
   return fake
 }
@@ -65,6 +66,8 @@ type Options = CommitterOptions & {
   // Answers each page in the luoshu's place, real being the luoshu's own cut into pages of 100
   list?: (after: string | undefined, real: () => Promise<Page>) => Promise<Page>
   log?: () => void
+  // Whether the view runs beside it, as the worker starts them
+  view?: boolean
   // Runs before each storage.set
   set?: (key: string) => Promise<void>
 }
@@ -76,7 +79,7 @@ function plugin(options: Options = {}) {
   const made = { committer: null as Committer | null, sent: [] as Sent[], lists: 0, logs: [] as string[], busiest: 0 }
   let busy = 0
   const spec = definePlugin({
-    start: ctx => {
+    start: async ctx => {
       const commit: PluginContext['history']['commit'] = async (args, more) => {
         const sent = { message: args.message, paths: [...args.paths] }
         made.sent.push(sent)
@@ -107,7 +110,8 @@ function plugin(options: Options = {}) {
       }
       const used = { ...ctx, history: { ...ctx.history, commit, log }, luoshu: { ...ctx.luoshu, list }, storage: { ...ctx.storage, set } }
       made.committer = new Committer(used, { clock: new TestClock(), ...options })
-      return made.committer.start()
+      if (options.view === true) await new Viewer({ ...ctx }, made.committer).start()
+      await made.committer.start()
     },
   })
   return { spec, made }
@@ -894,6 +898,84 @@ describe('the notes as they are on disk at start', () => {
     clock.advance(QUIET_MS)
     await until(async () => (await log(fake, 'n/002.md')).length === 2)
     expect((await log(fake, 'n/002.md')).map(commit => commit.message)).toEqual([MESSAGES.quiet, MESSAGES.baseline])
+  })
+
+  // An edit saved before the note's batch lands takes the text from before hetu with it, and the open notes are the ones
+  // edited
+  describe('the notes open in the editor', () => {
+    it('go first in the order opened, whatever their names, and once', async () => {
+      const paths = names(200)
+      const drawer = new FakeDrawer()
+      const fake = core(notesOf(paths), drawer)
+      for (const note of ['n/190.md', 'n/003.md', 'n/150.md', 'n/190.md']) drawer.openNote(note, `text of ${note}`)
+      drawer.openNote('n/not-listed.md', '')
+      const { spec, made } = plugin({ view: true })
+      await fake.start(spec)
+      await keeps(fake, 200)
+      const open = ['n/190.md', 'n/003.md', 'n/150.md']
+      const rest = paths.filter(note => !open.includes(note))
+      expect(made.sent.map(sent => sent.paths)).toEqual([[...open, ...rest.slice(0, 61)], rest.slice(61, 125), rest.slice(125, 189), rest.slice(189)])
+    })
+
+    it('go into the next batch when opened while one is under way', async () => {
+      const paths = names(200)
+      const drawer = new FakeDrawer()
+      const fake = core(notesOf(paths), drawer)
+      const first = gate()
+      const { spec, made } = plugin({
+        view: true,
+        commit: async (sent, real, n) => {
+          if (n === 1) await first.opened
+          return real(sent)
+        },
+      })
+      await fake.start(spec)
+      await until(() => made.sent.length === 1)
+      // One of the batch under way and one far behind it
+      for (const note of ['n/001.md', 'n/199.md']) drawer.openNote(note, `text of ${note}`)
+      await tick(50)
+      first.open()
+      await keeps(fake, 200)
+      expect(made.sent[1]!.paths).toEqual(['n/199.md', ...paths.slice(64, 127)])
+      expect(made.sent.flatMap(sent => sent.paths).sort()).toEqual(paths)
+    })
+
+    it('go before the halves of a refused batch, in a batch of their own', async () => {
+      const paths = names(200)
+      const drawer = new FakeDrawer()
+      const fake = core(notesOf(paths), drawer)
+      const first = gate()
+      const { spec, made } = plugin({
+        view: true,
+        commit: async (sent, real, n) => {
+          if (n === 1) await first.opened
+          if (sent.paths.includes('n/007.md')) throw new Refused('invalid', 'history.commit')
+          return real(sent)
+        },
+      })
+      await fake.start(spec)
+      await until(() => made.sent.length === 1)
+      for (const note of ['n/007.md', 'n/199.md']) drawer.openNote(note, `text of ${note}`)
+      await tick(50)
+      first.open()
+      await keeps(fake, 199)
+      expect(made.sent.slice(1, 3).map(sent => sent.paths)).toEqual([['n/199.md'], paths.slice(0, 32)])
+      // The refused note is cut to once and never put back in front
+      expect(made.sent.filter(sent => sent.paths.includes('n/007.md')).map(sent => sent.paths.length)).toEqual([64, 32, 16, 8, 4, 2, 1])
+      expect(made.sent.filter(sent => sent.paths.includes('n/199.md'))).toHaveLength(1)
+    })
+
+    it('are left to their own commit when changed and to the next start when held', async () => {
+      const drawer = new FakeDrawer()
+      const fake = core(notesOf(names(100)), drawer)
+      for (const note of ['n/098.md', 'n/099.md']) drawer.openNote(note, `text of ${note}`)
+      await keep(fake, { pending: ['n/098.md'] })
+      const { spec, made } = plugin({ view: true, held: note => note === 'n/099.md' })
+      await fake.start(spec)
+      await keeps(fake, 98)
+      expect(made.sent.map(sent => sent.paths.length)).toEqual([1, 64, 34])
+      expect(made.sent.slice(1).flatMap(sent => sent.paths)).toEqual(names(98))
+    })
   })
 
   // Gone when its batch read it, a note has no commit, so a text it comes back with would never be kept
