@@ -10,6 +10,8 @@ A wikilink is `[[target]]`, `[[target|alias]]`, `[[target#heading]]` or an embed
 
 A link to no note is drawn as text with `(no note)` and opens nothing. A note's links are listed once each in the order written, the notes linking to it in name order with the note itself left out, each list up to 200 rows
 
+A note hetu moved keeps its place in the view under its new path, and the notes whose links still use its old one are listed under a heading of their own, until each is changed. No note is rewritten. A link that still leads to the note is no old one. Once another note is at the old path, only the notes that named it until then stay listed. At most 20 old paths of a note are known, for this run of the plugin only. A move by another program names no old path, so it lists nothing
+
 hetu tells no plugin which note is current, so the view follows the note last opened, typed in or scrolled among those still open. A note closed is told only to a plugin that marked it, so the open notes are listed again when a note not known is heard of and when the view shows. hetu's layout places the view in its bottom panel under the note at first
 
 - `hetu-plugin.json`: the manifest the plugins manager checks and the fake core grants

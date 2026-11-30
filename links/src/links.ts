@@ -8,6 +8,8 @@ import { type Found, markdownLinks } from './markdown.ts'
 export const NOTE = '.md'
 // The most links kept of one note, so one huge note can't fill the index
 export const MAX_LINKS = 1000
+// The most old paths kept of one note, each looked for in every note's links on a draw
+export const MAX_OLD = 20
 
 // [[target]], [[target|alias]], [[target#heading]] and ![[embed]], on one line
 const WIKILINK = /!?\[\[([^[\]\n]+?)\]\]/g
@@ -67,6 +69,11 @@ function linksOf(text: string): Link[] {
 export type Outgoing = { target: string, path: string | null }
 // The note a link in the note at from names, null for none
 type Resolve = (link: Link, from: string) => string | null
+// A path a note was moved from and, once another note is there, the keys of the notes that named it until then, whose
+// links alone are still known to mean the moved one. Null while none is there
+type Old = { readonly path: string, named: ReadonlySet<string> | null }
+// The names a note had before it was moved and the notes that still name one of them, in name order
+export type OldNames = { readonly names: readonly string[], readonly notes: readonly string[] }
 type Built = { resolve: Resolve, back: Map<string, string[]> }
 
 function resolver(listed: Iterable<string>): Resolve {
@@ -102,9 +109,13 @@ function resolver(listed: Iterable<string>): Resolve {
 export class LinkIndex {
   private readonly notes = new Map<string, Note>()
   private built: Built | null = null
+  // The old paths of each note hetu moved, by the note's key, for this run only
+  private readonly olds = new Map<string, Old[]>()
 
   set(path: string, text: string): void {
-    this.notes.set(keyOf(path), { path, links: linksOf(text) })
+    const key = keyOf(path)
+    if (!this.notes.has(key)) this.comes(key)
+    this.notes.set(key, { path, links: linksOf(text) })
     this.built = null
   }
 
@@ -120,6 +131,28 @@ export class LinkIndex {
   // the end of one, a bare name the note of that name nearest the top
   resolve(target: string): string | null {
     return this.build().resolve({ kind: 'wiki', target }, '')
+  }
+
+  // hetu moved the note at from to the path to, told once the index holds it there. Its old paths go along but for the
+  // one it is at again
+  moved(from: string, to: string): void {
+    const [before, after] = [keyOf(from), keyOf(to)]
+    const olds = (this.olds.get(before) ?? []).filter(old => keyOf(old.path) !== after && keyOf(old.path) !== before)
+    this.olds.delete(before)
+    if (before !== after) olds.push({ path: from, named: this.notes.has(before) ? this.naming(from, to) : null })
+    this.olds.set(after, olds.slice(-MAX_OLD))
+  }
+
+  // The notes that still name an old path of the note at path
+  oldNames(path: string): OldNames {
+    const names: string[] = []
+    const keys = new Set<string>()
+    for (const old of this.olds.get(keyOf(path)) ?? []) {
+      const naming = [...this.naming(old.path, path)].filter(key => old.named === null || old.named.has(key))
+      if (naming.length > 0) names.push(old.path)
+      for (const key of naming) keys.add(key)
+    }
+    return { names, notes: [...keys].map(key => this.notes.get(key)!.path).sort(byName) }
   }
 
   // The notes linking to path, in name order, the note itself left out
@@ -142,6 +175,31 @@ export class LinkIndex {
       out.push({ target: link.target, path: found })
     }
     return out
+  }
+
+  // A note new to the index. With no move told it is another note than one moved to its path before, and the notes that
+  // name an old path it comes to are kept as they are now
+  private comes(key: string): void {
+    this.olds.delete(key)
+    for (const [to, olds] of this.olds) {
+      for (const old of olds) {
+        if (old.named === null && keyOf(old.path) === key) old.named = this.naming(old.path, to)
+      }
+    }
+  }
+
+  // The keys of the notes with a link that would lead to old were a note there, and does not lead to the note now at
+  // path. That note's own links are read from the folder of old too
+  private naming(old: string, path: string): Set<string> {
+    const { resolve } = this.build()
+    const before = resolver([...this.paths().filter(each => keyOf(each) !== keyOf(old)), old])
+    const now = this.notes.get(keyOf(path))
+    const keys = new Set<string>()
+    for (const [key, note] of this.notes) {
+      const froms = note === now ? [note.path, old] : [note.path]
+      if (note.links.some(link => froms.some(from => before(link, from) === old) && (now === undefined || resolve(link, note.path) !== now.path))) keys.add(key)
+    }
+    return keys
   }
 
   private build(): Built {

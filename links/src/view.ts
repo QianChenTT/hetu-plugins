@@ -1,5 +1,5 @@
 import { shown } from '../../shared/shown.ts'
-import type { Outgoing } from './links.ts'
+import type { OldNames, Outgoing } from './links.ts'
 import type { Line } from './protocol.ts'
 
 // The most rows drawn in each list
@@ -14,9 +14,11 @@ export function label(path: string): string {
   return shown(folder === '' ? name : `${name} · ${folder}`)
 }
 
-// What the view shows: the open note's path, or null with none, the notes linking to it and what it links to
+// What the view shows: the open note's path, or null with none, the notes that still use an old name of it, the notes
+// linking to it and what it links to
 export type Look = {
   readonly note: string | null
+  readonly old: OldNames
   readonly backlinks: readonly string[]
   readonly outgoing: readonly Outgoing[]
   readonly status: string | null
@@ -28,7 +30,7 @@ function counted(title: string, total: number): string {
 
 // A header and a row for each note in the list, a link to no note a line that opens nothing. A row names its note, which
 // the frame opens on a click or Enter and carries on a drag into the editor
-function section(title: string, list: 'in' | 'out', rows: readonly Outgoing[]): Line[] {
+function section(title: string, list: 'in' | 'out' | 'old', rows: readonly Outgoing[]): Line[] {
   const lines: Line[] = [{ kind: 'header', text: counted(title, rows.length) }]
   if (rows.length === 0) lines.push({ kind: 'words', text: 'None' })
   for (const row of rows.slice(0, MAX_ROWS)) {
@@ -38,10 +40,22 @@ function section(title: string, list: 'in' | 'out', rows: readonly Outgoing[]): 
   return lines
 }
 
+// The notes whose links still use where a moved note was, with what was done to them and what the human can do. Nothing
+// with no such note
+function oldSection({ names, notes }: OldNames): Line[] {
+  if (notes.length === 0) return []
+  const [header, ...rows] = section('Old name still used', 'old', notes.map(path => ({ target: path, path })))
+  const was = names.map(name => name.replace(/\.md$/i, '')).join(', then ').slice(0, MAX_TEXT - 500)
+  return [header!, {
+    kind: 'words',
+    text: shown(`This note was ${was}. The notes below still link to it by that name and nothing in them was changed. Open one to fix its link or ask an agent to`),
+  }, ...rows]
+}
+
 export function linesOf(look: Look): Line[] {
   const lines: Line[] = []
   if (look.status !== null) lines.push({ kind: 'words', text: shown(look.status) })
   if (look.note === null) lines.push({ kind: 'words', text: 'Open a note to see its links' })
-  else lines.push(...section('Linked from', 'in', look.backlinks.map(path => ({ target: path, path }))), ...section('Links', 'out', look.outgoing))
+  else lines.push(...oldSection(look.old), ...section('Linked from', 'in', look.backlinks.map(path => ({ target: path, path }))), ...section('Links', 'out', look.outgoing))
   return lines
 }

@@ -37,6 +37,14 @@ export class Current {
     return path === undefined ? null : { instance, path }
   }
 
+  // hetu moved the note at from to the path to. Its tab follows as hetu's editor follows it: not while another tab is
+  // there already
+  moved(from: string, to: string): void {
+    const open = [...this.paths]
+    if (open.some(([, path]) => path === to)) return
+    for (const [instance, path] of open) if (path === from) this.paths.set(instance, to)
+  }
+
   // Lists the open notes again, dropping the ones closed. A refused listing keeps what was known
   async refresh(): Promise<void> {
     let listed: Awaited<ReturnType<EditorClient['instances']>>

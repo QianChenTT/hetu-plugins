@@ -37,6 +37,7 @@ async function start(ctx: PluginContext): Promise<void> {
         const note = current.get()?.path ?? null
         await frames.show(linesOf({
           note,
+          old: note === null ? { names: [], notes: [] } : index.oldNames(note),
           backlinks: note === null ? [] : index.backlinks(note),
           outgoing: note === null ? [] : index.outgoing(note),
           status: listing ? 'Reading the notes' : null,
@@ -93,7 +94,11 @@ async function start(ctx: PluginContext): Promise<void> {
   // the listing at start made it
   await ctx.try(ctx.events.on(['luoshu.changed', 'luoshu.outside'], async event => {
     if (event.path === undefined || !event.path.toLowerCase().endsWith(NOTE)) return
+    // Only a move by hetu names where the note was. A file that was no note before is no moved note
+    const from = event.topic === 'luoshu.changed' && event.from?.toLowerCase().endsWith(NOTE) === true ? event.from : null
+    if (from !== null) current.moved(from, event.path)
     await refresh(event.path)
+    if (from !== null) index.moved(from, event.path)
     draw()
   }, {
     onResync: () => void readAll(index.paths()).then(draw).catch(threw),
