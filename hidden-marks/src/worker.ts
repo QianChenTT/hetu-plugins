@@ -2,7 +2,7 @@ import { syntaxTreeAvailable } from '@codemirror/language'
 import { ChangeSet, EditorState } from '@codemirror/state'
 import { definePlugin, type PluginContext, type UiNode } from '@hetu/sdk'
 import { emptied, type Format, formatKeys, toggle } from './format.ts'
-import { type ElementKind, elementKinds, hiddenMarks, keepNearest, markdownSupport, type Named } from './marks.ts'
+import { elementKinds, hiddenMarks, keepNearest, kindLabels, markdownSupport, type Named } from './marks.ts'
 
 // Hidden marks as a worker behind the editor bridge. It keeps a copy of each open note's text from editor.read, in
 // step with each change list editor.changed brings and read again when a version is missed. It marks the range the
@@ -19,10 +19,6 @@ export const MAX_HEARD = 1000
 const SIGNED = 32
 // Where its storage keeps the elements the human chose to show
 const SHOWN = 'shown'
-const labels: Readonly<Record<ElementKind, string>> = Object.freeze({
-  bold: 'Bold', italic: 'Italic', strike: 'Strikethrough', code: 'Inline code', highlight: 'Highlight', heading: 'Headings',
-  bullet: 'Bullets', quote: 'Quotes', rule: 'Horizontal rules', link: "Links' targets", fence: 'Code fences',
-})
 
 // The notes the latest run holds, which its tests count
 let held: ReadonlyMap<string, unknown> = new Map()
@@ -201,7 +197,7 @@ export default definePlugin({
           id: 'choices',
           anchor: 'marks',
           side: 'above' as const,
-          children: elementKinds.map(kind => ({ kind: 'checkbox' as const, id: `hide-${kind}`, checked: !shown.has(kind), label: labels[kind] })),
+          children: elementKinds.map(kind => ({ kind: 'checkbox' as const, id: `hide-${kind}`, checked: !shown.has(kind), label: kindLabels[kind] })),
         }] : [],
       ],
     })

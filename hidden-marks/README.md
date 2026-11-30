@@ -15,9 +15,13 @@ A wikilink, `[[target]]` or `[[target|alias]]` on one line, shows its alias, or 
 The editor page keeps only the markdown language. A switches file from when hidden marks ran in the page and naming it in `off` is read with the id dropped
 
 - `hetu-plugin.json`: the manifest the plugins manager checks and the fake core grants
-- `src/marks.ts`: the parser's marks, grouped by element, the elements the human chose to show and the cap
+- `src/standard/`: the markdown GitHub's written standard has, CommonMark, GFM and frontmatter
+- `src/additions/`: the rest, highlight, wikilinks, footnotes, callouts, heading anchors and the names of scripts and emoji
+- `src/syntax.ts`: what one piece of syntax brings, in either folder. No file holds both
+- `src/marks.ts`: both folders' marks, grouped by element, the elements the human chose to show and the cap
 - `src/format.ts`: the format keys and an emptied run's markers as changes to the markdown
 - `src/worker.ts`: the plugin
+- `test/every.test.ts`: the marks of one note with every kind of syntax and the folders kept apart
 - `test/marks.test.ts`: the marks for each element
 - `test/format.test.ts`: each format key on a selection and at the cursor
 - `test/worker.test.ts`: the plugin on `@hetu/sdk/testing` and its fake drawer

@@ -1,26 +1,17 @@
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { ChangeSet, type EditorState } from '@codemirror/state'
 import type { SyntaxNode } from '@lezer/common'
-import { frontmatterEnd } from './marks.ts'
+import { formatKeys as additionKeys, formats as additionFormats } from './additions/highlight.ts'
+import { BLOCK, codeNodes, formatKeys as standardKeys, formats as standardFormats } from './standard/formats.ts'
+import { frontmatterEnd } from './standard/frontmatter.ts'
 
 // The format keys as changes to the markdown: a key wraps the selection in its format's markers or takes them off and
 // a run the human empties loses its markers. The drawer rebases each change over what the human typed since its
 // version and refuses one touching that text as stale, so neither ever undoes the human's typing
 
-export type Format = 'bold' | 'italic' | 'strike' | 'code' | 'highlight'
-
-// The keys Docs and Notion use for each, none of them the core's or the editor's
-export const formatKeys: Readonly<Record<Format, string>> = Object.freeze({
-  bold: 'Mod-b', italic: 'Mod-i', strike: 'Mod-Shift-s', code: 'Mod-e', highlight: 'Mod-Shift-h',
-})
-
-const formats: Readonly<Record<Format, { node: string, marker: string }>> = Object.freeze({
-  bold: { node: 'StrongEmphasis', marker: '**' },
-  italic: { node: 'Emphasis', marker: '*' },
-  strike: { node: 'Strikethrough', marker: '~~' },
-  code: { node: 'InlineCode', marker: '`' },
-  highlight: { node: 'Highlight', marker: '==' },
-})
+const formats = Object.freeze({ ...standardFormats, ...additionFormats })
+export type Format = keyof typeof formats
+export const formatKeys: Readonly<Record<Format, string>> = Object.freeze({ ...standardKeys, ...additionKeys })
 const runNodes = new Set(Object.values(formats).map(format => format.node))
 
 const PARSE_MS = 50
@@ -56,10 +47,6 @@ function runsAt(state: EditorState, named: (name: string) => boolean, from: numb
 }
 
 type Cursor = { anchor: number, head: number }
-
-// A line's block markers: quotes, then a list item's bullet or number and its task box, or a heading's #'s
-const BLOCK = /^(?:\s*>\s?)*\s*(?:(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?|#{1,6}(?:\s+|$))?/
-const codeNodes = new Set(['InlineCode', 'FencedCode', 'CodeBlock'])
 
 // Whether pos lies inside code, past its first character and before its last
 function inCode(state: EditorState, pos: number): boolean {
