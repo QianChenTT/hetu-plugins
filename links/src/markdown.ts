@@ -15,33 +15,62 @@ const ESCAPE = /\\([!-/:-@[-`{-~])/g
 const FOLDER = /(?:^|\/)\.{0,2}$/
 const WIKILINK = /^!?\[\[[^[\]\n]+\]\]/
 
-// The most [ read as a link's start in one paragraph. Lezer looks back or ahead over a paragraph for each, so one crafted
-// of them alone would hold the worker for minutes
+// The most [ read as a link's start in one paragraph, and the most characters the [ of one paragraph and of one note have
+// Lezer look over, up to the paragraph's length for each
 export const MAX_BRACKETS = 1000
+const MAX_LOOKED = { paragraph: 50_000_000, note: 200_000_000 }
+// The most quotes and lists inside one another read for links
+const MAX_DEPTH = 100
 
-// [[target]] and ![[target]] as nodes of their own, whose brackets Lezer would read as links, and a [ past the most as text
-let counting: InlineContext | null = null
+// The characters looked over in the note being parsed. The paragraph being read, the [ read in it so far and those of them still open
+let looked = 0
+let paragraph: InlineContext | null = null
 let brackets = 0
+let open = 0
+
 const Wikilinks: MarkdownConfig = {
-  defineNodes: ['WikiLink'],
+  defineNodes: ['WikiLink', { name: 'DeepText', block: true }],
+  // A line nested too deep, since Lezer's time grows with the square of the depth
+  parseBlock: [{
+    name: 'DeepText',
+    parse(cx, line) {
+      if (cx.depth <= MAX_DEPTH) return false
+      cx.addElement(cx.elt('DeepText', cx.lineStart + line.pos, cx.lineStart + line.text.length))
+      cx.nextLine()
+      return true
+    },
+    before: 'LinkReference',
+  }],
+  // [[target]] and ![[target]] as nodes of their own, whose brackets Lezer would read as links. A [ past the most is text,
+  // as is a ] that closes none, for which Lezer looks back over the whole paragraph
   parseInline: [{
     name: 'WikiLink',
     parse(cx, next, pos) {
+      if (cx !== paragraph) {
+        paragraph = cx
+        brackets = open = 0
+      }
+      if (next === 93) {
+        if (open === 0) return pos + 1
+        open--
+        return -1
+      }
       const bracket = next === 33 ? pos + 1 : pos
       if (cx.char(bracket) !== 91) return -1
       const found = WIKILINK.exec(cx.slice(pos, cx.end))
       if (found !== null) return cx.addElement(cx.elt('WikiLink', pos, pos + found[0].length))
-      if (cx !== counting) {
-        counting = cx
-        brackets = 0
-      }
-      return ++brackets > MAX_BRACKETS ? bracket + 1 : -1
+      const length = cx.end - cx.offset
+      if (++brackets > MAX_BRACKETS || brackets * length > MAX_LOOKED.paragraph || looked + length > MAX_LOOKED.note) return bracket + 1
+      looked += length
+      open++
+      return -1
     },
     before: 'Link',
   }],
 }
-// No autolinks, so the one URL in a link is what it names
-const markdown = parser.configure([Table, TaskList, Wikilinks])
+// No autolinks, so the one URL in a link is what it names. No emphasis, which no link depends on and whose markers Lezer
+// looks back over for each other marker and each ]
+const markdown = parser.configure([Table, TaskList, Wikilinks, { remove: ['Emphasis'] }])
 
 // A destination as the path it names in the notes folder, its <>, escapes and #anchor taken off. Null for one outside
 // the folder, the note itself or a folder
@@ -73,6 +102,7 @@ export function markdownLinks(text: string): Found[] {
   const body = text.slice(start)
   const named: { at: number, destination: string | null, label: string | null }[] = []
   const defined = new Map<string, string>()
+  looked = 0
   markdown.parse(body).iterate({
     enter({ name, node }) {
       if (name !== 'Link' && name !== 'Image' && name !== 'LinkReference') return
@@ -91,6 +121,7 @@ export function markdownLinks(text: string): Found[] {
       named.push({ at: start + node.from, destination, label })
     },
   })
+  paragraph = null
   const found: Found[] = []
   for (const { at, destination, label } of named) {
     const to = destination ?? (label === null ? undefined : defined.get(label))
