@@ -88,7 +88,10 @@ describe('the view', () => {
     expect(drawer.opened).toEqual([])
     pane.activate('c.md')
     expect(opened).toHaveLength(2)
+    // With no press behind it the open waits for one and then is the plugin's
     pane.activate('a.md')
+    expect(drawer.opened).toEqual([])
+    await until(() => drawer.opened.length === 1)
     expect(drawer.opened).toEqual(['a.md'])
     await tick(30)
     expect(drawer.calls).not.toContain('editor.open')

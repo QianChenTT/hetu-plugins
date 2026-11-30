@@ -113,9 +113,12 @@ describe('the explorer\'s frame', () => {
     expect(made.opened).toHaveLength(1)
     expect(made.drawer.isHuman(made.opened[0]!)).toBe(true)
     expect(made.drawer.opened).toEqual([])
+    // With no press behind it the open waits for one and then is the plugin's
     made.pane.activate(row(made.pane, 'b'))
+    expect(made.opened[1]).toBeNull()
+    expect(made.drawer.opened).toEqual([])
+    await until(() => made.drawer.opened.length === 1)
     expect(made.drawer.opened).toEqual(['b.md'])
-    expect(made.drawer.isHuman(made.opened[1]!)).toBe(false)
     await tick(30)
     expect(made.drawer.calls).not.toContain('editor.open')
   })
