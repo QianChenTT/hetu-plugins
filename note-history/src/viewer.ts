@@ -15,7 +15,7 @@ const MAX_RELOAD_MS = 1000
 // the editor, which the human saves, so nothing it does reaches the disk and the save names note-history as onBehalf
 export class Viewer {
   private readonly ctx: Ctx
-  private readonly committer: Pick<Committer, 'parked' | 'watch'>
+  private readonly committer: Pick<Committer, 'parked' | 'watch' | 'opened'>
   private readonly views = new Set<string>()
   private notes = new Map<string, string>()
   private note: string | null = null
@@ -25,7 +25,7 @@ export class Viewer {
   private reload: ReturnType<typeof setTimeout> | null = null
   private firstAsked = 0
 
-  constructor(ctx: Ctx, committer: Pick<Committer, 'parked' | 'watch'>) {
+  constructor(ctx: Ctx, committer: Pick<Committer, 'parked' | 'watch' | 'opened'>) {
     this.ctx = ctx
     this.committer = committer
   }
@@ -57,6 +57,7 @@ export class Viewer {
   private async refreshNotes(instance: string | null, closed: string | null = null): Promise<void> {
     const listed = await this.ctx.try(this.ctx.editor.instances())
     this.notes = new Map(listed.ok ? listed.value.filter(note => note.instance !== closed).map(note => [note.instance, note.path]) : [])
+    this.committer.opened([...this.notes.values()])
     if (instance !== null && this.notes.has(instance)) await this.show(instance)
     else if (this.note === null || !this.notes.has(this.note)) await this.show([...this.notes.keys()].at(-1) ?? null)
     else await this.draw()

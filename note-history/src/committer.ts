@@ -123,6 +123,8 @@ export class Committer {
   // The notes left to baseline and the halves of a refused batch, which go before another batch
   private readonly todo = new Set<string>()
   private parts: Commit[] = []
+  // The notes open in the editor, in the order opened
+  private open: readonly string[] = []
   // The notes the baseline gave up since a commit of it last landed
   private givenUp = 0
   private baselineWait: (() => void) | null = null
@@ -149,6 +151,12 @@ export class Committer {
   // Told after each commit history answers, so the view lists it
   watch(watcher: () => void): void {
     this.watchers.push(watcher)
+  }
+
+  // Told the notes open in the editor each time the view lists them. They go first in the baseline, as they are the ones
+  // edited and an edit saved before a note's batch lands takes its text from before hetu with it
+  opened(paths: readonly string[]): void {
+    this.open = paths
   }
 
   // What was kept goes first and the subscription after, so no change heard is lost to the start step's pending
@@ -238,15 +246,23 @@ export class Committer {
     return true
   }
 
-  // The next batch of the baseline once nothing else is being committed, so a change's own commit always goes first
+  // The next batch of the baseline once nothing else is being committed, so a change's own commit always goes first.
+  // The open notes lead it. While halves of a refused batch wait, those not among the halves go alone, so no note of the
+  // refused batch goes in with others again
   private nextBatch(): void {
     if (this.stopping || !this.readPending || this.baselineWait !== null || this.outstanding.size > 0 || this.outsideSoon.size > 0) return
+    const cut = new Set(this.parts.flatMap(part => part.paths))
+    const open = this.open.filter(path => !cut.has(path))
+    let all = this.parts.length === 0
+    let from: readonly string[] = all ? [...open, ...this.todo] : open
     for (;;) {
-      const part = this.parts.shift()
-      const { paths, held } = baseline(part === undefined ? this.todo : part.paths.filter(path => this.todo.has(path)), this.pending, this.held)
+      const { paths, held } = baseline(new Set(from), path => this.pending.has(path) || !this.todo.has(path), this.held)
       for (const path of held) this.todo.delete(path)
       if (paths.length > 0) this.queue({ paths, cause: 'baseline' })
-      if (paths.length > 0 || part === undefined) return
+      if (paths.length > 0 || all) return
+      const part = this.parts.shift()
+      all = part === undefined
+      from = part?.paths ?? [...this.todo]
     }
   }
 

@@ -153,14 +153,14 @@ export function sample(paths: readonly string[]): string[] {
   return Array.from({ length: SAMPLED }, (_, n) => paths[Math.floor(n * (paths.length - 1) / (SAMPLED - 1))]!)
 }
 
-// The next batch of the notes left to baseline and the held ones met on the way, which are left to the next start. A
-// note that waits is left to its own commit
-export function baseline(from: Iterable<string>, pending: Pending, held: Held): { readonly paths: string[], readonly held: string[] } {
+// The next batch of the baseline and the held notes met on the way, which are left to the next start. A note that
+// waits is skipped, as it is left to its own commit
+export function baseline(from: Iterable<string>, skipped: Held, held: Held): { readonly paths: string[], readonly held: string[] } {
   const paths: string[] = []
   const locked: string[] = []
   for (const path of from) {
     if (paths.length === MAX_COMMIT_PATHS) break
-    if (pending.has(path)) continue
+    if (skipped(path)) continue
     if (held(path)) locked.push(path)
     else paths.push(path)
   }
