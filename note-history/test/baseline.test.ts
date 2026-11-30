@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { definePlugin, type PluginContext, Refused } from '@hetu/sdk'
 import { type FakeCore, fakeCore } from '@hetu/sdk/testing'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
 import { type Clock, Committer, type CommitterOptions, MESSAGES } from '../src/committer.ts'
 import { MAX_COMMIT_PATHS, QUIET_MS } from '../src/schedule.ts'
@@ -73,7 +73,7 @@ const PAGE = 100
 
 // The worker on a clock the test moves, with the calls it made kept
 function plugin(options: Options = {}) {
-  const made = { committer: null as Committer | null, sent: [] as Sent[], lists: 0, logs: 0, busiest: 0 }
+  const made = { committer: null as Committer | null, sent: [] as Sent[], lists: 0, logs: [] as string[], busiest: 0 }
   let busy = 0
   const spec = definePlugin({
     start: ctx => {
@@ -89,7 +89,7 @@ function plugin(options: Options = {}) {
         }
       }
       const log: PluginContext['history']['log'] = async (args, more) => {
-        made.logs++
+        made.logs.push(args.path)
         options.log?.()
         return ctx.history.log(args, more)
       }
@@ -174,16 +174,17 @@ describe('the notes as they are on disk at start', () => {
     expect(made.committer!.waiting()).toEqual([])
   })
 
-  it('sends no commit on a start with nothing left and checks three kept notes', async () => {
+  it('sends no commit on a start with nothing left and checks eight kept notes spread over the list', async () => {
     const fake = core(notesOf(names(150)))
     await fake.start(plugin().spec)
     await keeps(fake, 150)
     await fake.stop()
     const { spec, made } = plugin()
     await fake.start(spec)
-    await until(() => made.logs === 3)
+    await until(() => made.logs.length === 8)
     await tick(50)
-    expect({ sent: made.sent, lists: made.lists, logs: made.logs }).toEqual({ sent: [], lists: 2, logs: 3 })
+    expect({ sent: made.sent, lists: made.lists, logs: made.logs.length }).toEqual({ sent: [], lists: 2, logs: 8 })
+    expect([made.logs[0], made.logs[7]]).toEqual(['n/000.md', 'n/149.md'])
     expect(kept(fake)).toHaveLength(150)
   })
 
@@ -244,13 +245,13 @@ describe('the notes as they are on disk at start', () => {
   it('drops the kept list on another notes folder and commits its notes', async () => {
     const paths = names(200)
     const fake = core(notesOf(paths))
-    // As another folder left it, with some names the same and one committed there too
+    // As another folder left it, with some names the same and the first few committed in this one too
     await keep(fake, { [KEPT]: ['another/a.md', ...paths.slice(0, 90)] })
-    await before(fake, [paths[0]!])
+    await before(fake, paths.slice(0, 5))
     const { spec, made } = plugin()
     await fake.start(spec)
     await keeps(fake, 200)
-    expect(made.logs).toBeLessThanOrEqual(3)
+    expect(made.logs.length).toBeLessThanOrEqual(8)
     expect(made.sent.flatMap(sent => sent.paths)).toEqual(paths)
     expect(kept(fake)).toEqual(paths)
   })
@@ -274,7 +275,7 @@ describe('the notes as they are on disk at start', () => {
     await keep(fake, { [KEPT]: names(10) })
     const { spec, made } = plugin({ log: () => { throw new Refused('timeout', 'history.log') } })
     await fake.start(spec)
-    await until(() => made.logs > 0)
+    await until(() => made.logs.length > 0)
     await tick(50)
     expect(made.sent).toEqual([])
     expect(kept(fake)).toEqual(names(10))
@@ -287,7 +288,7 @@ describe('the notes as they are on disk at start', () => {
     await fake.start(spec)
     await keeps(fake, 3)
     expect(made.sent.map(sent => sent.paths)).toEqual([names(3)])
-    expect(made.logs).toBe(0)
+    expect(made.logs).toEqual([])
   })
 
   it('leaves out a path the contract refuses', async () => {
@@ -316,7 +317,7 @@ describe('the notes as they are on disk at start', () => {
     }))
     await fake.luoshu.write('n/001.md', 'pulled', { outside: true })
     await until(async () => (await log(fake, 'n/001.md')).length > 0)
-    if (code === 'tampered') return keeps(fake, 3)
+    if (code === 'tampered') return keeps(fake, 2)
     // A refusal that may pass leaves the list as it is for the next start
     await tick(50)
     expect(kept(fake)).toEqual(['n/000.md'])
@@ -349,14 +350,15 @@ describe('the notes as they are on disk at start', () => {
     expect(made.sent.flatMap(sent => sent.paths)).toEqual(paths)
   })
 
-  it('ends the listing after a minute of throttled pages', async () => {
+  it('asks again 30 s after a minute of throttled pages, from the page it reached', async () => {
     const paths = names(150)
     const fake = core(notesOf(paths))
     const clock = new TestClock()
+    let throttled = true
     const { spec, made } = plugin({
       clock,
       list: async (after, real) => {
-        if (after !== undefined) throw new Refused('throttled', 'luoshu.list')
+        if (after !== undefined && throttled) throw new Refused('throttled', 'luoshu.list')
         return real()
       },
     })
@@ -366,19 +368,141 @@ describe('the notes as they are on disk at start', () => {
       await tick(0)
       clock.advance(1000)
     }
-    await keeps(fake, 100)
+    await until(() => made.lists === 62)
+    await tick(20)
+    throttled = false
+    clock.advance(QUIET_MS - 1)
+    await tick(20)
     expect(made.lists).toBe(62)
+    clock.advance(1)
+    await keeps(fake, 150)
+    expect(made.lists).toBe(63)
+    expect(made.sent.flatMap(sent => sent.paths)).toEqual(paths)
+  })
+
+  // A start can come before the gate or the luoshu is up and nothing else would ask again until the next one
+  it.each(['starting', 'policy-down', 'unavailable', 'timeout'] as const)('asks for a listing refused %s again every 30 s', async code => {
+    const paths = names(150)
+    const fake = core(notesOf(paths))
+    const clock = new TestClock()
+    let refusals = 5
+    const { spec, made } = plugin({
+      clock,
+      list: async (after, real) => {
+        if (after !== undefined && refusals > 0) {
+          refusals--
+          throw new Refused(code, 'luoshu.list')
+        }
+        return real()
+      },
+    })
+    await fake.start(spec)
+    // Each round lists from the first page, as the notes folder may have come up meanwhile
+    for (let round = 1; round <= 5; round++) {
+      await until(() => made.lists === 2 * round)
+      await tick(10)
+      expect(made.sent).toEqual([])
+      clock.advance(QUIET_MS)
+    }
+    await keeps(fake, 150)
+    expect(made.sent.flatMap(sent => sent.paths)).toEqual(paths)
+  })
+
+  it('asks for a refused listing no more once it stops', async () => {
+    const fake = core(notesOf(names(3)))
+    const clock = new TestClock()
+    const { spec, made } = plugin({ clock, list: async () => { throw new Refused('starting', 'luoshu.list') } })
+    await fake.start(spec)
+    await until(() => made.lists === 1)
+    await tick(10)
+    await fake.stop()
+    clock.advance(10 * QUIET_MS)
+    await tick(30)
+    expect(made.lists).toBe(1)
+  })
+
+  it.each([['while it waits', true], ['while it reads', false]])('reads a kept list refused at start no more once it stops %s', async (_, waits) => {
+    const fake = core(notesOf(names(3)))
+    const clock = new TestClock()
+    const read = gate()
+    let reads = 0
+    await fake.start(definePlugin({
+      start: ctx => new Committer({
+        ...ctx,
+        storage: {
+          ...ctx.storage,
+          get: async args => {
+            if (args.key !== KEPT) return ctx.storage.get(args)
+            reads++
+            await read.opened
+            throw new Refused('starting', 'storage.get')
+          },
+        },
+      }, { clock }).start(),
+    }))
+    await until(() => reads === 1)
+    if (waits) read.open()
+    await tick(20)
+    await fake.stop()
+    read.open()
+    await tick(20)
+    clock.advance(QUIET_MS)
+    await tick(20)
+    expect(reads).toBe(1)
+  })
+
+  it('writes the kept list again at a later save after a refusal that may pass', async () => {
+    const fake = core(notesOf(names(3)))
+    let refusing = true
+    const { spec, made } = plugin({
+      set: async key => {
+        if (key === KEPT && refusing) throw new Refused('unavailable', 'storage.set')
+      },
+    })
+    await fake.start(spec)
+    await until(async () => (await log(fake)).length === 1)
+    await tick(30)
+    expect(kept(fake) ?? []).toEqual([])
+    refusing = false
+    await fake.luoshu.write('n/other.txt', 'pulled', { outside: true })
+    await keeps(fake, 3)
+    expect(made.sent.filter(sent => sent.message === MESSAGES.baseline)).toHaveLength(1)
+  })
+
+  it('reads a kept list refused at start again 30 s later', async () => {
+    const fake = core(notesOf(names(3)))
+    await keep(fake, { [KEPT]: ['n/000.md'] })
+    await before(fake, ['n/000.md'])
+    const clock = new TestClock()
+    let refusing = true
+    await fake.start(definePlugin({
+      start: ctx => new Committer({
+        ...ctx,
+        storage: {
+          ...ctx.storage,
+          get: async args => {
+            if (refusing && args.key === KEPT) throw new Refused('starting', 'storage.get')
+            return ctx.storage.get(args)
+          },
+        },
+      }, { clock }).start(),
+    }))
+    await tick(50)
+    expect(await log(fake, 'n/001.md')).toEqual([])
+    refusing = false
+    clock.advance(QUIET_MS)
+    await keeps(fake, 3)
   })
 
   // A note the listing did not reach is not gone from disk
-  it('commits what was listed before another refusal and takes nothing off the list', async () => {
+  it('commits what was listed before a refusal that lasts and takes nothing off the list', async () => {
     const paths = names(250)
     const fake = core(notesOf(paths))
     await before(fake, paths.slice(0, 3))
     await keep(fake, { [KEPT]: [...paths.slice(0, 3), 'n/240.md'] })
     const { spec, made } = plugin({
       list: async (after, real) => {
-        if (after !== undefined) throw new Refused('unavailable', 'luoshu.list')
+        if (after !== undefined) throw new Refused('failed', 'luoshu.list')
         return real()
       },
     })
@@ -406,7 +530,7 @@ describe('the notes as they are on disk at start', () => {
     const second = plugin()
     await fake.start(second.spec)
     await keeps(fake, 100)
-    expect(second.made.sent.map(sent => sent.paths)).toEqual([['n/005.md']])
+    expect(second.made.sent.map(sent => sent.paths)).toEqual([['n/005.md', 'n/006.md']])
   })
 
   it('cuts a batch refused for good down to the note behind it and tries that note again at the next start', async () => {
@@ -428,27 +552,31 @@ describe('the notes as they are on disk at start', () => {
     expect(second.made.committer!.parked('n/020.md')).toBeNull()
   })
 
-  it('tries a batch again 30 s after a refusal that may pass, with its own message', async () => {
+  it.each(['starting', 'policy-down', 'unavailable', 'timeout', 'throttled', 'guard-down', 'crashed'] as const)('tries a batch refused %s again as it is every 30 s, with its own message', async code => {
     const paths = names(100)
     const fake = core(notesOf(paths))
     const clock = new TestClock()
     const { spec, made } = plugin({
       clock,
       commit: async (sent, real, n) => {
-        if (n === 1) throw new Refused('timeout', 'history.commit')
+        if (n <= 5) throw new Refused(code, 'history.commit')
         return real(sent)
       },
     })
     await fake.start(spec)
-    await until(() => made.sent.length === 1)
-    await tick(30)
-    clock.advance(QUIET_MS - 1)
-    await tick(30)
-    expect(made.sent).toHaveLength(1)
-    expect(made.committer!.waiting()).toEqual([])
-    clock.advance(1)
+    for (let tried = 1; tried <= 5; tried++) {
+      await until(() => made.sent.length === tried)
+      await tick(10)
+      clock.advance(QUIET_MS - 1)
+      await tick(10)
+      expect(made.sent).toHaveLength(tried)
+      expect(made.committer!.waiting()).toEqual([])
+      clock.advance(1)
+    }
     await keeps(fake, 100)
-    expect(made.sent.map(sent => sent.paths)).toEqual([paths.slice(0, 64), paths.slice(0, 64), paths.slice(64)])
+    expect(made.sent.map(sent => sent.paths)).toEqual([...Array.from({ length: 6 }, () => paths.slice(0, 64)), paths.slice(64)])
+    expect(paths.filter(note => made.committer!.parked(note) !== null)).toEqual([])
+    expect(fake.stored('storage', 'parked') ?? []).toEqual([])
     expect(new Set(made.sent.map(sent => sent.message))).toEqual(new Set([MESSAGES.baseline]))
     expect(fake.stored('storage', 'pending') ?? []).toEqual([])
   })
@@ -487,11 +615,52 @@ describe('the notes as they are on disk at start', () => {
     expect(made.committer!.parked('n/007.md')).toBeNull()
   })
 
-  // With history off every batch would be refused down to each note, 127 calls a batch
+  it('tries a half refused for a reason that may pass again as that half', async () => {
+    const paths = names(64)
+    const fake = core(notesOf(paths))
+    const clock = new TestClock()
+    const { spec, made } = plugin({
+      clock,
+      commit: async (sent, real, n) => {
+        if (n === 1) throw new Refused('invalid', 'history.commit')
+        if (n === 2) throw new Refused('timeout', 'history.commit')
+        return real(sent)
+      },
+    })
+    await fake.start(spec)
+    await until(() => made.sent.length === 2)
+    await tick(20)
+    clock.advance(QUIET_MS)
+    await keeps(fake, 64)
+    expect(made.sent.map(sent => sent.paths)).toEqual([paths, paths.slice(0, 32), paths.slice(0, 32), paths.slice(32)])
+  })
+
+  // The answer is the same for every note, so asking about each would only fill the log, or ask the human again
+  it.each(['not-granted', 'switched-off', 'guard-refused', 'needs-confirm'] as const)('ends until the next start at once when refused %s, parking nothing', async code => {
+    const paths = names(100)
+    const fake = core(notesOf(paths))
+    const clock = new TestClock()
+    const { spec, made } = plugin({ clock, commit: async () => { throw new Refused(code, 'history.commit') } })
+    await fake.start(spec)
+    await until(() => made.sent.length === 1)
+    for (let round = 0; round < 5; round++) {
+      await tick(10)
+      clock.advance(QUIET_MS)
+    }
+    expect(made.sent).toHaveLength(1)
+    expect(paths.filter(note => made.committer!.parked(note) !== null)).toEqual([])
+    expect(fake.stored('storage', 'parked') ?? []).toEqual([])
+    expect(kept(fake) ?? []).toEqual([])
+    await fake.stop()
+    await fake.start(plugin().spec)
+    await keeps(fake, 100)
+  })
+
+  // Every batch would be refused down to each note, 127 calls a batch
   it('ends until the next start once as many notes as a batch holds were refused in a row', async () => {
     const fake = core(notesOf(names(300)))
     const clock = new TestClock()
-    const { spec, made } = plugin({ clock, commit: async () => { throw new Refused('switched-off', 'history.commit') } })
+    const { spec, made } = plugin({ clock, commit: async () => { throw new Refused('invalid', 'history.commit') } })
     await fake.start(spec)
     await until(() => made.sent.length === 2 * MAX_COMMIT_PATHS - 1)
     for (let round = 0; round < 5; round++) {
@@ -535,7 +704,7 @@ describe('the notes as they are on disk at start', () => {
     await keep(fake, { pending: ['n/050.md'] })
     const { spec, made } = plugin()
     await fake.start(spec)
-    await keeps(fake, 100)
+    await keeps(fake, 99)
     expect(made.sent[0]).toEqual({ message: MESSAGES.start, paths: ['n/050.md'] })
     expect(made.sent.slice(1).flatMap(sent => sent.paths)).not.toContain('n/050.md')
     expect((await log(fake, 'n/050.md')).map(commit => commit.message)).toEqual([MESSAGES.start])
@@ -562,7 +731,7 @@ describe('the notes as they are on disk at start', () => {
     expect(await log(fake)).toEqual([])
     refusing = false
     clock.advance(QUIET_MS)
-    await keeps(fake, 3)
+    await keeps(fake, 3 - waited.length)
     expect((await log(fake)).map(commit => commit.message)).toEqual([MESSAGES.baseline, ...waited.map(() => MESSAGES.start)])
   })
 
@@ -592,7 +761,7 @@ describe('the notes as they are on disk at start', () => {
     await tick(30)
     expect(await log(fake, 'n/100.md')).toEqual([])
     clock.advance(1)
-    await keeps(fake, 200)
+    await until(async () => (await log(fake, 'n/100.md')).length === 1)
     expect((await log(fake, 'n/100.md')).map(commit => commit.message)).toEqual([MESSAGES.quiet])
   })
 
@@ -619,7 +788,7 @@ describe('the notes as they are on disk at start', () => {
     await fake.luoshu.write('n/040.md', 'pulled', { outside: true })
     await tick(80)
     gates[1]!.open()
-    await keeps(fake, 200)
+    await keeps(fake, 198)
     const { baseline, outside } = MESSAGES
     expect(made.sent.slice(0, 5).map(sent => [sent.message, sent.paths.length])).toEqual([
       [baseline, 64], [outside, 1], [baseline, 32], [outside, 1], [baseline, 31],
@@ -650,7 +819,7 @@ describe('the notes as they are on disk at start', () => {
     await fake.luoshu.write('n/100.md', 'typed')
     await until(() => made.committer!.waiting().includes('n/100.md'))
     gates[1]!.open()
-    await keeps(fake, 127)
+    await keeps(fake, 125)
     expect(made.sent.map(sent => sent.paths.length)).toEqual([64, 1, 1, 63])
     expect(await log(fake, 'n/100.md')).toEqual([])
   })
@@ -672,10 +841,112 @@ describe('the notes as they are on disk at start', () => {
     await fake.luoshu.write('n/002.md', 'typed')
     await until(() => made.committer!.waiting().includes('n/002.md'))
     first.open()
-    await keeps(fake, 5)
+    await keeps(fake, 4)
     expect(made.committer!.waiting()).toEqual(['n/002.md'])
     clock.advance(QUIET_MS)
     await until(async () => (await log(fake, 'n/002.md')).length === 2)
     expect((await log(fake, 'n/002.md')).map(commit => commit.message)).toEqual([MESSAGES.quiet, MESSAGES.baseline])
+  })
+
+  // Gone when its batch read it, a note has no commit, so a text it comes back with would never be kept
+  describe('a note gone while its batch is under way', () => {
+    async function underWay(notes: number) {
+      const fake = core(notesOf(names(notes)))
+      const clock = new TestClock()
+      const first = gate()
+      const { spec, made } = plugin({
+        clock,
+        commit: async (sent, real, n) => {
+          if (n === 1) await first.opened
+          return real(sent)
+        },
+      })
+      await fake.start(spec)
+      await until(() => made.sent.length === 1)
+      return { fake, made, clock, release: () => first.open() }
+    }
+
+    async function comesBack(fake: FakeCore, note: string, count: number): Promise<void> {
+      await fake.stop()
+      expect(kept(fake)).not.toContain(note)
+      await fake.luoshu.write(note, 'back')
+      await fake.start(plugin().spec)
+      await keeps(fake, count)
+      const [commit] = await log(fake, note)
+      expect(await textAt(fake, note, commit!.commit)).toBe('back')
+    }
+
+    it.each([[false], [true]])('is not kept as done when deleted, outside %s', async outside => {
+      const { fake, made, release } = await underWay(5)
+      await fake.luoshu.remove('n/002.md', { outside })
+      await until(() => (fake.stored('storage', 'pending') as string[] | null)?.includes('n/002.md') === true)
+      release()
+      await keeps(fake, 4)
+      expect(made.sent[0]!.paths).toContain('n/002.md')
+      await comesBack(fake, 'n/002.md', 5)
+    })
+
+    it('is not kept as done when renamed', async () => {
+      const { fake, made, release } = await underWay(5)
+      const reply = await fake.call('luoshu.move', { from: 'n/002.md', to: 'n/new.md' }, {
+        grants: [{ type: 'luoshu.read', paths: ['**'] }, { type: 'luoshu.write', paths: ['**'] }],
+      })
+      expect(reply.ok).toBe(true)
+      await until(() => made.committer!.waiting().includes('n/new.md'))
+      release()
+      await keeps(fake, 4)
+      await comesBack(fake, 'n/002.md', 6)
+    })
+
+    // A watcher may tell of it after history answered
+    it('is taken off the list when its deletion is heard after the batch landed', async () => {
+      const { fake, made, release } = await underWay(5)
+      release()
+      await keeps(fake, 5)
+      await fake.luoshu.remove('n/002.md', { outside: true })
+      await keeps(fake, 4)
+      expect(made.sent[0]!.paths).toContain('n/002.md')
+      expect(kept(fake)).not.toContain('n/002.md')
+    })
+
+    it('is not kept as done when the event of it was dropped', async () => {
+      const { fake, made, release } = await underWay(70)
+      fake.limits.eventCredits = 1
+      await Promise.all(['n/001.md', 'n/002.md', 'n/003.md'].map(note => fake.luoshu.remove(note)))
+      await until(() => made.committer!.waiting().length > 0)
+      await tick(50)
+      release()
+      await until(() => made.sent.some(sent => sent.paths.includes('n/069.md')))
+      await keeps(fake, 6)
+      expect(kept(fake)).toEqual(names(70).slice(64))
+    })
+  })
+
+  // Over the cap of a call, so no later save of the run would be taken either
+  it('says once in the console that the kept list is too large and pays again at the next start', async () => {
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const fake = core(notesOf(names(200)))
+      fake.limits.argumentBytes = 3000
+      const sets: string[] = []
+      const first = plugin({ set: async key => { sets.push(key) } })
+      await fake.start(first.spec)
+      await until(() => first.made.sent.length === 4)
+      await until(() => quiet.mock.calls.length > 0)
+      await fake.luoshu.write('n/000.md', 'pulled', { outside: true })
+      await until(async () => (await log(fake, 'n/000.md')).length === 2)
+      await tick(50)
+      expect(quiet.mock.calls).toEqual([['note-history: the list of notes kept as they were on disk is too large to store, so the next start commits again those it leaves out']])
+      const done = kept(fake)!
+      expect(done.length).toBeLessThan(200)
+      expect(sets.filter(key => key === KEPT).length).toBeLessThanOrEqual(3)
+      await fake.stop()
+      const second = plugin()
+      await fake.start(second.spec)
+      await until(() => second.made.sent.length > 0)
+      expect(second.made.sent[0]!.paths[0]).toBe(names(200)[done.length])
+    } finally {
+      quiet.mockRestore()
+    }
   })
 })

@@ -482,7 +482,7 @@ describe('the note history worker', () => {
       stop: 'Edited in hetu, committed at stop',
       start: 'Edited in hetu, committed at start',
       dropped: 'Edited in hetu, committed after missed events',
-      baseline: 'First commit of the note in hetu\'s history, as it was on disk',
+      baseline: 'Kept as it was on disk when history first started',
     })
   })
 

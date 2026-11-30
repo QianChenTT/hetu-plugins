@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  baseline, changed, type Commit, dropped, due, halves, permanent, MAX_COMMIT_PATHS, none, notesOf, outside, type Pending, QUIET_MS, restored, saved,
+  baseline, changed, type Commit, dropped, due, halves, permanent, MAX_COMMIT_PATHS, none, notesOf, outside, type Pending, QUIET_MS, restored, sample, saved,
   start, stop, wake,
 } from '../src/schedule.ts'
 import { MAX_COMMIT_PATHS as hetuPaths } from '../../hetu/core/api/exec.ts'
@@ -30,6 +30,14 @@ describe('what the note history view commits and when', () => {
     const batch = baseline(many, changes(['001.md', 0]), heldOnly('000.md', '199.md'))
     expect(batch).toEqual({ paths: many.slice(2, 2 + MAX_COMMIT_PATHS), held: ['000.md'] })
     expect(baseline([], none, free)).toEqual({ paths: [], held: [] })
+  })
+
+  it('samples up to 8 paths spread over the list, its two ends among them', () => {
+    const many = Array.from({ length: 200 }, (_, n) => `${String(n).padStart(3, '0')}.md`)
+    expect(sample(many)).toEqual(['000.md', '028.md', '056.md', '085.md', '113.md', '142.md', '170.md', '199.md'])
+    expect(sample(many.slice(0, 8))).toEqual(many.slice(0, 8))
+    expect(sample(many.slice(0, 3))).toEqual(many.slice(0, 3))
+    expect(sample([])).toEqual([])
   })
 
   it('makes a burst of changes one commit, 30 s after the last', () => {
