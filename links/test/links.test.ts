@@ -45,6 +45,19 @@ describe('the link index', () => {
     expect(index.resolve('missing')).toBeNull()
   })
 
+  it('resolves a target written composed to a note whose name is decomposed, and the other way round', () => {
+    const [composed, decomposed] = ['R\u00e9sum\u00e9', 'Re\u0301sume\u0301']
+    const index = new LinkIndex()
+    index.set(`Inbox/${decomposed}.md`, `[[${composed.toUpperCase()} two]]`)
+    index.set(`${composed} two.md`, '')
+    index.set('other.md', `[[${composed}]] [[inbox/${composed}]] [[${decomposed} two]]`)
+    expect(index.resolve(composed)).toBe(`Inbox/${decomposed}.md`)
+    expect(index.resolve(`Inbox/${composed}`)).toBe(`Inbox/${decomposed}.md`)
+    expect(index.resolve(`${decomposed} two`)).toBe(`${composed} two.md`)
+    expect(index.backlinks(`${composed} two.md`)).toEqual([`Inbox/${decomposed}.md`, 'other.md'])
+    expect(index.outgoing('other.md').map(link => link.path)).toEqual([`Inbox/${decomposed}.md`, `${composed} two.md`])
+  })
+
   it('resolves a target with a folder by the whole path or its end', () => {
     const index = indexOf({ 'a/b/note.md': '', 'c/note.md': '' })
     expect(index.resolve('a/b/note')).toBe('a/b/note.md')
