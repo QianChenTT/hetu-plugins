@@ -11,7 +11,7 @@ export const QUIET_MS = 30_000
 export const MAX_COMMIT_PATHS = 64
 
 // Why a commit is made, which the worker turns into its message
-export type Cause = 'quiet' | 'outside' | 'stop' | 'start' | 'dropped'
+export type Cause = 'quiet' | 'outside' | 'stop' | 'start' | 'dropped' | 'baseline'
 export type Commit = { readonly paths: readonly string[], readonly cause: Cause }
 // Each note that waits and the time its commit is due
 export type Pending = ReadonlyMap<string, number>
@@ -111,6 +111,30 @@ export function resumed(pending: Pending, kept: unknown, now: number, held: Held
 // that didn't change writes nothing
 export function dropped(pending: Pending, heardOf: Iterable<string>, now: number, held: Held): Step {
   return flush(pending, heardOf, now, held, 'dropped')
+}
+
+// The notes of a listing in name order. A path the contract's own check refuses is left out, as history.commit refuses
+// a whole commit for one such path
+export function notesOf(listed: readonly string[]): string[] {
+  return listed.filter(path => isNote(path) && actionPathProblem(path) === null).sort()
+}
+
+export function isNote(path: string): boolean {
+  return path.toLowerCase().endsWith('.md')
+}
+
+// The next batch of the notes left to baseline and the held ones met on the way, which are left to the next start. A
+// note that waits is left to its own commit
+export function baseline(from: Iterable<string>, pending: Pending, held: Held): { readonly paths: string[], readonly held: string[] } {
+  const paths: string[] = []
+  const locked: string[] = []
+  for (const path of from) {
+    if (paths.length === MAX_COMMIT_PATHS) break
+    if (pending.has(path)) continue
+    if (held(path)) locked.push(path)
+    else paths.push(path)
+  }
+  return { paths, held: locked }
 }
 
 // What waits as the worker keeps it in its storage, the paths alone
