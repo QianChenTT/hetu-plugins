@@ -1,17 +1,15 @@
 import { actionPathProblem, type BusEvent, type PluginContext } from '@hetu/sdk'
 import {
-  baseline, type Cause, type Commit, changed, dropped, due, halves, type Held, isNote, MAX_COMMIT_PATHS, none, notesOf, outside, type Pending,
-  permanent, QUIET_MS, restored, resumed, type Step, stop, wake,
+  baseline, byPolicy, type Cause, type Commit, changed, dropped, due, halves, type Held, MAX_COMMIT_PATHS, none, notesOf, outside, passing,
+  type Pending, permanent, QUIET_MS, restored, resumed, sample, type Step, stop, wake,
 } from './schedule.ts'
 import { threw } from './threw.ts'
 
 // The keys the notes that wait and the reasons history left notes out are kept under in the plugin's storage
 const PENDING = 'pending'
 const PARKED = 'parked'
-// The notes with a commit in this folder's history, so a start commits only the others
+// The notes kept as they were on disk in this folder's history, so a start commits only the others
 const BASELINED = 'baselined'
-// How many of those a start checks in history, which is per notes folder while the plugin's storage is not
-const CHECKED = 3
 // A throttled page of the listing is asked for again after a second, for a minute in all
 const RETRY_MS = 1000
 const WAIT_MS = 60_000
@@ -23,7 +21,7 @@ export const MESSAGES: Record<Cause, string> = {
   stop: 'Edited in hetu, committed at stop',
   start: 'Edited in hetu, committed at start',
   dropped: 'Edited in hetu, committed after missed events',
-  baseline: 'First commit of the note in hetu\'s history, as it was on disk',
+  baseline: 'Kept as it was on disk when history first started',
 }
 
 // Changes from outside hetu heard within this long of the first share a commit, so a pull or a sync that rewrites many
@@ -109,12 +107,19 @@ export class Committer {
   private readParked = false
   private retry: (() => void) | null = null
   private cancel: (() => void) | null = null
-  // The notes with a commit, the kept ones among them once the check of the folder passed
+  // The notes a batch of the baseline kept, those of earlier runs among them once the check of the folder passed
   private readonly baselined = new Set<string>()
-  // The list of them storage holds, null until the listing at start is done, before which it is never written
+  // Those kept in this run and the notes heard of in it. A note heard of may be gone or renamed, with no commit of the
+  // batch that read it, so it is never kept as done and the next start commits it again, which writes nothing for one
+  // that has its commit
+  private readonly fresh = new Set<string>()
+  private readonly touched = new Set<string>()
+  // The list storage holds, null until the listing at start is done, before which it is never written
   private lastBaselined: string | null = null
-  // How many of them it was found to hold or given, which skips a save that adds none, as the set only grows
-  private baselinedKept = -1
+  // Whether the set may differ from that list, so most saves don't build it again
+  private baselinedChanged = false
+  // Set once storage refused the list for its size. No later save of the run writes it
+  private baselinedTooLarge = false
   // The notes left to baseline and the halves of a refused batch, which go before another batch
   private readonly todo = new Set<string>()
   private parts: Commit[] = []
@@ -161,30 +166,38 @@ export class Committer {
     void this.startBaseline().catch(threw)
   }
 
-  // Every note on disk with no commit is committed as it is, so a text from before hetu's first save is kept. Listed
-  // after the subscription, so a change made meanwhile is heard. A kept list whose read was refused is left as it is
-  // for the next start, unless its file is broken, which reads as none
+  // Every note on disk not kept yet is committed as it is, so a text from before hetu's first save is kept. One heard of
+  // is left to its own commit. Listed after the subscription, so a change made meanwhile is heard. A kept list whose read
+  // was refused is read again while the refusal may pass, else left for the next start, unless its file is broken, which
+  // reads as none
   private async startBaseline(): Promise<void> {
-    const read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
+    let read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
+    while (!read.ok && passing(read.refused)) {
+      await this.pause(QUIET_MS)
+      read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
+    }
     if (!read.ok && read.refused.code !== 'tampered') return
     const value = read.ok ? read.value : null
     const { notes, whole } = await this.listNotes()
     const onDisk = new Set(notes)
     const kept = [...restored(value, 0).keys()]
     const still = kept.filter(path => onDisk.has(path))
-    const same = await this.committed(still.filter(path => !this.baselined.has(path)).slice(0, CHECKED))
+    const same = await this.committed(sample(still))
     if (this.stopping) return
     // A kept note gone from disk starts over when it comes back, but for one a listing cut short did not reach
     if (same) for (const path of whole ? still : kept) this.baselined.add(path)
-    for (const path of notes) if (!this.baselined.has(path)) this.todo.add(path)
+    for (const path of notes) if (!this.baselined.has(path) && !this.heardOf.has(path)) this.todo.add(path)
     this.lastBaselined = JSON.stringify(value ?? [])
+    this.baselinedChanged = true
     this.save()
     this.nextBatch()
   }
 
-  // Every page of the listing, a throttled one asked for again. Any other refusal ends it with what was listed
+  // Every page of the listing, a throttled one asked for again. A page throttled past its minute is asked for again every
+  // QUIET_MS. Any other refusal that may pass starts the listing over as often, as the notes folder may have come up
+  // meanwhile. A refusal that lasts ends it with what was listed
   private async listNotes(): Promise<{ notes: string[], whole: boolean }> {
-    const paths: string[] = []
+    let paths: string[] = []
     let after: string | undefined
     for (let waited = 0; !this.stopping;) {
       const page = await this.ctx.try(this.ctx.luoshu.list(after === undefined ? {} : { after }))
@@ -192,13 +205,28 @@ export class Committer {
         paths.push(...page.value.paths)
         if (page.value.next === null) return { notes: notesOf(paths), whole: true }
         after = page.value.next
-      } else if (page.refused.code !== 'throttled' || waited >= WAIT_MS) break
-      else {
-        await new Promise<void>(resolve => this.clock.after(RETRY_MS, resolve))
+      } else if (!passing(page.refused)) break
+      else if (page.refused.code === 'throttled' && waited < WAIT_MS) {
+        await this.pause(RETRY_MS)
         waited += RETRY_MS
+      } else {
+        await this.pause(QUIET_MS)
+        if (page.refused.code === 'throttled') continue
+        paths = []
+        after = undefined
       }
     }
     return { notes: notesOf(paths), whole: false }
+  }
+
+  // Never ends once stopping, so nothing after it runs
+  private pause(ms: number): Promise<void> {
+    return new Promise(resolve => {
+      if (!this.stopping) this.baselineWait = this.clock.after(ms, () => {
+        this.baselineWait = null
+        resolve()
+      })
+    })
   }
 
   // Whether each note has a commit. One without was baselined in another notes folder. A refusal says nothing of it
@@ -229,9 +257,22 @@ export class Committer {
     this.failures.delete(path)
     this.todo.delete(path)
     this.givenUp++
-    if (this.givenUp < MAX_COMMIT_PATHS) return
+    if (this.givenUp >= MAX_COMMIT_PATHS) this.endBaseline()
+  }
+
+  private endBaseline(): void {
     this.todo.clear()
     this.parts = []
+  }
+
+  // The notes heard of, taken off the list when this run put them on it
+  private touch(paths: Iterable<string>): void {
+    for (const path of paths) {
+      this.touched.add(path)
+      if (!this.fresh.delete(path)) continue
+      this.baselined.delete(path)
+      this.baselinedChanged = true
+    }
   }
 
   // The kept list once read, committed as at start, after which the list may be written
@@ -264,6 +305,8 @@ export class Committer {
 
   // Every note it knows of is committed but one a dropped commit not yet sent will read, and nothing when none is left
   private resync(): void {
+    // A removal may have gone unheard
+    this.touch([...this.fresh, ...[...this.outstanding].flatMap(commit => (commit.cause === 'baseline' ? commit.paths : []))])
     const fresh = [...this.heardOf].filter(path => !this.unsent.has(path))
     if (fresh.length > 0) this.apply(dropped(this.pending, fresh, this.clock.now(), this.held))
   }
@@ -272,6 +315,7 @@ export class Committer {
     const { path } = event
     if (path === undefined) return
     this.heardOf.add(path)
+    this.touch([path])
     if (event.topic === 'luoshu.outside') this.outsideLater(path)
     else {
       this.outsideAgain.delete(path)
@@ -336,8 +380,9 @@ export class Committer {
   // reason they had. A refusal that lasts, or one that may pass refused TRIES times in a row, is cut in halves down to
   // the one path behind it. A permanent refusal leaves that path out of the list storage holds until its next change.
   // One that may pass keeps it waiting and tried again, its reason shown meanwhile. Either reason is kept for the view
-  // until a commit of the path lands. The baseline's batch is tried again and cut the same, but its notes never wait as
-  // changed ones do and a note it gives up is left to the next start
+  // until a commit of the path lands. The baseline's batch is cut the same but its notes never wait as changed ones
+  // do: one refused for a reason that may pass is sent again as it is, one refused by policy ends the baseline and a note
+  // it gives up is left to the next start
   private async commit(commit: Commit): Promise<void> {
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
     const made = await this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
@@ -347,10 +392,11 @@ export class Committer {
         this.parkedFor.delete(path)
         this.failures.delete(path)
         this.todo.delete(path)
-        if (isNote(path)) this.baselined.add(path)
       }
-      if (commit.cause === 'baseline') this.givenUp = 0
-    } else if (made !== null && permanent(made.refused)) {
+      if (commit.cause === 'baseline') this.landed(commit)
+    } else if (commit.cause === 'baseline' && made !== null && byPolicy(made.refused)) this.endBaseline()
+    else if (commit.cause === 'baseline' && made !== null && passing(made.refused)) this.batchLater(commit)
+    else if (made !== null && permanent(made.refused)) {
       for (const path of commit.paths) this.failures.delete(path)
       if (commit.paths.length > 1) this.split(commit)
       else if (commit.cause === 'baseline') this.giveUp(commit.paths[0]!, why(made.refused))
@@ -364,7 +410,7 @@ export class Committer {
       if (tries >= TRIES && commit.paths.length > 1) this.split(commit)
       else if (commit.cause === 'baseline') {
         if (tries >= TRIES) this.giveUp(commit.paths[0]!, made === null ? 'failed' : why(made.refused))
-        else this.batchLater()
+        else this.batchLater(commit)
       } else {
         for (const path of commit.paths) {
           if (tries >= TRIES) this.parkedFor.set(path, made === null ? 'failed' : why(made.refused))
@@ -388,12 +434,19 @@ export class Committer {
     else for (const half of halves(commit)) this.queue(half)
   }
 
-  private batchLater(): void {
-    if (this.stopping) return
-    this.baselineWait = this.clock.after(QUIET_MS, () => {
-      this.baselineWait = null
-      this.nextBatch()
-    })
+  private landed(commit: Commit): void {
+    this.givenUp = 0
+    for (const path of commit.paths) {
+      if (this.touched.has(path)) continue
+      this.baselined.add(path)
+      this.fresh.add(path)
+      this.baselinedChanged = true
+    }
+  }
+
+  private batchLater(commit: Commit): void {
+    this.parts.unshift(commit)
+    void this.pause(QUIET_MS).then(() => this.nextBatch()).catch(threw)
   }
 
   // Saves go one after another, each writing the set and the reasons as they are then, so one that finds them saved
@@ -443,15 +496,20 @@ export class Committer {
   }
 
   private async writeBaselined(): Promise<void> {
-    if (this.baselined.size === this.baselinedKept) return
+    if (!this.baselinedChanged || this.baselinedTooLarge) return
     const value = [...this.baselined].sort()
     const text = JSON.stringify(value)
-    if (text !== this.lastBaselined) {
-      const set = await this.ctx.try(this.ctx.storage.set({ key: BASELINED, value })).catch(() => null)
-      if (set?.ok !== true) return
+    this.baselinedChanged = false
+    if (text === this.lastBaselined) return
+    const set = await this.ctx.try(this.ctx.storage.set({ key: BASELINED, value })).catch(() => null)
+    if (set?.ok === true) {
+      this.lastBaselined = text
+      return
     }
-    this.lastBaselined = text
-    this.baselinedKept = value.length
+    this.baselinedChanged = true
+    if (set === null || (set.refused.reason !== 'too-large' && set.refused.reason !== 'quota')) return
+    this.baselinedTooLarge = true
+    console.error('note-history: the list of notes kept as they were on disk is too large to store, so the next start commits again those it leaves out')
   }
 
   // Every note that waits is committed but a held one. A held note and a failed commit's paths stay in storage for the

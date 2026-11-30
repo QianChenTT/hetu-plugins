@@ -30,6 +30,20 @@ export function permanent(refused: { readonly code: string, readonly reason?: st
   return PERMANENT.has(refused.code) || (refused.code === 'failed' && refused.reason === 'too-large')
 }
 
+// Refusals that say hetu is not up yet or is busy and nothing of a note or a listing, so the same call may pass later
+const PASSING: ReadonlySet<string> = new Set(['starting', 'policy-down', 'guard-down', 'unavailable', 'timeout', 'throttled', 'crashed'])
+
+export function passing(refused: { readonly code: string }): boolean {
+  return PASSING.has(refused.code)
+}
+
+// Refusals by the gate, a guard or a question for the human, taken as the answer for every note of the baseline
+const POLICY: ReadonlySet<string> = new Set(['not-granted', 'switched-off', 'guard-refused', 'needs-confirm'])
+
+export function byPolicy(refused: { readonly code: string }): boolean {
+  return POLICY.has(refused.code)
+}
+
 // A commit of two paths or more cut in two, so a refusal that lasts is narrowed to the path behind it
 export function halves(commit: Commit): Commit[] {
   const middle = Math.ceil(commit.paths.length / 2)
@@ -121,6 +135,15 @@ export function notesOf(listed: readonly string[]): string[] {
 
 export function isNote(path: string): boolean {
   return path.toLowerCase().endsWith('.md')
+}
+
+// How many of the kept notes a start checks in history, so it costs at most that many calls
+const SAMPLED = 8
+
+// Up to SAMPLED of the paths spread over the list, its two ends among them
+export function sample(paths: readonly string[]): string[] {
+  if (paths.length <= SAMPLED) return [...paths]
+  return Array.from({ length: SAMPLED }, (_, n) => paths[Math.floor(n * (paths.length - 1) / (SAMPLED - 1))]!)
 }
 
 // The next batch of the notes left to baseline and the held ones met on the way, which are left to the next start. A
