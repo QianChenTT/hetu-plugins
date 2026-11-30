@@ -1,3 +1,5 @@
+import { joined } from '../../shared/joined.ts'
+
 // Image embeds as Obsidian writes them, ![[name.png]] and ![alt](path.png), and how each resolves to an image file in
 // the notes folder: a wikilink as Obsidian resolves a link, a Markdown path from the note's folder, else from the top
 
@@ -99,21 +101,6 @@ const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 // The shortest path first, as Obsidian picks the file nearest the top of the folder, then name order
 const nearest = (a: string, b: string) => a.length - b.length || byName(a, b)
-
-// A path joined from a folder with ./ and ../ worked out, null when it climbs above the notes folder
-export function joined(folder: string, target: string): string | null {
-  const parts: string[] = folder === '' ? [] : folder.split('/')
-  for (const part of target.split('/')) {
-    if (part === '' || part === '.') continue
-    if (part === '..') {
-      if (parts.length === 0) return null
-      parts.pop()
-    } else {
-      parts.push(part)
-    }
-  }
-  return parts.length === 0 ? null : parts.join('/')
-}
 
 // The image files the plugin may read, as listed, and how a target resolves to one of them, case not counted
 export class ImageIndex {

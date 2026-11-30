@@ -1,5 +1,9 @@
-// Wikilinks as Obsidian writes them and the index of every note's links, resolved to notes as Obsidian resolves them:
-// by the path from the notes folder, else by the note's name alone, case not counted
+import { joined } from '../../shared/joined.ts'
+import { type Found, markdownLinks } from './markdown.ts'
+
+// Wikilinks as Obsidian writes them and the index of every note's links, wikilinks resolved to notes as Obsidian resolves
+// them: by the path from the notes folder, else by the note's name alone, case not counted. A Markdown link is a path
+// from the note's folder, else from the notes folder
 
 export const NOTE = '.md'
 // The most links kept of one note, so one huge note can't fill the index
@@ -12,10 +16,13 @@ const INLINE_CODE = /(`+)[^`\n]*?\1/g
 
 // The target of each wikilink in text, in the order written, a code block or inline code left out. A link to a heading
 // of the note itself names no note and is left out too
-export function wikilinks(text: string): string[] {
-  const found: string[] = []
+export function wikilinks(text: string): Found[] {
+  const found: Found[] = []
   let fence: string | null = null
+  let next = 0
   for (const line of text.split('\n')) {
+    const start = next
+    next += line.length + 1
     const opened = FENCE.exec(line)
     if (fence !== null) {
       if (opened !== null && opened[1]!.startsWith(fence)) fence = null
@@ -28,7 +35,7 @@ export function wikilinks(text: string): string[] {
     for (const match of line.replace(INLINE_CODE, code => ' '.repeat(code.length)).matchAll(WIKILINK)) {
       const target = match[1]!.split('|')[0]!.split('#')[0]!.trim()
       if (target === '') continue
-      found.push(target)
+      found.push({ at: start + match.index, target })
       if (found.length >= MAX_LINKS) return found
     }
   }
@@ -41,80 +48,111 @@ const withoutNote = (path: string) => (fold(path).endsWith(NOTE) ? path.slice(0,
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 // The shortest path first, as Obsidian picks the note nearest the top of the folder, then name order
-const nearest = (a: string, b: string) => a.length - b.length || byName(a, b)
+const nearest = (a: string, b: string) => fold(a).length - fold(b).length || byName(a, b)
+// What the index knows a note by: its path in one form of its letters, its case kept, since two notes may differ in it
+const keyOf = (path: string) => path.normalize('NFC')
+// A name ending in an extension of letters and maybe digits that is not a note's, as an image's or a PDF's
+const isFile = (target: string) => !fold(target).endsWith(NOTE) && /\.(?=\d*[a-z])[a-z\d]{1,8}$/i.test(target)
+
+type Link = { readonly kind: 'wiki' | 'markdown', readonly target: string }
+type Note = { readonly path: string, readonly links: readonly Link[] }
+
+// A note's wikilinks and Markdown links in the order written, up to the most kept
+function linksOf(text: string): Link[] {
+  const wiki = wikilinks(text).map(found => ({ ...found, kind: 'wiki' as const }))
+  const markdown = markdownLinks(text).map(found => ({ ...found, kind: 'markdown' as const }))
+  return [...wiki, ...markdown].sort((a, b) => a.at - b.at).slice(0, MAX_LINKS).map(({ kind, target }) => ({ kind, target }))
+}
 
 export type Outgoing = { target: string, path: string | null }
-type Built = { resolve: (target: string) => string | null, back: Map<string, string[]> }
+// The note a link in the note at from names, null for none
+type Resolve = (link: Link, from: string) => string | null
+type Built = { resolve: Resolve, back: Map<string, string[]> }
 
-// Every note's links as written, and from them how a target resolves and the notes linking to each note, worked out
-// again only after the notes changed
+function resolver(listed: Iterable<string>): Resolve {
+  const paths = new Map<string, string>()
+  const names = new Map<string, string[]>()
+  for (const path of listed) {
+    paths.set(fold(withoutNote(path)), path)
+    const name = fold(withoutNote(nameOf(path)))
+    names.set(name, [...(names.get(name) ?? []), path])
+  }
+  for (const list of names.values()) list.sort(nearest)
+  const wikilink = (target: string): string | null => {
+    const wanted = fold(withoutNote(target.replaceAll('\\', '/').replace(/^\/+/, '')))
+    const exact = paths.get(wanted)
+    if (exact !== undefined) return exact
+    const named = names.get(nameOf(wanted)) ?? []
+    if (!wanted.includes('/')) return named[0] ?? null
+    return named.find(path => fold(withoutNote(path)).endsWith(`/${wanted}`)) ?? null
+  }
+  const at = (folder: string, target: string) => {
+    const path = joined(folder, target)
+    return path === null ? null : paths.get(fold(withoutNote(path))) ?? null
+  }
+  const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
+  return ({ kind, target }, from) => {
+    if (kind === 'wiki') return wikilink(target)
+    return (target.startsWith('/') ? null : at(folderOf(from), target)) ?? at('', target)
+  }
+}
+
+// Every note's links as written, and from them how a link resolves and the notes linking to each note, worked out again
+// only after the notes changed
 export class LinkIndex {
-  private readonly written = new Map<string, string[]>()
+  private readonly notes = new Map<string, Note>()
   private built: Built | null = null
 
   set(path: string, text: string): void {
-    this.written.set(path, wikilinks(text))
+    this.notes.set(keyOf(path), { path, links: linksOf(text) })
     this.built = null
   }
 
   remove(path: string): void {
-    if (this.written.delete(path)) this.built = null
+    if (this.notes.delete(keyOf(path))) this.built = null
   }
 
   paths(): string[] {
-    return [...this.written.keys()]
+    return [...this.notes.values()].map(note => note.path)
   }
 
-  // The note a target names, null for none. A target with a folder matches the path from the notes folder or the end
-  // of one, a bare name the note of that name nearest the top
+  // The note a wikilink's target names, null for none. A target with a folder matches the path from the notes folder or
+  // the end of one, a bare name the note of that name nearest the top
   resolve(target: string): string | null {
-    return this.build().resolve(target)
+    return this.build().resolve({ kind: 'wiki', target }, '')
   }
 
   // The notes linking to path, in name order, the note itself left out
   backlinks(path: string): string[] {
-    return this.build().back.get(path) ?? []
+    return this.build().back.get(keyOf(path)) ?? []
   }
 
-  // What path links to in the order written, each once: a note's path, or the target as written for a link to no note
+  // What path links to in the order written, each once: a note's path, or the target as written for a link to no note. A
+  // Markdown link to a file that is no note is left out
   outgoing(path: string): Outgoing[] {
     const seen = new Set<string>()
     const out: Outgoing[] = []
     const { resolve } = this.build()
-    for (const target of this.written.get(path) ?? []) {
-      const found = resolve(target)
-      const key = found ?? `?${fold(target)}`
+    for (const link of this.notes.get(keyOf(path))?.links ?? []) {
+      const found = resolve(link, path)
+      if (found === null && link.kind === 'markdown' && isFile(link.target)) continue
+      const key = found ?? `?${fold(link.target)}`
       if (seen.has(key)) continue
       seen.add(key)
-      out.push({ target, path: found })
+      out.push({ target: link.target, path: found })
     }
     return out
   }
 
   private build(): Built {
     if (this.built !== null) return this.built
-    const paths = new Map<string, string>()
-    const names = new Map<string, string[]>()
-    for (const path of this.written.keys()) {
-      paths.set(fold(withoutNote(path)), path)
-      const name = fold(withoutNote(nameOf(path)))
-      names.set(name, [...(names.get(name) ?? []), path])
-    }
-    for (const list of names.values()) list.sort(nearest)
-    const resolve = (target: string): string | null => {
-      const wanted = fold(withoutNote(target.replaceAll('\\', '/').replace(/^\/+/, '')))
-      const exact = paths.get(wanted)
-      if (exact !== undefined) return exact
-      const named = names.get(nameOf(wanted)) ?? []
-      if (!wanted.includes('/')) return named[0] ?? null
-      return named.find(path => fold(withoutNote(path)).endsWith(`/${wanted}`)) ?? null
-    }
+    const resolve = resolver(this.paths())
     const back = new Map<string, string[]>()
-    for (const [path, targets] of this.written) {
+    for (const { path, links } of this.notes.values()) {
       const to = new Set<string>()
-      for (const target of targets) {
-        const found = resolve(target)
-        if (found !== null && found !== path) to.add(found)
+      for (const link of links) {
+        const found = resolve(link, path)
+        if (found !== null && found !== path) to.add(keyOf(found))
       }
       for (const each of to) back.set(each, [...(back.get(each) ?? []), path])
     }
