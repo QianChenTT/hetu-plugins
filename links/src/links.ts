@@ -35,7 +35,8 @@ export function wikilinks(text: string): string[] {
   return found
 }
 
-const fold = (text: string) => text.toLowerCase()
+// A name's letters may be stored composed or decomposed, macOS's often decomposed, so both fold to one form
+const fold = (text: string) => text.normalize('NFC').toLowerCase()
 const withoutNote = (path: string) => (fold(path).endsWith(NOTE) ? path.slice(0, -NOTE.length) : path)
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
