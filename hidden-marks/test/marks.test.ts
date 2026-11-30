@@ -1,5 +1,6 @@
 import { EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
+import { noteParser, taskAt } from '../../hetu/core/frontend/editor/markdown.ts'
 import { type ElementKind, hiddenMarks, keepNearest, markdownSupport, type Mark } from '../src/marks.ts'
 
 // Each element's group named by its node and where it starts, as these notes keep them apart
@@ -133,7 +134,7 @@ describe("an element's markers", () => {
   })
 
   it("share their group with the element's line styles, so an Alt+click on a heading's or a block's text shows them", () => {
-    const groups = (text: string) => new Set(marksOf(text).map(mark => mark.group))
+    const groups = (text: string) => new Set(marksOf(text).map(mark => mark.kind !== 'task' && mark.group))
     expect(groups('## T ##')).toEqual(new Set(['g0ATXHeading2']))
     expect(groups('T\n=')).toEqual(new Set(['g0SetextHeading1']))
     expect(groups('```\ncode\n```')).toEqual(new Set(['g0FencedCode']))
@@ -156,6 +157,69 @@ describe('a fenced block reaching past the ranges', () => {
     const at = state.doc.line(50)
     const marks = hiddenMarks(state, [{ from: at.from, to: at.to }], byStart).flatMap(element => element.marks)
     expect(marks.filter(m => m.kind === 'line').map(m => m.from)).toEqual([at.from])
+  })
+})
+
+describe('a task', () => {
+  const tasks = (text: string) => marksOf(text).flatMap(mark => (mark.kind === 'task' ? [text.slice(mark.from, mark.to)] : []))
+  // The tasks hetu's own parse finds at any place in the text
+  function hetus(text: string): string[] {
+    const { doc } = stateOf(text)
+    const tree = noteParser.parse(text)
+    return Array.from({ length: text.length }, (_, from) => taskAt(tree, doc, from)).flatMap(task => (task === null ? [] : [text.slice(task.from, task.to)]))
+  }
+
+  it('is marked from its list marker through the space after its box and loses its bullet', () => {
+    expect(marksOf('- [ ] a')).toEqual([{ kind: 'task', from: 0, to: 6 }])
+    expect(marksOf('1. [X] a')).toEqual([{ kind: 'task', from: 0, to: 7 }])
+  })
+
+  it.each<[string, string, string[]]>([
+    ['each bullet and number', '- [ ] a\n* [x] b\n+ [X] c\n\n1. [ ] d\n\n2) [x] e', ['- [ ] ', '* [x] ', '+ [X] ', '1. [ ] ', '2) [x] ']],
+    ['a tab after the box and another before it', '-\t[ ]\ta', ['-\t[ ]\t']],
+    ['two spaces on either side, the second after it left out', '-  [ ]  a', ['-  [ ] ']],
+    ['one in a list, a number and a quote', '- a\n  - [ ] b\n1. - [x] c\n\n> - [ ] d', ['- [ ] ', '- [x] ', '- [ ] ']],
+    ['one with nothing after it', '- [ ] ', ['- [ ] ']],
+    ['one before formatted text, a link and a code run', '- [ ] **b**\n- [x] [l](u)\n- [ ] `c`', ['- [ ] ', '- [x] ', '- [ ] ']],
+    ['one after frontmatter', '---\n- [ ] a\n---\n- [x] b', ['- [x] ']],
+    ['a box with no space after it', '- [ ]a\n- [x]\n- [ ](u)', []],
+    ['a box of more or another character', '- [] a\n- [  ] b\n- [y] c\n- [-] d', []],
+    ['a box on the line after its bullet', '-\n  [ ] a', []],
+    ['a box in a later paragraph of its item', '- a\n\n  [ ] b', []],
+    ['a box with no list', '[ ] a\n\ntext - [ ] b', []],
+    ['one in a fence, indented code, inline code and a comment', '```\n- [ ] a\n```\n\n    - [ ] b\n\n`- [ ] c`\n\n<!--\n- [ ] d\n-->', []],
+    ['one escaped', '\\- [ ] a\n\n- \\[ ] b', []],
+    ['one at a number too long', '1234567890. [ ] a', []],
+    ['one made a heading', '- [ ] a\n  ---', []],
+  ])('is marked exactly where hetu finds one: %s', (_, text, wanted) => {
+    expect(hetus(text)).toEqual(wanted)
+    expect(tasks(text)).toEqual(wanted)
+  })
+
+  it('is marked where the editor counts it in a note with CRLF line ends', () => {
+    const state = stateOf('a\r\n\r\n- [ ] b')
+    expect(hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart).flatMap(element => element.marks)).toEqual([{ kind: 'task', from: 3, to: 9 }])
+  })
+
+  it('has nothing hidden and no widget over its marker and box, the rest of its line marked as before', () => {
+    expect(marksOf('> - [ ] **b**')).toEqual([
+      { kind: 'hide', from: 0, to: 2, group: 'g0Blockquote', edge: 'open' },
+      { kind: 'line', from: 0, style: 'quote', group: 'g0Blockquote' },
+      { kind: 'task', from: 2, to: 8 },
+      { kind: 'mark', from: 8, to: 13, style: 'strong' },
+      { kind: 'hide', from: 8, to: 10, group: 'g8StrongEmphasis', edge: 'open' },
+      { kind: 'hide', from: 11, to: 13, group: 'g8StrongEmphasis', edge: 'close' },
+    ])
+  })
+
+  it('leaves the bullet of an item around it and of one whose box hetu takes for none', () => {
+    expect(marksOf('-\n  [ ] a')).toEqual([{ kind: 'widget', from: 0, to: 1, text: '•', group: 'g0ListItem' }])
+    expect(marksOf('- - [ ] b')).toEqual([{ kind: 'widget', from: 0, to: 1, text: '•', group: 'g0ListItem' }, { kind: 'task', from: 2, to: 8 }])
+  })
+
+  it('shows its markdown while bullets are unticked', () => {
+    const state = stateOf('- [ ] a\n1. [x] b')
+    expect(hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart, new Set(['bullet']))).toEqual([])
   })
 })
 
@@ -347,7 +411,7 @@ describe('a wikilink', () => {
     ['of spaces', '[[ ]]', '[ ]'],
     ['across lines', '[[a\nb]]', '[a\nb]'],
   ])('is none %s', (_, text, visible) => {
-    expect(marksOf(text).some(mark => mark.group?.endsWith('WikiLink'))).toBe(false)
+    expect(marksOf(text).some(mark => mark.kind !== 'task' && mark.group?.endsWith('WikiLink'))).toBe(false)
     expect(drawn(text).visible).toBe(visible)
   })
 

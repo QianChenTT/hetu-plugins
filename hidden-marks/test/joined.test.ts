@@ -4,6 +4,7 @@ import type { DecorationSet } from '@codemirror/view'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Mark } from '../../hetu/core/api/editor.ts'
 import { pluginMarks, revealClick, setMarks } from '../../hetu/core/frontend/editor/editor.ts'
+import { markdownSupport } from '../../hetu/core/frontend/editor/markdown.ts'
 import { hiddenRules, move, placeCaret, remove, settle, typedAt } from '../../hetu/core/frontend/editor/hidden-rules.ts'
 import type { Editor } from '../../hetu/core/sdk/editor.ts'
 import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
@@ -77,7 +78,7 @@ class Note {
   constructor(drawer: Watched, instance: string, text: string) {
     this.drawer = drawer
     this.instance = instance
-    this.state = EditorState.create({ doc: text, extensions: [pluginMarks, hiddenRules] })
+    this.state = EditorState.create({ doc: text, extensions: [markdownSupport(), pluginMarks, hiddenRules] })
   }
 
   get head(): number {
@@ -173,13 +174,14 @@ class Note {
     return this.state.doc.toString()
   }
 
-  // The text as the human sees it: hidden ranges left out, a widget as its text
+  // The text as the human sees it: hidden ranges left out, a widget as its text and a task as its box
   get visible(): string {
     let out = ''
     let at = 0
     this.state.field(pluginMarks).drawn.hidden.between(0, this.state.doc.length, (from, to, value) => {
       if (from < at) return
-      out += this.state.sliceDoc(at, from) + ((value.spec.widget as { text?: string } | undefined)?.text ?? '')
+      const widget = value.spec.widget as { text?: string, checked?: boolean } | undefined
+      out += this.state.sliceDoc(at, from) + (widget?.checked === undefined ? widget?.text ?? '' : widget.checked ? '☑' : '☐')
       at = to
     })
     return out + this.state.sliceDoc(at)
@@ -414,9 +416,19 @@ describe('answer 7: which syntax hides', () => {
     expect(note.visible.split('\n').filter(line => line.length > 0)).toEqual(['let a'])
   })
 
-  it('leaves task boxes and tables as typed, as they come later', async () => {
-    const note = await opened('- [ ] task\n\n| a | b |\n| - | - |\n| 1 | 2 |')
-    expect(note.visible).toBe('• [ ] task\n\n| a | b |\n| - | - |\n| 1 | 2 |')
+  it("has hetu's box in place of a task's marker and leaves tables as typed, as they come later", async () => {
+    const note = await opened('- [ ] task\n- [x] done\n\n| a | b |\n| - | - |\n| 1 | 2 |')
+    expect(note.visible).toBe('☐task\n☑done\n\n| a | b |\n| - | - |\n| 1 | 2 |')
+  })
+
+  it("asks no edit and no click of hetu's box", async () => {
+    const note = await opened('- [ ] task **b**')
+    expect(note.drawer.clickBox(note.instance, 0)).toBe(true)
+    await until(() => note.drawer.versions.get(`${note.instance} marks`) === 1)
+    await tick(20)
+    expect(note.drawer.text(note.instance)).toBe('- [x] task **b**')
+    expect(note.drawer.requested).toEqual([])
+    expect(note.marks.some(mark => mark.kind === 'link')).toBe(false)
   })
 })
 

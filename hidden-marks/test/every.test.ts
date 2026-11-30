@@ -179,8 +179,15 @@ function marksOf(text: string): string[] {
 }
 
 describe('the marks of a note with every kind of syntax', () => {
-  it('are those drawn before the source was split, in the same order', () => {
-    expect(marksOf(NOTE)).toEqual(BEFORE)
+  it("are those drawn before the source was split and tasks had boxes, in the same order but for the tasks'", () => {
+    const box = (marker: string) => `task ${NOTE.indexOf(marker)}-${NOTE.indexOf(marker) + marker.length}`
+    const bulletAt = (from: number) => `widget ${from}-${from + 1} • ListItem@${from}`
+    const boxes = new Map(['- [ ] ', '- [x] ', '* [ ] '].map(marker => [bulletAt(NOTE.indexOf(marker)), box(marker)]))
+    const wanted = BEFORE.map(line => boxes.get(line) ?? line)
+    expect(wanted.filter(line => line.startsWith('task'))).toHaveLength(3)
+    // A number has no bullet to lose, so its box comes before the quote after it
+    wanted.splice(wanted.findIndex(line => line.startsWith(`hide ${NOTE.indexOf('> * [ ]')}-`)), 0, box('2. [X] '))
+    expect(marksOf(NOTE)).toEqual(wanted)
   })
 })
 

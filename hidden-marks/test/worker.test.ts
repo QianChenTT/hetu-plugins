@@ -48,6 +48,18 @@ describe('hidden marks behind the bridge', () => {
     expect(marksOn(drawer, instance)).toContainEqual(expect.objectContaining({ kind: 'hide', from: 0, to: 2, edge: 'open' }))
   })
 
+  it("has hetu draw tasks' boxes, marked again after each the human turns", async () => {
+    const drawer = await started()
+    const instance = drawer.openNote('notes/a.md', '- [ ] one **b**\n1. [X] two\n- three')
+    await until(() => drawer.boxes(instance).length === 2)
+    expect(drawer.boxes(instance)).toEqual([{ from: 0, to: 6, checked: false }, { from: 16, to: 23, checked: true }])
+    expect(drawer.clickBox(instance, 0)).toBe(true)
+    expect(drawer.clickBox(instance, 16)).toBe(true)
+    await until(() => drawer.versions.get(`${instance} marks`) === 2)
+    expect(drawer.text(instance)).toBe('- [x] one **b**\n1. [ ] two\n- three')
+    expect(drawer.boxes(instance)).toEqual([{ from: 0, to: 6, checked: true }, { from: 16, to: 23, checked: false }])
+  })
+
   it('marks the range the editor draws and a margin around it, then the range it moves to', async () => {
     const drawer = await started()
     const lines = Array.from({ length: 2000 }, () => '**b**')
