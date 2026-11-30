@@ -8,8 +8,8 @@ import { type Found, markdownLinks } from './markdown.ts'
 export const NOTE = '.md'
 // The most links kept of one note, so one huge note can't fill the index
 export const MAX_LINKS = 1000
-// The most old paths kept of one note, each looked for in every note's links on a draw
-export const MAX_OLD = 20
+// The most old paths of moved notes kept in all
+export const MAX_OLD = 1000
 
 // [[target]], [[target|alias]], [[target#heading]] and ![[embed]], on one line
 const WIKILINK = /!?\[\[([^[\]\n]+?)\]\]/g
@@ -46,6 +46,7 @@ export function wikilinks(text: string): Found[] {
 
 // A name's letters may be stored composed or decomposed, macOS's often decomposed, so both fold to one form
 const fold = (text: string) => text.normalize('NFC').toLowerCase()
+export const isSpelling = (a: string, b: string) => fold(a) === fold(b)
 const withoutNote = (path: string) => (fold(path).endsWith(NOTE) ? path.slice(0, -NOTE.length) : path)
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
@@ -59,48 +60,67 @@ const isFile = (target: string) => !fold(target).endsWith(NOTE) && /\.(?=\d*[a-z
 type Link = { readonly kind: 'wiki' | 'markdown', readonly target: string }
 type Note = { readonly path: string, readonly links: readonly Link[] }
 
-// A note's wikilinks and Markdown links in the order written, up to the most kept
+// A note's wikilinks and Markdown links in the order written, up to the most kept. None of a note whose parse threw, which
+// is logged with nothing of the note's, so every other note is still read
 function linksOf(text: string): Link[] {
+  try {
+    return written(text)
+  } catch (err) {
+    console.error(`links: the links of a note of ${text.length} characters could not be read, ${err instanceof Error ? err.name : 'a throw'}`)
+    return []
+  }
+}
+
+function written(text: string): Link[] {
   const wiki = wikilinks(text).map(found => ({ ...found, kind: 'wiki' as const }))
   const markdown = markdownLinks(text).map(found => ({ ...found, kind: 'markdown' as const }))
   return [...wiki, ...markdown].sort((a, b) => a.at - b.at).slice(0, MAX_LINKS).map(({ kind, target }) => ({ kind, target }))
 }
 
 export type Outgoing = { target: string, path: string | null }
-// The note a link in the note at from names, null for none
-type Resolve = (link: Link, from: string) => string | null
+// The note a link in the note at from names, null for none. With old, as if a note were at that path too
+type Resolve = (link: Link, from: string, old?: string) => string | null
 // A path a note was moved from and, once another note is there, the keys of the notes that named it until then, whose
-// links alone are still known to mean the moved one. Null while none is there
-type Old = { readonly path: string, named: ReadonlySet<string> | null }
+// links alone are still known to mean the moved one. Null while none is there. at is the key of where the note is now, and
+// gone says no note is there, as between the two ends of a move
+type Old = { readonly path: string, at: string, gone: boolean, named: ReadonlySet<string> | null }
 // The names a note had before it was moved and the notes that still name one of them, in name order
 export type OldNames = { readonly names: readonly string[], readonly notes: readonly string[] }
-type Built = { resolve: Resolve, back: Map<string, string[]> }
+// A link in the note of that key
+type Placed = { readonly key: string, readonly note: Note, readonly link: Link }
+// How a link resolves, the notes linking to each note and the links by the name at their target's end
+type Built = { resolve: Resolve, back: Map<string, string[]>, named: Map<string, Placed[]> }
+
+// What a path or a link's target ends in, as two names match
+const endOf = (path: string) => fold(withoutNote(nameOf(path)))
 
 function resolver(listed: Iterable<string>): Resolve {
   const paths = new Map<string, string>()
   const names = new Map<string, string[]>()
   for (const path of listed) {
     paths.set(fold(withoutNote(path)), path)
-    const name = fold(withoutNote(nameOf(path)))
+    const name = endOf(path)
     names.set(name, [...(names.get(name) ?? []), path])
   }
   for (const list of names.values()) list.sort(nearest)
-  const wikilink = (target: string): string | null => {
+  const exactly = (wanted: string, old?: string) => (old !== undefined && fold(withoutNote(old)) === wanted ? old : paths.get(wanted) ?? null)
+  const wikilink = (target: string, old?: string): string | null => {
     const wanted = fold(withoutNote(target.replaceAll('\\', '/').replace(/^\/+/, '')))
-    const exact = paths.get(wanted)
-    if (exact !== undefined) return exact
-    const named = names.get(nameOf(wanted)) ?? []
-    if (!wanted.includes('/')) return named[0] ?? null
-    return named.find(path => fold(withoutNote(path)).endsWith(`/${wanted}`)) ?? null
+    const exact = exactly(wanted, old)
+    if (exact !== null) return exact
+    const ends = (path: string) => !wanted.includes('/') || fold(withoutNote(path)).endsWith(`/${wanted}`)
+    const named = (names.get(nameOf(wanted)) ?? []).find(ends) ?? null
+    if (old === undefined || endOf(old) !== nameOf(wanted) || !ends(old)) return named
+    return named === null || keyOf(named) === keyOf(old) || nearest(old, named) < 0 ? old : named
   }
-  const at = (folder: string, target: string) => {
+  const within = (folder: string, target: string, old?: string) => {
     const path = joined(folder, target)
-    return path === null ? null : paths.get(fold(withoutNote(path))) ?? null
+    return path === null ? null : exactly(fold(withoutNote(path)), old)
   }
   const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')))
-  return ({ kind, target }, from) => {
-    if (kind === 'wiki') return wikilink(target)
-    return (target.startsWith('/') ? null : at(folderOf(from), target)) ?? at('', target)
+  return ({ kind, target }, from, old) => {
+    if (kind === 'wiki') return wikilink(target, old)
+    return (target.startsWith('/') ? null : within(folderOf(from), target, old)) ?? within('', target, old)
   }
 }
 
@@ -109,8 +129,8 @@ function resolver(listed: Iterable<string>): Resolve {
 export class LinkIndex {
   private readonly notes = new Map<string, Note>()
   private built: Built | null = null
-  // The old paths of each note hetu moved, by the note's key, for this run only
-  private readonly olds = new Map<string, Old[]>()
+  // The old paths of the notes hetu moved, the latest move last, for this run only
+  private olds: Old[] = []
 
   set(path: string, text: string): void {
     const key = keyOf(path)
@@ -119,8 +139,11 @@ export class LinkIndex {
     this.built = null
   }
 
+  // The note's old paths go unless the next told of it is that hetu moved it on, since a move tells of its old end first
   remove(path: string): void {
-    if (this.notes.delete(keyOf(path))) this.built = null
+    const key = keyOf(path)
+    for (const old of this.olds) if (old.at === key) old.gone = true
+    if (this.notes.delete(key)) this.built = null
   }
 
   paths(): string[] {
@@ -137,17 +160,19 @@ export class LinkIndex {
   // one it is at again
   moved(from: string, to: string): void {
     const [before, after] = [keyOf(from), keyOf(to)]
-    const olds = (this.olds.get(before) ?? []).filter(old => keyOf(old.path) !== after && keyOf(old.path) !== before)
-    this.olds.delete(before)
-    if (before !== after) olds.push({ path: from, named: this.notes.has(before) ? this.naming(from, to) : null })
-    this.olds.set(after, olds.slice(-MAX_OLD))
+    this.olds = this.olds.filter(old => old.at !== before || ![before, after].includes(keyOf(old.path)))
+    for (const old of this.olds) if (old.at === before) Object.assign(old, { at: after, gone: false })
+    if (before === after) return
+    this.olds.push({ path: from, at: after, gone: false, named: this.notes.has(before) ? this.naming(from, to) : null })
+    this.olds = this.olds.slice(-MAX_OLD)
   }
 
   // The notes that still name an old path of the note at path
   oldNames(path: string): OldNames {
     const names: string[] = []
     const keys = new Set<string>()
-    for (const old of this.olds.get(keyOf(path)) ?? []) {
+    for (const old of this.olds) {
+      if (old.gone || old.at !== keyOf(path)) continue
       const naming = [...this.naming(old.path, path)].filter(key => old.named === null || old.named.has(key))
       if (naming.length > 0) names.push(old.path)
       for (const key of naming) keys.add(key)
@@ -180,24 +205,19 @@ export class LinkIndex {
   // A note new to the index. With no move told it is another note than one moved to its path before, and the notes that
   // name an old path it comes to are kept as they are now
   private comes(key: string): void {
-    this.olds.delete(key)
-    for (const [to, olds] of this.olds) {
-      for (const old of olds) {
-        if (old.named === null && keyOf(old.path) === key) old.named = this.naming(old.path, to)
-      }
-    }
+    this.olds = this.olds.filter(old => old.at !== key)
+    for (const old of this.olds) if (old.named === null && keyOf(old.path) === key) old.named = this.naming(old.path, old.at)
   }
 
   // The keys of the notes with a link that would lead to old were a note there, and does not lead to the note now at
   // path. That note's own links are read from the folder of old too
   private naming(old: string, path: string): Set<string> {
-    const { resolve } = this.build()
-    const before = resolver([...this.paths().filter(each => keyOf(each) !== keyOf(old)), old])
+    const { resolve, named } = this.build()
     const now = this.notes.get(keyOf(path))
     const keys = new Set<string>()
-    for (const [key, note] of this.notes) {
+    for (const { key, note, link } of named.get(endOf(old)) ?? []) {
       const froms = note === now ? [note.path, old] : [note.path]
-      if (note.links.some(link => froms.some(from => before(link, from) === old) && (now === undefined || resolve(link, note.path) !== now.path))) keys.add(key)
+      if (froms.some(from => resolve(link, from, old) === old) && (now === undefined || resolve(link, note.path) !== now.path)) keys.add(key)
     }
     return keys
   }
@@ -206,16 +226,22 @@ export class LinkIndex {
     if (this.built !== null) return this.built
     const resolve = resolver(this.paths())
     const back = new Map<string, string[]>()
-    for (const { path, links } of this.notes.values()) {
+    const named = new Map<string, Placed[]>()
+    for (const [key, note] of this.notes) {
+      const { path, links } = note
       const to = new Set<string>()
       for (const link of links) {
+        const end = endOf(link.target.replaceAll('\\', '/'))
+        const placed = named.get(end)
+        if (placed === undefined) named.set(end, [{ key, note, link }])
+        else placed.push({ key, note, link })
         const found = resolve(link, path)
         if (found !== null && found !== path) to.add(keyOf(found))
       }
       for (const each of to) back.set(each, [...(back.get(each) ?? []), path])
     }
     for (const list of back.values()) list.sort(byName)
-    this.built = { resolve, back }
+    this.built = { resolve, back, named }
     return this.built
   }
 }

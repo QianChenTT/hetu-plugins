@@ -48,7 +48,7 @@ function oldSection({ names, notes }: OldNames): Line[] {
   const was = names.map(name => name.replace(/\.md$/i, '')).join(', then ').slice(0, MAX_TEXT - 500)
   return [header!, {
     kind: 'words',
-    text: shown(`This note was ${was}. The notes below still link to it by that name and nothing in them was changed. Open one to fix its link or ask an agent to`),
+    text: shown(`This note was ${was}. The notes below still link to it by that name and nothing in them was changed. Open one to fix its link or ask an agent to fix it`),
   }, ...rows]
 }
 

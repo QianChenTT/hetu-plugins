@@ -1,7 +1,7 @@
 import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { FrameLines } from '../../shared/frame-lines.ts'
 import { Current } from './current.ts'
-import { LinkIndex, NOTE } from './links.ts'
+import { isSpelling, LinkIndex, NOTE } from './links.ts'
 import type { Line } from './protocol.ts'
 import { linesOf } from './view.ts'
 
@@ -57,7 +57,12 @@ async function start(ctx: PluginContext): Promise<void> {
   // for a passing reason keeps what the index held
   async function refresh(path: string): Promise<void> {
     const read = await ctx.try(ctx.luoshu.read({ path }))
-    if (read.ok) index.set(path, read.value.text)
+    if (read.ok) {
+      // A change of case alone on a disk that knows no case: the old spelling reads as the note's present one
+      const spelled = isSpelling(read.value.path, path) ? read.value.path : path
+      if (spelled !== path) index.remove(path)
+      index.set(spelled, read.value.text)
+    }
     else if (['not-found', 'not-granted', 'switched-off'].includes(read.refused.code)) index.remove(path)
   }
 
