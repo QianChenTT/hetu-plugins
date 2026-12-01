@@ -21,7 +21,8 @@ function titleOf(type: string): string | null {
 // link, which is left unmarked
 function calloutOf(quote: SyntaxNode, page: Page): { start: number, end: number, type: string, titled: boolean } | null {
   const marker = quote.firstChild
-  if (quote.name !== 'Blockquote' || marker?.name !== 'QuoteMark') return null
+  // A table's first row may read as one
+  if (quote.name !== 'Blockquote' || marker?.name !== 'QuoteMark' || marker.nextSibling?.name === 'Table') return null
   const at = page.text(marker.to, marker.to + 1) === ' ' ? marker.to + 1 : marker.to
   const rest = page.text(at, page.doc.lineAt(quote.from).to)
   const found = CALLOUT.exec(rest)

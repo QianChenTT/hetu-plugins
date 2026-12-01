@@ -1,11 +1,12 @@
 import type { Syntax } from '../syntax.ts'
 import { blocks } from './blocks.ts'
+import { tables } from './tables.ts'
 import { tasks } from './tasks.ts'
 import { text } from './text.ts'
 
 // The markdown GitHub's written standard has: CommonMark, GFM and frontmatter
 
-export const standard: readonly Syntax[] = Object.freeze([text, blocks, tasks])
+export const standard: readonly Syntax[] = Object.freeze([text, blocks, tasks, tables])
 
 // The elements whose markdown the human may choose to show in the plugin's settings, each with its label: the runs the
 // format keys make, then the rest
