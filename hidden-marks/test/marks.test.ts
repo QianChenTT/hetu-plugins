@@ -1,4 +1,4 @@
-import { syntaxTree } from '@codemirror/language'
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
 import { noteParser, taskAt } from '../../hetu/core/frontend/editor/markdown.ts'
@@ -471,15 +471,62 @@ describe('text in brackets alone', () => {
     expect(drawn(text).links).toEqual([])
   })
 
-  it('is a link by a definition past what is parsed', () => {
-    const text = `[one]\n\n${'word\n'.repeat(200_000)}\n[one]: u`
+  // The marks of a note's start once nothing more is parsed for them
+  function startOf(text: string): { marks: Mark[], calls: number } {
     const state = stateOf(text)
-    const marks = hiddenMarks(state, [{ from: 0, to: 100 }], byStart).flatMap(element => element.marks)
-    expect(syntaxTree(state).length).toBeLessThan(state.doc.length)
+    let calls = 0
+    for (let late = true; late; calls++) {
+      late = false
+      const marks = hiddenMarks(state, [{ from: 0, to: 100 }], byStart, new Set(), () => false, () => {
+        late = true
+      }).flatMap(element => element.marks)
+      if (!late) return { marks, calls }
+    }
+    return { marks: [], calls }
+  }
+  const FAR = 'Some **words** to read\n\n'.repeat(40_000)
+
+  it('is a link by a definition far past the range, parsed over some calls', () => {
+    const { marks } = startOf(`[one]\n\n${FAR}[one]: u`)
     expect(marks).toContainEqual({ kind: 'mark', from: 0, to: 5, style: 'link' })
-    const none = stateOf(text.replace(': u', ' u'))
-    expect(hiddenMarks(none, [{ from: 0, to: 100 }], byStart)).toEqual([])
+  }, 20_000)
+
+  it.each([
+    ['in a fence', '```\n[one]: u\n```'],
+    ['in a fence in a list', '- a\n  ```\n  [one]: u\n  ```'],
+    ['in indented code', '    [one]: u'],
+    ['in an HTML block', '<div>\n[one]: u\n</div>'],
+    ['in a paragraph', 'text\n[one]: u'],
+    ['on more lines of a fence than are read', `${'```'}\n${'[one]: u\n'.repeat(1000)}${'```'}`],
+  ])('is text with what only looks like a definition %s far past the range, a true one after it found', (_, end) => {
+    expect(startOf(`[one]\n\n${FAR}${end}`).marks.some(mark => mark.from < 5)).toBe(false)
+    expect(startOf(`[one]\n\n${FAR}${end}\n\n[one]: u`).marks).toContainEqual({ kind: 'mark', from: 0, to: 5, style: 'link' })
+  }, 20_000)
+
+  it('parses no further than the range with no line that looks like one', () => {
+    const state = stateOf(`[one]\n\n${FAR}`)
+    const { length } = syntaxTree(state)
+    hiddenMarks(state, [{ from: 0, to: 100 }], byStart)
+    expect(syntaxTree(state).length).toBe(length)
   })
+
+  it.each([
+    ['a fence of them', '```\n' + '[a]: x\n'.repeat(150_000) + '```\n'],
+    ['as many fences', '```\n[a]: x\n```\n\n'.repeat(60_000)],
+    ['as many other definitions', Array.from({ length: 40_000 }, (_, n) => `[label ${n}]: u`).join('\n')],
+  ])('costs little on each key with %s below', (_, below) => {
+    let state = stateOf(`x [a] y\n\n${below}`)
+    const took: number[] = []
+    for (let n = 0; n < 15; n++) {
+      state = state.update({ changes: { from: 1, insert: 'x' } }).state
+      ensureSyntaxTree(state, 100, 1000)
+      const from = performance.now()
+      const links = hiddenMarks(state, [{ from: 0, to: 100 }], byStart).filter(({ marks }) => marks.some(mark => mark.kind === 'mark' && mark.style === 'link' && mark.from < 30))
+      took.push(performance.now() - from)
+      expect(links).toEqual([])
+    }
+    expect(took.sort((a, b) => a - b)[7]).toBeLessThan(5)
+  }, 20_000)
 
   it.each([
     ['a target of nothing', '[one]()', 'one', ['[one]()']],
