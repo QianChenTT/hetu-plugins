@@ -2,6 +2,7 @@ import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { FrameLines } from '../../shared/frame-lines.ts'
 import { Current } from './current.ts'
 import { isSpelling, LinkIndex, NOTE } from './links.ts'
+import { Marks } from './marks.ts'
 import type { Line } from './protocol.ts'
 import { linesOf } from './view.ts'
 
@@ -53,6 +54,13 @@ async function start(ctx: PluginContext): Promise<void> {
     if (moved) draw()
   })
 
+  const marks = new Marks(ctx, index, current, threw)
+  // After the index changed
+  const changed = () => {
+    draw()
+    marks.redraw()
+  }
+
   // Reads the note again. One that is gone or no longer the plugin's to read leaves the index, one whose read failed
   // for a passing reason keeps what the index held
   async function refresh(path: string): Promise<void> {
@@ -93,6 +101,8 @@ async function start(ctx: PluginContext): Promise<void> {
   // A note closed is told only to a plugin that marked it, so the open notes are listed again when the view shows
   ctx.ui.on('view.shown', () => void current.refresh().then(draw).catch(threw))
 
+  // Before the current note's handlers, so nothing comes before the open a click asks
+  marks.start()
   current.start()
 
   // A path-less event names no note, so it waits for the resync that follows. A refused subscribe leaves the index as
@@ -104,9 +114,9 @@ async function start(ctx: PluginContext): Promise<void> {
     if (from !== null) current.moved(from, event.path)
     await refresh(event.path)
     if (from !== null) index.moved(from, event.path)
-    draw()
+    changed()
   }, {
-    onResync: () => void readAll(index.paths()).then(draw).catch(threw),
+    onResync: () => void readAll(index.paths()).then(changed).catch(threw),
   }))
 
   // After the subscribe, so a change made while it lists is heard
@@ -115,7 +125,7 @@ async function start(ctx: PluginContext): Promise<void> {
     await readAll(listed.filter(path => path.toLowerCase().endsWith(NOTE)))
     listing = false
     await current.refresh()
-    draw()
+    changed()
   })().catch(threw)
 }
 

@@ -1,3 +1,4 @@
+import { type ChangedRange, type Tree, TreeFragment } from '@lezer/common'
 import { type InlineContext, type MarkdownConfig, parser, Table, TaskList } from '@lezer/markdown'
 
 // A note's Markdown links as Lezer parses them, the parser hidden-marks and the editor read notes with: inline links,
@@ -94,16 +95,63 @@ function labelOf(text: string): string | null {
   return label === '' || label.startsWith('^') ? null : label
 }
 
+// A note's text after its frontmatter parsed, start where that is in the note
+export type Parsed = { readonly start: number, readonly body: string, readonly tree: Tree }
+// The last parse and the changes of the text since, listed as a ChangeSet of CodeMirror's lists them
+export type Before = {
+  readonly parsed: Parsed
+  readonly since: { iterChangedRanges(each: (fromA: number, toA: number, fromB: number, toB: number) => void): void }
+}
+
+// The blocks no change since before reached are taken from it as they were read
+export function parseNote(text: string, before?: Before): Parsed {
+  const start = FRONTMATTER.exec(text)?.[0].length ?? 0
+  const body = text.slice(start)
+  looked = 0
+  const tree = markdown.parse(body, before === undefined ? [] : keptOf(before, start))
+  paragraph = null
+  return { start, body, tree }
+}
+
+// None once a change reached the frontmatter or one came or went
+function keptOf({ parsed, since }: Before, start: number): readonly TreeFragment[] {
+  const changes: ChangedRange[] = []
+  since.iterChangedRanges((fromA, toA, fromB, toB) => void changes.push({ fromA: fromA - start, toA: toA - start, fromB: fromB - start, toB: toB - start }))
+  if (parsed.start !== start || changes.some(change => change.fromA < 0)) return []
+  return TreeFragment.applyChanges(TreeFragment.addTree(parsed.tree), changes)
+}
+
+type Range = { readonly from: number, readonly to: number }
+// An inline link, [text](target): where it is, where its text is and what it names
+export type Inline = { readonly link: Range, readonly text: Range, readonly target: string }
+
+// The inline links with a text that reach into from..to, in the order written, none of them inside an image
+export function inlineLinks({ start, body, tree }: Parsed, from: number, to: number): Inline[] {
+  const found: Inline[] = []
+  tree.iterate({
+    from: Math.max(0, from - start),
+    to: to - start,
+    enter({ name, node }) {
+      if (name === 'Image') return false
+      const url = name === 'Link' ? node.getChild('URL') : null
+      if (url === null) return
+      const [open, close] = node.getChildren('LinkMark')
+      const target = pathOf(body.slice(url.from, url.to))
+      if (target === null || body.slice(open!.to, close!.from).trim() === '') return
+      found.push({ link: { from: start + node.from, to: start + node.to }, text: { from: start + open!.to, to: start + close!.from }, target })
+    },
+  })
+  return found
+}
+
 // The Markdown links of text in the order written, with what each names
 export function markdownLinks(text: string): Found[] {
   // Every link has one of these, so most notes need no parse
   if (!text.includes('](') && !text.includes(']:')) return []
-  const start = FRONTMATTER.exec(text)?.[0].length ?? 0
-  const body = text.slice(start)
+  const { start, body, tree } = parseNote(text)
   const named: { at: number, destination: string | null, label: string | null }[] = []
   const defined = new Map<string, string>()
-  looked = 0
-  markdown.parse(body).iterate({
+  tree.iterate({
     enter({ name, node }) {
       if (name !== 'Link' && name !== 'Image' && name !== 'LinkReference') return
       const written = (child: { from: number, to: number } | null) => (child === null ? null : body.slice(child.from, child.to))
@@ -121,7 +169,6 @@ export function markdownLinks(text: string): Found[] {
       named.push({ at: start + node.from, destination, label })
     },
   })
-  paragraph = null
   const found: Found[] = []
   for (const { at, destination, label } of named) {
     const to = destination ?? (label === null ? undefined : defined.get(label))

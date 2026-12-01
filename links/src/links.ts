@@ -60,17 +60,18 @@ const isFile = (target: string) => !fold(target).endsWith(NOTE) && /\.(?=\d*[a-z
 type Link = { readonly kind: 'wiki' | 'markdown', readonly target: string }
 type Note = { readonly path: string, readonly links: readonly Link[] }
 
-// A note's wikilinks and Markdown links in the order written, up to the most kept. None of a note whose parse threw, which
-// is logged with nothing of the note's, so every other note is still read
-function linksOf(text: string): Link[] {
+// What reading a note of that length makes, or otherwise when its parse threw, which is logged with nothing of the note's,
+// so every other note is still read
+export function readOr<T>(otherwise: T, length: number, read: () => T): T {
   try {
-    return written(text)
+    return read()
   } catch (err) {
-    console.error(`links: the links of a note of ${text.length} characters could not be read, ${err instanceof Error ? err.name : 'a throw'}`)
-    return []
+    console.error(`links: the links of a note of ${length} characters could not be read, ${err instanceof Error ? err.name : 'a throw'}`)
+    return otherwise
   }
 }
 
+// A note's wikilinks and Markdown links in the order written, up to the most kept
 function written(text: string): Link[] {
   const wiki = wikilinks(text).map(found => ({ ...found, kind: 'wiki' as const }))
   const markdown = markdownLinks(text).map(found => ({ ...found, kind: 'markdown' as const }))
@@ -135,7 +136,7 @@ export class LinkIndex {
   set(path: string, text: string): void {
     const key = keyOf(path)
     if (!this.notes.has(key)) this.comes(key)
-    this.notes.set(key, { path, links: linksOf(text) })
+    this.notes.set(key, { path, links: readOr([], text.length, () => written(text)) })
     this.built = null
   }
 
@@ -154,6 +155,11 @@ export class LinkIndex {
   // the end of one, a bare name the note of that name nearest the top
   resolve(target: string): string | null {
     return this.build().resolve({ kind: 'wiki', target }, '')
+  }
+
+  // The note the target of a Markdown link in the note at from names, null for none
+  noteOf(target: string, from: string): string | null {
+    return this.build().resolve({ kind: 'markdown', target }, from)
   }
 
   // hetu moved the note at from to the path to, told once the index holds it there. Its old paths go along but for the

@@ -37,6 +37,11 @@ export class Current {
     return path === undefined ? null : { instance, path }
   }
 
+  // The path of an open note, null for one not known
+  pathOf(instance: string): string | null {
+    return this.paths.get(instance) ?? null
+  }
+
   // hetu moved the note at from to the path to. Its tab follows as hetu's editor follows it: not while another tab is
   // there already
   moved(from: string, to: string): void {
