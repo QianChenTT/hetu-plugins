@@ -1,3 +1,4 @@
+import { syntaxTree } from '@codemirror/language'
 import { EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
 import { noteParser, taskAt } from '../../hetu/core/frontend/editor/markdown.ts'
@@ -300,11 +301,10 @@ describe('a callout', () => {
     expect(hides(marksOf(text))).toEqual([{ kind: 'hide', from: 0, to, group: 'g0Blockquote', edge: 'open' }])
   })
 
-  // A [!type] that is no callout's is the link the parser reads it as, its brackets hidden as before
-  it('hides only the first line\'s marker, a later [!type] left a link', () => {
+  it('hides only the first line\'s marker, a later [!type] left text', () => {
     const marks = hides(marksOf('> a\n> [!note] b'))
     expect(marks).toContainEqual({ kind: 'hide', from: 4, to: 6, group: 'g0Blockquote', edge: 'open' })
-    expect(marks).toContainEqual({ kind: 'hide', from: 6, to: 7, group: 'g6Link', edge: 'open' })
+    expect(marks).toHaveLength(2)
   })
 
   it('hides the marker of a callout inside a quote in the inner quote\'s range', () => {
@@ -407,9 +407,9 @@ describe('a wikilink', () => {
 
   it.each([
     ['in inline code', '`[[a|b]]`', '[[a|b]]'],
-    ['with its first bracket escaped', '\\[[a]]', '[a]'],
-    ['of spaces', '[[ ]]', '[ ]'],
-    ['across lines', '[[a\nb]]', '[a\nb]'],
+    ['with its first bracket escaped', '\\[[a]]', '[[a]]'],
+    ['of spaces', '[[ ]]', '[[ ]]'],
+    ['across lines', '[[a\nb]]', '[[a\nb]]'],
   ])('is none %s', (_, text, visible) => {
     expect(marksOf(text).some(mark => mark.kind !== 'task' && mark.group?.endsWith('WikiLink'))).toBe(false)
     expect(drawn(text).visible).toBe(visible)
@@ -422,7 +422,80 @@ describe('a wikilink', () => {
   })
 
   it('leaves a link of brackets and a target as it was', () => {
-    expect(drawn('[a](u) [b]')).toEqual({ visible: 'a b', links: ['[a](u)', '[b]'] })
+    expect(drawn('[a](u) [b]\n\n[b]: u')).toEqual({ visible: 'a b\n\n[b] u', links: ['[a](u)', '[b]'] })
+  })
+})
+
+describe('text in brackets alone', () => {
+  it.each([
+    ['in a line', 'x [one] y'],
+    ['alone', '[one]'],
+    ['before a target not yet closed', '[one](to.md'],
+    ['before a space and a target', '[one] (to.md)'],
+    ['holding an address', '[ab https://x.example]'],
+    ['that reads as a task outside a list', '[x] done'],
+    ['after a list marker with no space after it', '- [x]'],
+    ['with a definition of another name', '[one]\n\n[two]: u'],
+  ])('is text with no definition: %s', (_, text) => {
+    expect(drawn(text).links).toEqual([])
+    expect(drawn(text).visible).toBe(text.replace(']: u', '] u'))
+  })
+
+  it('has what stands in it drawn all the same', () => {
+    expect(drawn('[one **two** `x`]')).toEqual({ visible: '[one two x]', links: [] })
+  })
+
+  it.each([
+    ['after it', '[one]\n\n[one]: u'],
+    ['before it', '[one]: u\n\n[one]'],
+    ['in another case, its spaces run together', '[one]\n\n[ ONE  ]: u'],
+    ['of two words', '[one two]\n\n[One\ttwo]: u'],
+    ['with its target on the next line', '[one]\n\n[one]:\n  u'],
+    ['under another', '[one]\n\n[two]: u\n[one]: u'],
+    ['in a quote', '[one]\n\n> [one]: u'],
+    ['in a list in a quote', '[one]\n\n> 1. [one]: u'],
+    ['holding an escape', '[o\\*ne]\n\n[o\\*ne]: u'],
+  ])('is a link with a definition %s', (_, text) => {
+    expect(drawn(text).links).toHaveLength(1)
+    expect(hides(marksOf(text)).filter(mark => mark.kind === 'hide' && mark.group?.endsWith('Link'))).toHaveLength(2)
+  })
+
+  it.each([
+    ['in a fence', '[one]\n\n```\n[one]: u\n```'],
+    ['in indented code', '[one]\n\n    [one]: u'],
+    ['in a paragraph', '[one]\n\ntext\n[one]: u'],
+    ['with no target', '[one]\n\n[one]:'],
+    ['with text after its target', '[one]\n\n[one]: u v'],
+    ['in frontmatter', '---\n\n[one]: u\n---\n[one]'],
+  ])('is text with what only looks like a definition %s', (_, text) => {
+    expect(drawn(text).links).toEqual([])
+  })
+
+  it('is a link by a definition past what is parsed', () => {
+    const text = `[one]\n\n${'word\n'.repeat(200_000)}\n[one]: u`
+    const state = stateOf(text)
+    const marks = hiddenMarks(state, [{ from: 0, to: 100 }], byStart).flatMap(element => element.marks)
+    expect(syntaxTree(state).length).toBeLessThan(state.doc.length)
+    expect(marks).toContainEqual({ kind: 'mark', from: 0, to: 5, style: 'link' })
+    const none = stateOf(text.replace(': u', ' u'))
+    expect(hiddenMarks(none, [{ from: 0, to: 100 }], byStart)).toEqual([])
+  })
+
+  it.each([
+    ['a target of nothing', '[one]()', 'one', ['[one]()']],
+    ['a reference with no definition', '[one][two]', 'one[two]', ['[one][two]']],
+    ['an empty reference', '[one][]', 'one[]', ['[one][]']],
+    ['an image', '![one](u)', 'one', []],
+    ['an image with no target', '![one]', 'one', []],
+    ['a wikilink', '[[one]]', 'one', ['[[one]]']],
+    ['an embed', '![[one.png]]', 'one.png', ['[one.png]']],
+    ['a footnote', 'x[^1]', 'x[^1]', []],
+  ])('leaves every other drawn as before: %s', (_, text, visible, links) => {
+    expect(drawn(text)).toEqual({ visible, links })
+  })
+
+  it('leaves a task as before', () => {
+    expect(marksOf('- [ ] a [b](u)').slice(0, 1)).toEqual([{ kind: 'task', from: 0, to: 6 }])
   })
 })
 
@@ -443,7 +516,7 @@ describe('a footnote', () => {
 
   it('keeps an image whose words start with ^ an image and other links links', () => {
     expect(drawn('![^a](u)').visible).toBe('^a')
-    expect(drawn('[^a b]').links).toEqual(['[^a b]'])
+    expect(drawn('[^a b](u)').links).toEqual(['[^a b](u)'])
     expect(drawn('[a]: u').visible).toBe('[a] u')
   })
 })
