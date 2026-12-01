@@ -12,12 +12,15 @@ A task, `- [ ] ` or `1. [x] `, has its place marked, from the list marker throug
 
 A callout, a quote whose first line starts `> [!type]` as Obsidian writes it, has its `[!type]`, its fold sign `-` or `+` and the spaces after them hidden in the same range as the quote marker, so the caret meets one marker. Its title stays visible and its lines are drawn as a quote. A callout with no title shows its type as the title, `[!warning]` as Warning, in a widget over its `[!type]`, the quote marker hidden apart, as Obsidian does. A callout is a quote in the settings: unticking quotes shows its markdown too
 
+Text in brackets alone, `[text]`, is drawn as text unless the note defines it somewhere, `[text]: target`. The definitions are found in the note's text in one pass, as the parse reaches no further than the range drawn, and where the parse has reached only one it reads as a definition counts
+
 A wikilink, `[[target]]` or `[[target|alias]]` on one line, shows its alias, or its target with none written, as a link. Its brackets are hidden, with an alias the target and the `|` too. A footnote's `[^id]`, its definition's included, is drawn as it is written and as no link
 
 The editor page keeps only the markdown language. A switches file from when hidden marks ran in the page and naming it in `off` is read with the id dropped
 
 - `hetu-plugin.json`: the manifest the plugins manager checks and the fake core grants
 - `src/standard/`: the markdown GitHub's written standard has, CommonMark, GFM and frontmatter
+- `src/standard/definitions.ts`: the definitions a link by its text alone needs
 - `src/additions/`: the rest, highlight, wikilinks, footnotes, callouts, heading anchors and the names of scripts and emoji
 - `src/syntax.ts`: what one piece of syntax brings, in either folder. No file holds both
 - `src/marks.ts`: both folders' marks, grouped by element, the elements the human chose to show and the cap

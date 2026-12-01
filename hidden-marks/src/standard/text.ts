@@ -1,7 +1,14 @@
+import type { SyntaxNode } from '@lezer/common'
 import { GFM } from '@lezer/markdown'
 import type { Syntax } from '../syntax.ts'
+import { defines } from './definitions.ts'
 
 // CommonMark's and GFM's marked text: emphasis, strong, strikethrough, code, links, images and escapes
+
+// Brackets in an image's text are left to the image, as in ![[embed]]
+const link = (node: SyntaxNode) => node.name === 'Link' && node.parent?.name !== 'Image'
+// Text in brackets with no target or label after it, which is a link only by a definition
+const bare = (node: SyntaxNode) => link(node) && node.getChild('LinkLabel') === null && node.getChildren('LinkMark').length === 2
 
 export const text: Syntax = {
   // All of GFM, its blocks included
@@ -9,6 +16,7 @@ export const text: Syntax = {
   styles: { Emphasis: 'em', StrongEmphasis: 'strong', Strikethrough: 'strike', InlineCode: 'code', Link: 'link' },
   markers: ['EmphasisMark', 'StrikethroughMark', 'LinkMark', 'LinkTitle', 'CodeMark'],
   kinds: { StrongEmphasis: 'bold', Emphasis: 'italic', Strikethrough: 'strike', InlineCode: 'code', Link: 'link', Image: 'link' },
+  plain: (node, page) => bare(node) && !defines(node, page.doc, page.text(node.from + 1, node.to - 1)),
   draws(node, page) {
     const parent = node.parent ?? node
     if (node.name === 'URL' && (parent.name === 'Link' || parent.name === 'Image')) page.hide(parent, node.from, node.to, 'close')
