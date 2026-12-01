@@ -4,7 +4,7 @@ import { type FakeCore, fakeCore, type FakeCoreOptions, FakeDrawer } from '@hetu
 import { MarkdownParser } from '@lezer/markdown'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import hiddenMarks from '../../hidden-marks/src/worker.ts'
-import { MARGIN, MAX_MARKS } from '../src/marks.ts'
+import { MARGIN, MAX_LENGTH, MAX_MARKS } from '../src/marks.ts'
 import links from '../src/worker.ts'
 
 const root = path.join(import.meta.dirname, '..')
@@ -13,7 +13,8 @@ const cores: FakeCore[] = []
 
 afterEach(async () => {
   vi.restoreAllMocks()
-  for (const made of cores.splice(0)) await made.close()
+  // Stopped first, so no pass still due runs in the next test
+  for (const made of cores.splice(0)) await made.stop().then(() => made.close())
 })
 
 async function started(notes: Record<string, string>, options: Partial<FakeCoreOptions> = {}): Promise<{ fake: FakeCore, drawer: FakeDrawer }> {
@@ -375,12 +376,16 @@ describe('a large or crafted note', () => {
     const parses = vi.spyOn(MarkdownParser.prototype, 'createParse')
     const before = count(drawer, 'editor.decorate')
     for (let at = 0; at < 200; at++) drawer.type(note, { from: 100, insert: 'w' })
+    // A slow first parse puts the next pass off
+    await until(() => parses.mock.calls.some(([input]) => input.length > 100_000), 10_000)
     await tick(500)
-    const passes = parses.mock.calls.filter(([input]) => input.length > 100_000).length
-    expect(passes).toBeGreaterThan(0)
-    expect(passes).toBeLessThanOrEqual(3)
+    const passes = parses.mock.calls.filter(([input]) => input.length > 100_000)
+    expect(passes.length).toBeGreaterThan(0)
+    expect(passes.length).toBeLessThanOrEqual(3)
+    // Each starts from the last, so the blocks no key reached aren't read again
+    for (const [, fragments] of passes) expect(fragments.length).toBeGreaterThan(0)
     expect(count(drawer, 'editor.decorate')).toBe(before)
-  })
+  }, 20_000)
 
   it(`has the ${MAX_MARKS} links nearest the range drawn marked`, async () => {
     const { drawer } = await started(NOTES)
@@ -393,6 +398,16 @@ describe('a large or crafted note', () => {
     expect(Math.floor((paragraph.length * 2 - froms[0]!) / 7)).toBe(250)
     expect(Math.floor((froms.at(-1)! - paragraph.length * 7) / 7)).toBe(249)
     expect(count(drawer, 'editor.decorate')).toBe(1)
+  })
+
+  it(`past ${MAX_LENGTH} characters gets no mark and no parse until it is shorter`, async () => {
+    const parses = vi.spyOn(MarkdownParser.prototype, 'createParse')
+    const { drawer } = await started(NOTES)
+    const note = drawer.openNote('in/n.md', `[one](a.md)\n\n${'w'.repeat(MAX_LENGTH - 12)}`, { from: 0, to: 100 })
+    await becomes(() => drawer.marks.get(`${note} links`), [])
+    expect(parses.mock.calls.filter(([input]) => input.length > MAX_LENGTH / 2)).toEqual([])
+    drawer.type(note, { from: 100, to: 101 })
+    await becomes(() => texts(drawer, note), ['one'])
   })
 
   it('whose parse throws gets no mark, is logged by its length alone and leaves the next note its own', async () => {
@@ -471,6 +486,34 @@ describe('what links may not read', () => {
     await tick(PASSED)
     expect(texts(drawer, hidden)).toEqual([])
     expect(count(drawer, 'editor.read')).toBe(1)
+  })
+
+  it('is neither read nor parsed while ui.decoration is withdrawn and marked again once a decorate is taken', async () => {
+    const { drawer } = await started(NOTES)
+    const note = drawer.openNote('in/n.md', '[one](a.md)')
+    await becomes(() => texts(drawer, note), ['one'])
+    const held = drawer as unknown as { granted: { type: string }[] }
+    const all = held.granted
+    held.granted = all.filter(item => item.type !== 'ui.decoration')
+    const before = count(drawer, 'editor.decorate')
+    drawer.type(note, { from: 0, insert: '[two](a.md) ' })
+    await until(() => count(drawer, 'editor.decorate') > before)
+    // The drawer takes the marks back
+    drawer.marks.clear()
+    const reads = count(drawer, 'editor.read')
+    const parses = vi.spyOn(MarkdownParser.prototype, 'createParse')
+    for (let at = 0; at < 25; at++) {
+      drawer.type(note, { from: 0, insert: '[x](a.md) ' })
+      await tick(60)
+    }
+    expect(count(drawer, 'editor.read')).toBe(reads)
+    expect(parses.mock.calls.map(([input]) => input.length)).toEqual([])
+    expect(count(drawer, 'editor.decorate') - before).toBeLessThanOrEqual(3)
+    held.granted = all
+    drawer.type(note, { from: 0, insert: 'w' })
+    await becomes(() => texts(drawer, note), [...Array<string>(25).fill('x'), 'two', 'one'], 4000)
+    drawer.clickLink(note, idOf(drawer, note, 'one'))
+    await becomes(() => front(drawer), 'in a')
   })
 
   it('gets no call again after a read or a decorate refused', async () => {
