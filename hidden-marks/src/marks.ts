@@ -50,11 +50,11 @@ function markersEnd(node: SyntaxNode): number {
 }
 
 // The elements in the ranges given, each element's hidden markers in the group groupOf names. An element of a kind in
-// shown keeps its style and hides nothing. So does one that may wait when waitsFor says so, told where the markers right
-// after it end
+// shown keeps its style and hides nothing. So does one that may wait while waits says so, told where the markers right
+// after it end. late is told when what it needs is not parsed yet, so a later call may hide more
 export function hiddenMarks(
   state: EditorState, ranges: readonly { from: number, to: number }[], groupOf: (element: Named) => string, shown: ReadonlySet<ElementKind> = new Set(),
-  waitsFor: (element: Named, end: number) => boolean = () => false,
+  waits: (element: Named, end: number) => boolean = () => false, late: () => void = () => {},
 ): Element[] {
   const elements = new Map<string, Element>()
   const groups = new Map<string, string>()
@@ -64,9 +64,17 @@ export function hiddenMarks(
     if (element === undefined) elements.set(key, element = { from: node.from, to: node.to, marks: [] })
     return element
   }
+  // Whether a parse past the ranges ran out of time, when no more is tried
+  let overdue = false
   const page: Page = {
     doc: state.doc,
     text: (from, to) => state.doc.sliceString(from, to),
+    parsed(to) {
+      const tree = overdue ? null : ensureSyntaxTree(state, to, PARSE_MS)
+      overdue ||= tree === null
+      if (tree === null) late()
+      return tree
+    },
     showing: owner => shown.has(kindOf[owner.name] as ElementKind),
     group(owner) {
       const key = `${owner.name} ${owner.from}`
@@ -76,14 +84,14 @@ export function hiddenMarks(
     },
     add: (node, mark) => void elementOf(node).marks.push(mark),
     hide(owner, from, to, edge) {
-      if (to <= from || page.showing(owner) || plain(owner) || waits(owner)) return
+      if (to <= from || page.showing(owner) || plain(owner) || waiting(owner)) return
       const group = page.group(owner)
       page.add(owner, edge === undefined ? { kind: 'hide', from, to, group } : { kind: 'hide', from, to, group, edge })
     },
     line: (owner, at, style) => page.add(owner, { kind: 'line', from: state.doc.lineAt(at).from, style, group: page.group(owner) }),
   }
   const plain = (node: SyntaxNode) => syntaxes.some(syntax => syntax.plain?.(node, page))
-  const waits = (node: SyntaxNode) => syntaxes.some(syntax => syntax.waits?.(node)) && waitsFor({ name: node.name, from: node.from, to: node.to }, markersEnd(node))
+  const waiting = (node: SyntaxNode) => syntaxes.some(syntax => syntax.waits?.(node)) && waits({ name: node.name, from: node.from, to: node.to }, markersEnd(node))
   const end = ranges.reduce((most, range) => Math.max(most, range.to), 0)
   const tree = ensureSyntaxTree(state, end, PARSE_MS) ?? syntaxTree(state)
   const frontmatter = frontmatterEnd(state.doc)

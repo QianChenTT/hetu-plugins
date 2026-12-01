@@ -8,7 +8,7 @@ import { defines } from './definitions.ts'
 // Brackets in an image's text are left to the image, as in ![[embed]]
 const link = (node: SyntaxNode) => node.name === 'Link' && node.parent?.name !== 'Image'
 // Text in brackets with no target or label after it, which is a link only by a definition
-const bare = (node: SyntaxNode) => link(node) && node.getChild('LinkLabel') === null && node.getChildren('LinkMark').length === 2
+const bareReference = (node: SyntaxNode) => link(node) && node.getChild('LinkLabel') === null && node.getChildren('LinkMark').length === 2
 
 export const text: Syntax = {
   // All of GFM, its blocks included
@@ -16,7 +16,7 @@ export const text: Syntax = {
   styles: { Emphasis: 'em', StrongEmphasis: 'strong', Strikethrough: 'strike', InlineCode: 'code', Link: 'link' },
   markers: ['EmphasisMark', 'StrikethroughMark', 'LinkMark', 'LinkTitle', 'CodeMark'],
   kinds: { StrongEmphasis: 'bold', Emphasis: 'italic', Strikethrough: 'strike', InlineCode: 'code', Link: 'link', Image: 'link' },
-  plain: (node, page) => bare(node) && !defines(node, page.doc, page.text(node.from + 1, node.to - 1)),
+  plain: (node, page) => bareReference(node) && !defines(page, page.text(node.from + 1, node.to - 1)),
   // hetu rests the caret before hidden text, so text typed after a link would land in it
   waits: node => link(node) && node.lastChild?.name === 'LinkMark',
   draws(node, page) {

@@ -1,5 +1,5 @@
 import type { Text } from '@codemirror/state'
-import type { SyntaxNode } from '@lezer/common'
+import type { SyntaxNode, Tree } from '@lezer/common'
 import type { MarkdownExtension } from '@lezer/markdown'
 import type { EditorClient } from '@hetu/sdk'
 
@@ -18,6 +18,8 @@ export type Element = { from: number, to: number, marks: Mark[] }
 export type Page = {
   readonly doc: Text
   text(from: number, to: number): string
+  // The parse up to a place past the range drawn, null while it has not reached it
+  parsed(to: number): Tree | null
   // Whether the human chose to show the markdown of elements of owner's kind
   showing(owner: SyntaxNode): boolean
   // The group of owner's hidden markers, line styles and bullet

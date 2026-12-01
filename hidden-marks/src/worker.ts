@@ -29,6 +29,8 @@ type Range = { from: number, to: number }
 // the human types inside the element or above it. After a read again the starts may be off, so the name goes to the
 // element that reads the same: its node, its length and its start's characters
 type Kept = { name: string, from: number, to: number, sign: string, group: string }
+// An element that waits: its span and where the markers right after it end
+type Waiting = { name: string, from: number, to: number, end: number }
 type Note = {
   // Null until a read lands. A read out holds the changes heard meanwhile up to MAX_HEARD and lost says some were
   // dropped
@@ -39,9 +41,13 @@ type Note = {
   lost: boolean
   viewport: Range
   groups: Kept[]
-  // Where the last change ends, as the caret does after a key, and whether it only put text in. Null for one in several
-  // places or inside an element already hidden
-  typed: { at: number, put: boolean } | null
+  // Where each change since the last pass ends, as the caret does after a key, and whether it only put text in. None for
+  // one in several places
+  changed: { at: number, put: boolean }[]
+  // The elements whose markers stay shown while the caret is in them or right after, where hiding them would move it.
+  // Whether the caret is still there is asked after each pass, since no event says it moved
+  waiting: Waiting[]
+  asking: boolean
   reread: boolean
   named: number
   drawing: boolean
@@ -59,7 +65,7 @@ export default definePlugin({
 
     const fresh = (instance: string, viewport: Range = { from: 0, to: 0 }): Note => {
       const note: Note = {
-        state: null, version: 0, reading: false, heard: [], lost: false, viewport, groups: [], typed: null, reread: false, named: 0, drawing: false, again: false,
+        state: null, version: 0, reading: false, heard: [], lost: false, viewport, groups: [], changed: [], waiting: [], asking: false, reread: false, named: 0, drawing: false, again: false,
       }
       notes.set(instance, note)
       void read(instance, note)
@@ -76,10 +82,13 @@ export default definePlugin({
       } catch {
         return null
       }
-      note.groups = note.groups.map(kept => ({ ...kept, from: set.mapPos(kept.from, 1), to: set.mapPos(kept.to, -1) }))
+      const moved = <T extends Range>(one: T): T => ({ ...one, from: set.mapPos(one.from, 1), to: set.mapPos(one.to, -1) })
+      note.groups = note.groups.map(moved)
+      note.waiting = note.waiting.map(one => ({ ...moved(one), end: set.mapPos(one.end, -1) }))
+      note.changed = note.changed.map(one => ({ ...one, at: set.mapPos(one.at, -1) }))
       const ends: { at: number, put: boolean }[] = []
       set.iterChangedRanges((fromA, toA, _fromB, toB) => void ends.push({ at: toB, put: fromA === toA }))
-      note.typed = ends.length === 1 ? ends[0]! : null
+      if (ends.length === 1) note.changed.push(ends[0]!)
       return set
     }
 
@@ -87,7 +96,7 @@ export default definePlugin({
     // reads again
     const read = async (instance: string, note: Note) => {
       note.reread ||= note.state !== null
-      Object.assign(note, { state: null, reading: true, heard: [], lost: false, typed: null })
+      Object.assign(note, { state: null, reading: true, heard: [], lost: false, changed: [], waiting: [] })
       const got = await ctx.try(ctx.editor.read(instance))
       if (notes.get(instance) !== note) return
       note.reading = false
@@ -95,6 +104,8 @@ export default definePlugin({
       if (note.lost) return void read(instance, note)
       note.state = EditorState.create({ doc: got.value.text, extensions: [markdownSupport()] })
       note.version = got.value.version
+      // What changed unheard is not known, so the caret stands for where
+      if (note.reread) note.changed = got.value.selection.map(({ head }) => ({ at: head, put: true }))
       const heard = note.heard
       note.heard = []
       for (const { version, changes } of heard) if (!step(instance, note, version, changes)) return
@@ -134,22 +145,29 @@ export default definePlugin({
         known.set(key, [...known.get(key) ?? [], kept.group])
       }
       note.reread = false
-      // An element the human types waits while the caret is in it or after it, so hiding it moves no caret. One hidden
-      // before a change in it stays hidden
-      const waits = (named: Named, end: number) => {
-        if (note.typed === null || note.typed.at <= named.from || note.typed.at > end) return false
-        if (note.typed.put && note.typed.at >= named.to) return true
-        if (!note.groups.some(kept => kept.name === named.name && kept.from === named.from && kept.to === named.to)) return true
-        note.typed = null
-        return false
-      }
+      // An element waits from a change that ends in it or right after it. One hidden before a change in it stays hidden
+      const same = (named: Named) => (one: Named) => one.name === named.name && one.from === named.from && one.to === named.to
+      const hidden = (named: Named) => note.groups.some(kept => (reread ? kept.name === named.name && kept.sign === signOf(named) : same(named)(kept)))
+      const waits = (named: Named, end: number) => note.waiting.some(same(named))
+        || note.changed.some(({ at, put }) => at > named.from && at <= end && (at >= named.to ? put : !hidden(named)))
+      const waiting = new Map<number, Waiting>()
       const groups: Kept[] = []
       const elements = hiddenMarks(state, [range], named => {
         const sign = signOf(named)
         const group = known.get(keyOf(named.name, named.from, sign))?.shift() ?? `g${++note.named}`
         groups.push({ ...named, sign, group })
         return group
-      }, shown, waits)
+      }, shown, (named, end) => {
+        const wait = waits(named, end)
+        if (wait) waiting.set(named.from, { ...named, end })
+        return wait
+      }, () => {
+        note.again = true
+      })
+      // One past the range marked waits on
+      note.waiting = [...waiting.values(), ...note.waiting.filter(one => one.to < range.from || one.from > range.to)]
+      note.changed = []
+      void ask(instance, note)
       note.groups = groups
       // Text not parsed yet is marked on a later pass
       note.again ||= !syntaxTreeAvailable(state, range.to)
@@ -163,6 +181,20 @@ export default definePlugin({
           setTimeout(() => draw(instance, note), 0)
         }
       })
+    }
+
+    // Whether the caret is still at the elements that wait, those it left marked as any other. A read ahead of the copy is
+    // asked again by the pass after its change
+    const ask = async (instance: string, note: Note) => {
+      if (note.asking || note.waiting.length === 0) return
+      note.asking = true
+      const got = await ctx.try(ctx.editor.read(instance))
+      note.asking = false
+      if (!got.ok || got.value.version !== note.version || notes.get(instance) !== note || note.state === null) return
+      const held = note.waiting.filter(one => got.value.selection.some(({ head }) => head > one.from && head <= one.end))
+      if (held.length === note.waiting.length) return
+      note.waiting = held
+      draw(instance, note)
     }
 
     ctx.editor.on('opened', event => {
@@ -193,6 +225,7 @@ export default definePlugin({
     ctx.editor.on('command', event => {
       if (event.topic !== 'editor.command' || event.instance === null || !Object.hasOwn(formatKeys, event.command)) return
       const note = notes.get(event.instance)
+      if (note !== undefined) void ask(event.instance, note)
       const range = event.selection[0]
       if (note === undefined || note.state === null || note.version !== event.version || range === undefined) return
       const made = toggle(note.state, event.command as Format, range)
