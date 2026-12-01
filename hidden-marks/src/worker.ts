@@ -28,7 +28,7 @@ type Range = { from: number, to: number }
 // An element's group, kept by the node and where it starts and mapped through each change, so the name holds while
 // the human types inside the element or above it. After a read again the starts may be off, so the name goes to the
 // element that reads the same: its node, its length and its start's characters
-type Kept = { name: string, from: number, sign: string, group: string }
+type Kept = { name: string, from: number, to: number, sign: string, group: string }
 type Note = {
   // Null until a read lands. A read out holds the changes heard meanwhile up to MAX_HEARD and lost says some were
   // dropped
@@ -39,6 +39,9 @@ type Note = {
   lost: boolean
   viewport: Range
   groups: Kept[]
+  // Where the last change ends, as the caret does after a key, and whether it only put text in. Null for one in several
+  // places or inside an element already hidden
+  typed: { at: number, put: boolean } | null
   reread: boolean
   named: number
   drawing: boolean
@@ -56,7 +59,7 @@ export default definePlugin({
 
     const fresh = (instance: string, viewport: Range = { from: 0, to: 0 }): Note => {
       const note: Note = {
-        state: null, version: 0, reading: false, heard: [], lost: false, viewport, groups: [], reread: false, named: 0, drawing: false, again: false,
+        state: null, version: 0, reading: false, heard: [], lost: false, viewport, groups: [], typed: null, reread: false, named: 0, drawing: false, again: false,
       }
       notes.set(instance, note)
       void read(instance, note)
@@ -73,7 +76,10 @@ export default definePlugin({
       } catch {
         return null
       }
-      note.groups = note.groups.map(kept => ({ ...kept, from: set.mapPos(kept.from, 1) }))
+      note.groups = note.groups.map(kept => ({ ...kept, from: set.mapPos(kept.from, 1), to: set.mapPos(kept.to, -1) }))
+      const ends: { at: number, put: boolean }[] = []
+      set.iterChangedRanges((fromA, toA, _fromB, toB) => void ends.push({ at: toB, put: fromA === toA }))
+      note.typed = ends.length === 1 ? ends[0]! : null
       return set
     }
 
@@ -81,7 +87,7 @@ export default definePlugin({
     // reads again
     const read = async (instance: string, note: Note) => {
       note.reread ||= note.state !== null
-      Object.assign(note, { state: null, reading: true, heard: [], lost: false })
+      Object.assign(note, { state: null, reading: true, heard: [], lost: false, typed: null })
       const got = await ctx.try(ctx.editor.read(instance))
       if (notes.get(instance) !== note) return
       note.reading = false
@@ -128,13 +134,22 @@ export default definePlugin({
         known.set(key, [...known.get(key) ?? [], kept.group])
       }
       note.reread = false
+      // An element the human types waits while the caret is in it or after it, so hiding it moves no caret. One hidden
+      // before a change in it stays hidden
+      const waits = (named: Named, end: number) => {
+        if (note.typed === null || note.typed.at <= named.from || note.typed.at > end) return false
+        if (note.typed.put && note.typed.at >= named.to) return true
+        if (!note.groups.some(kept => kept.name === named.name && kept.from === named.from && kept.to === named.to)) return true
+        note.typed = null
+        return false
+      }
       const groups: Kept[] = []
       const elements = hiddenMarks(state, [range], named => {
         const sign = signOf(named)
         const group = known.get(keyOf(named.name, named.from, sign))?.shift() ?? `g${++note.named}`
-        groups.push({ name: named.name, from: named.from, sign, group })
+        groups.push({ ...named, sign, group })
         return group
-      }, shown)
+      }, shown, waits)
       note.groups = groups
       // Text not parsed yet is marked on a later pass
       note.again ||= !syntaxTreeAvailable(state, range.to)

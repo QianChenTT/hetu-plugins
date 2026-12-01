@@ -17,6 +17,8 @@ export const text: Syntax = {
   markers: ['EmphasisMark', 'StrikethroughMark', 'LinkMark', 'LinkTitle', 'CodeMark'],
   kinds: { StrongEmphasis: 'bold', Emphasis: 'italic', Strikethrough: 'strike', InlineCode: 'code', Link: 'link', Image: 'link' },
   plain: (node, page) => bare(node) && !defines(node, page.doc, page.text(node.from + 1, node.to - 1)),
+  // hetu rests the caret before hidden text, so text typed after a link would land in it
+  waits: node => link(node) && node.lastChild?.name === 'LinkMark',
   draws(node, page) {
     const parent = node.parent ?? node
     if (node.name === 'URL' && (parent.name === 'Link' || parent.name === 'Image')) page.hide(parent, node.from, node.to, 'close')
