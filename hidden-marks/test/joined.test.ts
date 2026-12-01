@@ -1,13 +1,16 @@
 import path from 'node:path'
-import { ChangeSet, EditorState, type TransactionSpec } from '@codemirror/state'
+import { ChangeSet, EditorState, type Transaction, type TransactionSpec } from '@codemirror/state'
 import type { DecorationSet } from '@codemirror/view'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Mark } from '../../hetu/core/api/editor.ts'
 import { pluginMarks, revealClick, setMarks } from '../../hetu/core/frontend/editor/editor.ts'
 import { markdownSupport } from '../../hetu/core/frontend/editor/markdown.ts'
 import { hiddenRules, move, placeCaret, remove, settle, typedAt } from '../../hetu/core/frontend/editor/hidden-rules.ts'
+import { history, redo, undo } from '../../hetu/node_modules/@codemirror/commands/dist/index.js'
+import { mapThrough } from '../../hetu/core/frontend/editor/versions.ts'
 import type { Editor } from '../../hetu/core/sdk/editor.ts'
 import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
+import { inlineLinks, parseNote } from '../../links/src/markdown.ts'
 import hiddenMarks from '../src/worker.ts'
 
 // The ten answers of 2026-11-09 against the real hidden-marks plugin: its worker runs on the fake core, its marks go
@@ -74,11 +77,15 @@ class Note {
   version = 0
   readonly drawer: Watched
   readonly instance: string
+  // Whether the links plugin marks the note's links too
+  readonly linked: boolean
 
-  constructor(drawer: Watched, instance: string, text: string) {
+  constructor(drawer: Watched, instance: string, text: string, linked: boolean) {
     this.drawer = drawer
     this.instance = instance
-    this.state = EditorState.create({ doc: text, extensions: [markdownSupport(), pluginMarks, hiddenRules] })
+    this.linked = linked
+    // Each key its own step of undo
+    this.state = EditorState.create({ doc: text, extensions: [history({ newGroupDelay: 0 }), markdownSupport(), pluginMarks, hiddenRules] })
   }
 
   get head(): number {
@@ -101,7 +108,16 @@ class Note {
       await tick(10)
       quiet = this.edits() || this.drawer.versions.get(key) !== this.version ? 0 : quiet + 1
     }
-    this.state = settled(this.state.update({ effects: setMarks.of({ owner: OWNER, set: 'marks', marks: this.marks }) }).state)
+    this.draw(this.marks)
+  }
+
+  private draw(marks: Mark[]): void {
+    const effects = [setMarks.of({ owner: OWNER, set: 'marks', marks })]
+    if (this.linked) {
+      const links = inlineLinks(parseNote(this.text), 0, this.text.length).map(({ text: { from, to } }, n): Mark => ({ kind: 'link', from, to, id: `l${n}` }))
+      effects.push(setMarks.of({ owner: 'links', set: 'links', marks: links }))
+    }
+    this.state = settled(this.state.update({ effects }).state)
   }
 
   // A change the drawer told past this state's version is the plugin's edit
@@ -121,7 +137,10 @@ class Note {
 
   // A human change: the state updated and settled, the fake drawer told
   private human(spec: TransactionSpec): void {
-    const tr = this.state.update(spec)
+    this.apply(this.state.update(spec))
+  }
+
+  private apply(tr: Transaction): void {
     this.state = settled(tr.state)
     if (!tr.docChanged) return
     this.drawer.type(this.instance, tr.changes)
@@ -162,6 +181,45 @@ class Note {
     }
   }
 
+  // Text typed at the caret a key at a time, the plugin's marks in after each
+  async keys(text: string): Promise<void> {
+    for (const char of text) {
+      const pos = typedAt(this.state, sets(this.state), this.head, this.head) ?? this.head
+      this.human({ changes: { from: pos, insert: char }, selection: { anchor: pos + 1 }, userEvent: 'input.type' })
+      await until(() => this.drawer.versions.get(`${this.instance} marks`) === this.version)
+      this.draw(this.marks)
+    }
+  }
+
+  // Text typed at the caret with the plugin's marks each late keys behind, or none of them before the last key for null
+  async typeFast(text: string, late: number | null): Promise<void> {
+    const behind: { marks: Mark[], changes: ChangeSet[] }[] = []
+    for (const char of text) {
+      const pos = typedAt(this.state, sets(this.state), this.head, this.head) ?? this.head
+      const spec = { changes: { from: pos, insert: char }, selection: { anchor: pos + 1 }, userEvent: 'input.type' }
+      const { changes } = this.state.update(spec)
+      for (const one of behind) one.changes.push(changes)
+      this.human(spec)
+      if (late === null) continue
+      const key = `${this.instance} marks`
+      await until(() => this.drawer.versions.get(key) === this.version)
+      await tick()
+      behind.push({ marks: this.marks, changes: [] })
+      const ready = behind.length > late ? behind.shift() : undefined
+      if (ready !== undefined) this.draw(ready.changes.reduce((marks, one) => mapThrough(marks, one), ready.marks))
+    }
+    await this.answered()
+  }
+
+  async undo(command: typeof undo): Promise<void> {
+    command({ state: this.state, dispatch: tr => this.apply(tr) })
+    await this.answered()
+  }
+
+  paste(text: string): void {
+    this.human({ changes: { from: this.head, insert: text }, selection: { anchor: this.head + text.length }, userEvent: 'input.paste' })
+  }
+
   // A format key: the human's press sent with the selection, then the plugin's edit back
   async format(command: string): Promise<void> {
     const { anchor, head } = this.state.selection.main
@@ -198,12 +256,12 @@ class Note {
   }
 }
 
-async function opened(text: string): Promise<Note> {
+async function opened(text: string, linked = false): Promise<Note> {
   const drawer = new Watched()
   const core = fakeCore({ manifest, drawer })
   cores.push(core)
   expect(await core.start(hiddenMarks)).toEqual({ state: 'ready' })
-  const note = new Note(drawer, drawer.openNote('notes/a.md', text), text)
+  const note = new Note(drawer, drawer.openNote('notes/a.md', text), text, linked)
   await until(() => drawer.marks.has(`${note.instance} marks`))
   await note.answered()
   return note
@@ -211,6 +269,7 @@ async function opened(text: string): Promise<Note> {
 
 const right = (state: EditorState, given: DecorationSet[]) => move(state, given, true, false)
 const shiftRight = (state: EditorState, given: DecorationSet[]) => move(state, given, true, true)
+const left = (state: EditorState, given: DecorationSet[]) => move(state, given, false, false)
 const backspace = (state: EditorState, given: DecorationSet[]) => remove(state, given, false)
 
 // x **bold** y: the markers at 2-4 and 8-10, the word at 4-8
@@ -526,5 +585,248 @@ describe('a callout with no title', () => {
     await note.type(' T')
     expect(note.text).toBe('> [!note] T\n> body')
     expect(note.visible).toBe('T\nbody')
+  })
+})
+
+// Answer 4 for links, D-859: a link typed by hand ends as it was typed and the text after it lands past it
+describe('a link typed by hand', () => {
+  const REFERENCE = '\n\n[two]: u'
+  const LINKS = ['[one](to.md)', '[one](to.md "t")', '[one]( <a b> )', '[one]()', '[two]', '[one][two]', '[two](to.md)']
+  const PLACES: [string, string, string][] = [
+    ['in the middle of a line', 'x ', ' y'],
+    ['inside a word', 'x', 'y'],
+    ["at a line's start", '', ' y'],
+    ["at a line's end", 'x ', ''],
+    ['alone on a line', '', ''],
+    ['in a list', '- ', ''],
+    ['in a numbered list', '1. ', ''],
+    ['in a task', '- [ ] ', ''],
+    ['in a quote', '> ', ''],
+    ['in a quoted list', '> - ', ' y'],
+    ['in a heading', '## ', ''],
+    ['in a heading after text', '# x ', ' y'],
+    ['in a table', '| a |\n|---|\n| ', ' |'],
+    ['in bold', '**x ', ' y**'],
+  ]
+
+  async function typedIn(before: string, after: string, links: string[], linked: boolean): Promise<void> {
+    for (const link of links) {
+      const note = await opened(before + after + REFERENCE, linked)
+      note.click(before.length)
+      for (const [at, char] of [...link + ' z'].entries()) {
+        await note.keys(char)
+        expect([note.text, note.head]).toEqual([before + (link + ' z').slice(0, at + 1) + after + REFERENCE, before.length + at + 1])
+      }
+      expect(note.drawer.requested).toEqual([])
+    }
+  }
+
+  it.each(PLACES)('is exactly what was typed at every key, the caret after it and so is the text after: %s', async (_place, before, after) => {
+    await typedIn(before, after, ['[one](to.md)', '[two]'], true)
+  }, 20_000)
+
+  it.each(LINKS)('is so however it is written and without its link mark: %s', async link => {
+    await typedIn('x ', ' y', [link], false)
+    await typedIn('x ', ' y', [link], true)
+  }, 20_000)
+
+  it.each([null, 1, 2, 3])('is the same typed fast, the marks %s keys late', async late => {
+    for (const link of LINKS) {
+      const note = await opened(`x  y${REFERENCE}`, true)
+      note.click(2)
+      await note.typeFast(`${link} z`, late)
+      expect([note.text, note.head]).toEqual([`x ${link} z y${REFERENCE}`, link.length + 4])
+    }
+  }, 20_000)
+
+  it('shows its markdown until the next key, which hides it', async () => {
+    const note = await opened('x ')
+    note.click(2)
+    await note.keys('[one](to.md)')
+    expect(note.visible).toBe('x [one](to.md)')
+    expect(note.styled('link')).toEqual(['[one](to.md)'])
+    await note.keys('.')
+    expect(note.visible).toBe('x one.')
+    expect(note.head).toBe(15)
+  })
+
+  it('shows no bracket hidden and no link before its target is whole', async () => {
+    const note = await opened('x ')
+    note.click(2)
+    for (const char of '[one](to.md') {
+      await note.keys(char)
+      expect(note.visible).toBe(note.text)
+      expect(note.styled('link')).toEqual([])
+    }
+  })
+
+  it('keeps the caret after it when bold around it is closed, whose run is then continued', async () => {
+    for (const marker of ['**', '*', '~~', '==']) {
+      const note = await opened('x ')
+      note.click(2)
+      await note.keys(`${marker}[one](to.md)${marker}`)
+      expect(note.text).toBe(`x ${marker}[one](to.md)${marker}`)
+      await note.keys('z')
+      expect(note.text).toBe(`x ${marker}[one](to.md)z${marker}`)
+      expect(note.visible).toBe('x onez')
+    }
+  })
+
+  it('is hidden by an Enter after it and by a change elsewhere', async () => {
+    const note = await opened('x \n\nrest')
+    note.click(2)
+    await note.keys('[one](to.md)\n')
+    expect(note.text).toBe('x [one](to.md)\n\n\nrest')
+    expect(note.visible).toBe('x one\n\n\nrest')
+    const other = await opened('x \n\nrest')
+    other.click(2)
+    await other.keys('[one](to.md)')
+    other.click(other.text.length)
+    await other.keys('!')
+    expect(other.visible).toBe('x one\n\nrest!')
+  })
+
+  it('keeps showing while its target is changed at once, until a key past it', async () => {
+    const note = await opened('x ')
+    note.click(2)
+    await note.keys('[one](to.md)')
+    for (let n = 0; n < 4; n++) await note.press(left)
+    await note.keys('2')
+    await note.keys('3')
+    expect([note.text, note.visible, note.head]).toEqual(['x [one](to23.md)', 'x [one](to23.md)', 12])
+    await note.press(backspace)
+    await note.press(backspace)
+    expect([note.text, note.visible, note.head]).toEqual(['x [one](to.md)', 'x [one](to.md)', 10])
+    note.click(14)
+    await note.keys('.')
+    expect([note.text, note.visible]).toEqual(['x [one](to.md).', 'x one.'])
+  })
+
+  it('stays hidden while its text is changed later', async () => {
+    const note = await opened('x [one](to.md) y')
+    note.click(5)
+    await note.keys('2')
+    expect([note.text, note.visible, note.head]).toEqual(['x [on2e](to.md) y', 'x on2e y', 6])
+    await note.press(backspace)
+    expect([note.text, note.visible, note.head]).toEqual(['x [one](to.md) y', 'x one y', 5])
+  })
+
+  it('is still hidden once scrolled out of the range marked and back after a change in its text', async () => {
+    const text = `x [one](to.md) y\n\n${'word '.repeat(2000)}`
+    const note = await opened(text)
+    note.drawer.viewport(note.instance, 0, 10)
+    note.click(5)
+    await note.keys('2')
+    const hidden = () => note.marks.some(mark => mark.kind === 'hide' && mark.from === 2)
+    expect(hidden()).toBe(true)
+    note.drawer.viewport(note.instance, text.length - 10, text.length)
+    await until(() => !hidden())
+    note.drawer.viewport(note.instance, 0, 10)
+    await until(() => note.marks.length > 0)
+    expect(hidden()).toBe(true)
+  })
+
+  it('goes one key at a time under Backspace as it was typed', async () => {
+    const note = await opened('x ', true)
+    note.click(2)
+    const link = '[one](to.md)'
+    await note.keys(link)
+    for (let length = link.length - 1; length >= 0; length--) {
+      await note.press(backspace)
+      expect([note.text, note.visible, note.head]).toEqual([`x ${link.slice(0, length)}`, `x ${link.slice(0, length)}`, 2 + length])
+    }
+  })
+
+  // The drawer rests the caret before hidden text, as in answer 4
+  it('loses only what is seen under Backspace once it is hidden', async () => {
+    const note = await opened('x ')
+    note.click(2)
+    await note.keys('[one](to.md) z')
+    const texts: string[] = []
+    for (let n = 0; n < 4; n++) {
+      await note.press(backspace)
+      texts.push(note.text)
+    }
+    expect(texts).toEqual(['x [one](to.md) ', 'x [one](to.md)', 'x [on](to.md)', 'x [o](to.md)'])
+  })
+
+  it('is undone and done again a key at a time, the text after it past it', async () => {
+    const note = await opened('x ', true)
+    note.click(2)
+    const typed = '[one](to.md)'
+    await note.keys(typed)
+    for (let length = typed.length - 1; length >= 0; length--) {
+      await note.undo(undo)
+      expect([note.text, note.head]).toEqual([`x ${typed.slice(0, length)}`, 2 + length])
+    }
+    for (let length = 1; length <= typed.length; length++) {
+      await note.undo(redo)
+      expect([note.text, note.head]).toEqual([`x ${typed.slice(0, length)}`, 2 + length])
+    }
+    await note.keys(' z')
+    expect(note.text).toBe('x [one](to.md) z')
+    for (let n = 0; n < 2 + typed.length; n++) await note.undo(undo)
+    expect(note.text).toBe('x ')
+  })
+
+  it('shows whole on an Alt+click and takes text typed at its end past it', async () => {
+    const note = await opened('x ', true)
+    note.click(2)
+    await note.keys('[one](to.md) z')
+    note.altClick(4)
+    expect([note.visible, note.head]).toEqual(['x [one](to.md) z', 4])
+    note.click(14)
+    await note.keys('!')
+    expect(note.text).toBe('x [one](to.md)! z')
+  })
+
+  it('has nothing to show on an Alt+click on brackets alone', async () => {
+    const note = await opened('x [one] y')
+    note.altClick(4)
+    expect([note.visible, note.head]).toEqual(['x [one] y', 4])
+    await note.keys('!')
+    expect(note.text).toBe('x [o!ne] y')
+  })
+
+  it('is hidden in a note opened with one and pasted text waits as typed text does', async () => {
+    const note = await opened('x [one](to.md)')
+    expect(note.visible).toBe('x one')
+    const other = await opened('x ')
+    other.click(2)
+    other.paste('[one](to.md)')
+    await other.answered()
+    expect(other.head).toBe(14)
+    await other.keys(' z')
+    expect(other.text).toBe('x [one](to.md) z')
+  })
+})
+
+// Every mark but a link keeps answer 4 and every other bracket its place
+describe('the marks beside links, typed by hand', () => {
+  it.each([
+    ['bold', '**b** z', '**b z**'],
+    ['italic', '*i* z', '*i z*'],
+    ['strikethrough', '~~s~~ z', '~~s z~~'],
+    ['inline code', '`c` z', '`c z`'],
+    ['highlight', '==h== z', '==h z=='],
+    ['a wikilink', '[[to]] z', '[[to z]]'],
+    ['an aliased wikilink', '[[to|a]] z', '[[to|a z]]'],
+    ['an image', '![a](u) z', '![a(u) z]'],
+    ['an embed', '![[to]] z', '![[to z]]'],
+    ['a footnote', 'x[^1] z', 'x[^1] z'],
+    ['a reference with no definition', '[a][b] z', '[a][b] z'],
+  ])('%s', async (_kind, typed, text) => {
+    const note = await opened('x ')
+    note.click(2)
+    await note.keys(typed)
+    expect(note.text).toBe(`x ${text}`)
+  })
+
+  it('a task, its box and an x box in a list', async () => {
+    for (const typed of ['- [ ] z', '- [x] z']) {
+      const note = await opened('')
+      await note.keys(typed)
+      expect(note.text).toBe(typed)
+    }
   })
 })
