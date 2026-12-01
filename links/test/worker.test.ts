@@ -86,7 +86,7 @@ const VAULT = {
 }
 
 describe("links' manifest", () => {
-  it('asks for a read of the notes, the one topic it follows and a view, and no write', async () => {
+  it('asks for a read of the notes, the topics it follows, a view and its marks, and no write', async () => {
     const declared = JSON.parse(await readFile(manifest, 'utf8')) as Record<string, unknown>
     expect(declared).toEqual({
       id: 'links',
@@ -100,6 +100,7 @@ describe("links' manifest", () => {
         { type: 'luoshu.read', paths: ['**'] },
         { type: 'events.subscribe', topics: ['luoshu.changed', 'luoshu.outside'] },
         { type: 'ui.view' },
+        { type: 'ui.decoration' },
       ],
     })
   })

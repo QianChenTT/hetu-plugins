@@ -1,7 +1,8 @@
+import { ChangeSet, Text } from '@codemirror/state'
 import { MarkdownParser } from '@lezer/markdown'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LinkIndex, MAX_LINKS, MAX_OLD, wikilinks as foundWikilinks } from '../src/links.ts'
-import { markdownLinks as foundLinks, MAX_BRACKETS } from '../src/markdown.ts'
+import { inlineLinks, markdownLinks as foundLinks, MAX_BRACKETS, parseNote } from '../src/markdown.ts'
 
 const wikilinks = (text: string) => foundWikilinks(text).map(link => link.target)
 const markdownLinks = (text: string) => foundLinks(text).map(link => link.target)
@@ -170,6 +171,48 @@ describe('Markdown links', () => {
       expect(found).toContain('z.md')
     }, 60_000)
   }
+})
+
+describe('the inline links of a note parsed again after changes', () => {
+  // Pieces that open, close or cut short what a later block is read as
+  const pieces = ['[a](a.md) ', '[b](<b c.md>)', '\n', '\n\n', '```\n', '---\n', '> ', '- ', '    ', '<!--', '-->', '`', '[', ']', '](', '!', '[[w]]', '| x |\n| - |\n', '[r]: a.md\n', 'words ', '\\']
+
+  it('are those of the whole text parsed anew, whatever changed', () => {
+    let seed = 7
+    const random = (below: number) => Math.floor((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32 * below)
+    for (let run = 0; run < 60; run++) {
+      let text = Text.of((run % 2 === 0 ? '---\na: 1\n---\n' : '').concat(Array.from({ length: 200 }, () => pieces[random(pieces.length)]).join('')).split('\n'))
+      let parsed = parseNote(text.toString())
+      for (let step = 0; step < 25; step++) {
+        const edits = Array.from({ length: 1 + random(3) }, () => ({ from: random(text.length), insert: pieces[random(pieces.length)]! }))
+        const from = random(text.length)
+        const since = ChangeSet.of([...edits, { from, to: Math.min(text.length, from + random(6)) }], text.length)
+        text = since.apply(text)
+        parsed = parseNote(text.toString(), { parsed, since })
+        expect(inlineLinks(parsed, 0, text.length)).toEqual(inlineLinks(parseNote(text.toString()), 0, text.length))
+      }
+    }
+  })
+
+  // About 1 ms against 18 ms on a PC of 2026
+  it('cost a keystroke in a note of 2000 links a fraction of the whole parse', () => {
+    let text = Text.of(Array.from({ length: 2000 }, (_, at) => [`Some words of a paragraph that go on for a bit and then a [link ${at}](a.md) and an end to it of words.`, '']).flat())
+    const times: { whole: number[], kept: number[] } = { whole: [], kept: [] }
+    let parsed = parseNote(text.toString())
+    for (let key = 0; key < 30; key++) {
+      const since = ChangeSet.of({ from: text.length >> 1, insert: 'w' }, text.length)
+      text = since.apply(text)
+      const now = text.toString()
+      for (const [name, before] of [['whole', undefined], ['kept', { parsed, since }]] as const) {
+        const at = performance.now()
+        parsed = parseNote(now, before)
+        times[name].push(performance.now() - at)
+      }
+      expect(inlineLinks(parsed, 0, text.length)).toHaveLength(2000)
+    }
+    const median = (of: number[]) => of.sort((a, b) => a - b)[of.length >> 1]!
+    expect(median(times.kept)).toBeLessThan(median(times.whole) / 2)
+  })
 })
 
 describe('Markdown links in the index', () => {
