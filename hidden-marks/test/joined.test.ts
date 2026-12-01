@@ -416,9 +416,9 @@ describe('answer 7: which syntax hides', () => {
     expect(note.visible.split('\n').filter(line => line.length > 0)).toEqual(['let a'])
   })
 
-  it("has hetu's box in place of a task's marker and leaves tables as typed, as they come later", async () => {
-    const note = await opened('- [ ] task\n- [x] done\n\n| a | b |\n| - | - |\n| 1 | 2 |')
-    expect(note.visible).toBe('☐task\n☑done\n\n| a | b |\n| - | - |\n| 1 | 2 |')
+  it("has hetu's box in place of a task's marker", async () => {
+    const note = await opened('- [ ] task\n- [x] done')
+    expect(note.visible).toBe('☐task\n☑done')
   })
 
   it("asks no edit and no click of hetu's box", async () => {
@@ -429,6 +429,36 @@ describe('answer 7: which syntax hides', () => {
     expect(note.drawer.text(note.instance)).toBe('- [x] task **b**')
     expect(note.drawer.requested).toEqual([])
     expect(note.marks.some(mark => mark.kind === 'link')).toBe(false)
+  })
+})
+
+// D-860
+describe('a table', () => {
+  const TABLE = '| **a** | b |\n| - | - |\n| 1 | 2 |'
+  const drawnTables = (note: Note) => note.state.field(pluginMarks).drawnTables.map(({ from, to }) => note.text.slice(from, to))
+
+  it('is drawn by hetu until the caret is in it, its markdown then whole and drawn again once it left', async () => {
+    const note = await opened(`x\n\n${TABLE}\n\ny`)
+    expect(drawnTables(note)).toEqual([TABLE])
+    note.click(7)
+    expect(drawnTables(note)).toEqual([])
+    expect(note.visible).toBe(note.text)
+    await note.type('c')
+    expect(drawnTables(note)).toEqual([])
+    expect(note.visible).toBe(note.text)
+    note.click(0)
+    expect(drawnTables(note)).toEqual([TABLE.replace('a', 'ca')])
+  })
+
+  it("in a quote shows its rows with the quote's markers hidden and those too on an Alt+click", async () => {
+    const note = await opened(`x\n\n> ${TABLE.replaceAll('\n', '\n> ')}`)
+    expect(drawnTables(note)).toHaveLength(1)
+    note.click(8)
+    expect(note.visible).toBe(`x\n\n${TABLE}`)
+    note.altClick(8)
+    expect(note.visible).toBe(note.text)
+    note.click(0)
+    expect(drawnTables(note)).toHaveLength(1)
   })
 })
 

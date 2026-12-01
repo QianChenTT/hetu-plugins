@@ -60,6 +60,65 @@ describe('hidden marks behind the bridge', () => {
     expect(drawer.boxes(instance)).toEqual([{ from: 0, to: 6, checked: true }, { from: 16, to: 23, checked: false }])
   })
 
+  it('has hetu draw a table, shown while the caret is in it and drawn again once it left', async () => {
+    const drawer = await started()
+    const text = 'x\n\n| **a** | `b` |\n| - | - |\n| 1 | 2 |'
+    const instance = drawer.openNote('notes/a.md', text)
+    await until(() => drawer.tables(instance).length === 1)
+    expect(drawer.tables(instance)).toEqual([{ from: 3, to: text.length, rows: [['a', 'b'], ['1', '2']] }])
+    expect(drawer.clickTable(instance, 3)).toBe(true)
+    expect(drawer.tables(instance)).toEqual([])
+    drawer.type(instance, { from: 7, insert: 'c' })
+    await until(() => drawer.versions.get(`${instance} marks`) === 1)
+    expect(drawer.tables(instance)).toEqual([])
+    drawer.placeCaret(instance, 0)
+    expect(drawer.tables(instance)).toEqual([{ from: 3, to: text.length + 1, rows: [['ca', 'b'], ['1', '2']] }])
+  })
+
+  it('has a table gain its mark once typed or pasted whole and lose it once broken or deleted', async () => {
+    const drawer = await started()
+    const instance = drawer.openNote('notes/a.md', 'x\n\n')
+    await until(() => drawer.marks.has(`${instance} marks`))
+    // The tables marked once the marks of the change land
+    const put = async (from: number, insert: string, to = from) => {
+      const version = (drawer.versions.get(`${instance} marks`) ?? 0) + 1
+      drawer.type(instance, { from, to, insert })
+      await until(() => drawer.versions.get(`${instance} marks`) === version)
+      return marksOn(drawer, instance).filter(mark => mark.kind === 'table')
+    }
+    const header = '| **a** | b |\n'
+    const row = 3 + header.length
+    expect(await put(3, header)).toEqual([])
+    // Half typed, its runs are drawn as any text's
+    expect(has(drawer, instance, strong(5, 10))).toBe(true)
+    expect(await put(row, '| - | -')).toEqual([{ kind: 'table', from: 3, to: row + 7 }])
+    expect(has(drawer, instance, strong(5, 10))).toBe(false)
+    expect(await put(row + 7, ' |\n| 1 | 2 |')).toEqual([{ kind: 'table', from: 3, to: row + 19 }])
+    expect(await put(row, '', row + 4)).toEqual([])
+    expect(has(drawer, instance, strong(5, 10))).toBe(true)
+    expect(await put(row, '| - ')).toEqual([{ kind: 'table', from: 3, to: row + 19 }])
+    drawer.placeCaret(instance, 0)
+    expect(drawer.tables(instance)).toHaveLength(1)
+    expect(await put(3, '', row + 19)).toEqual([])
+    expect(drawer.tables(instance)).toEqual([])
+    expect(await put(3, `${header}| - | - |\n\n${header}| - | - |`)).toHaveLength(2)
+  })
+
+  it('drops a table past the cap by how far it is, as any element', async () => {
+    const drawer = await started()
+    const table = '| a |\n| - |\n\n'
+    const lines = 'a *b* c\n'.repeat(1600)
+    const instance = drawer.openNote('notes/a.md', `${table}${lines}\n${table}${lines}`, { from: 0, to: 2 * (table.length + lines.length) })
+    const at = table.length + lines.length + 1
+    const near: Mark = { kind: 'table', from: at, to: at + 11 }
+    const far: Mark = { kind: 'table', from: 0, to: 11 }
+    await until(() => has(drawer, instance, far))
+    expect(marksOn(drawer, instance).length).toBeLessThanOrEqual(MAX_MARKS)
+    drawer.viewport(instance, at, at)
+    await until(() => has(drawer, instance, near))
+    expect(has(drawer, instance, far)).toBe(false)
+  })
+
   it('marks the range the editor draws and a margin around it, then the range it moves to', async () => {
     const drawer = await started()
     const lines = Array.from({ length: 2000 }, () => '**b**')

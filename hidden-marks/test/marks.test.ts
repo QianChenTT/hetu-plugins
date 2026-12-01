@@ -2,6 +2,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
 import { noteParser, taskAt } from '../../hetu/core/frontend/editor/markdown.ts'
+import { MAX_TABLE_CELLS, tablesOf } from '../../hetu/core/frontend/editor/table.ts'
 import { type ElementKind, hiddenMarks, keepNearest, markdownSupport, type Mark } from '../src/marks.ts'
 
 // Each element's group named by its node and where it starts, as these notes keep them apart
@@ -135,7 +136,7 @@ describe("an element's markers", () => {
   })
 
   it("share their group with the element's line styles, so an Alt+click on a heading's or a block's text shows them", () => {
-    const groups = (text: string) => new Set(marksOf(text).map(mark => mark.kind !== 'task' && mark.group))
+    const groups = (text: string) => new Set(marksOf(text).map(mark => mark.kind !== 'task' && mark.kind !== 'table' && mark.group))
     expect(groups('## T ##')).toEqual(new Set(['g0ATXHeading2']))
     expect(groups('T\n=')).toEqual(new Set(['g0SetextHeading1']))
     expect(groups('```\ncode\n```')).toEqual(new Set(['g0FencedCode']))
@@ -221,6 +222,120 @@ describe('a task', () => {
   it('shows its markdown while bullets are unticked', () => {
     const state = stateOf('- [ ] a\n1. [x] b')
     expect(hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart, new Set(['bullet']))).toEqual([])
+  })
+})
+
+describe('a table', () => {
+  const tables = (marks: readonly Mark[]) => marks.flatMap(mark => (mark.kind === 'table' ? [{ from: mark.from, to: mark.to }] : []))
+  // The tables hetu draws for the marks given
+  const drawn = (text: string, marks: readonly Mark[]) => tablesOf(marks, stateOf(text).doc, noteParser.parse(text)).map(({ from, to }) => ({ from, to }))
+  // The tables hetu's own parse finds and draws
+  function hetus(text: string): { from: number, to: number }[] {
+    const every: Mark[] = []
+    noteParser.parse(text).iterate({ enter: ({ name, from, to }) => void (name === 'Table' && every.push({ kind: 'table', from, to })) })
+    return drawn(text, every)
+  }
+  const TABLE = '| a | b |\n| - | - |\n| 1 | 2 |'
+  const inside = (before: string, table = TABLE) => table.replaceAll('\n', `\n${before}`)
+  const marksShowing = (text: string, shown: ElementKind[]) => {
+    const state = stateOf(text)
+    return hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart, new Set(shown)).flatMap(element => element.marks)
+  }
+  const RICH = '| **a** | *b* `c` |\n| - | - |\n| [[d\\|e]] ==f== ~~g~~ [^1] | [h](u) ![i](j) <https://k.example> \\* [l] |'
+
+  it('is marked from its first row to its last', () => {
+    expect(marksOf(`x\n\n${TABLE}\n\ny`)).toEqual([{ kind: 'table', from: 3, to: 3 + TABLE.length }])
+  })
+
+  it.each<[string, string, string[]]>([
+    ['two with text between', `${TABLE}\n\ntext\n\n| c |\n|:-:|`, [TABLE, '| c |\n|:-:|']],
+    ['one with no pipes at its edges', 'a | b\n-|-\n1 | 2', ['a | b\n-|-\n1 | 2']],
+    ['one right after a paragraph and one indented', `text\n${TABLE}\n\n  ${TABLE}`, [TABLE, TABLE]],
+    ['rows short and long, escaped pipes and empty cells', '| a | b |\n| - | - |\n| 1\n| 1 | 2 | 3 |\n|\\||  |', ['| a | b |\n| - | - |\n| 1\n| 1 | 2 | 3 |\n|\\||  |']],
+    ['one in a quote', `> ${inside('> ')}`, [inside('> ')]],
+    ['one in a quote in a quote', `> > ${inside('> > ')}`, [inside('> > ')]],
+    ['one in a quote whose last row has no marker', '> | a |\n> | - |\n| 1 |', ['| a |\n> | - |\n| 1 |']],
+    ['one in a callout', `> [!tip] Title\n>\n> ${inside('> ')}`, [inside('> ')]],
+    ["one right after an alert's marker", `> [!NOTE]\n> ${inside('> ')}`, [inside('> ')]],
+    ["one whose first row reads as a callout's", '> [!tip] a | b\n> |-|-|\n> 1 | 2', ['[!tip] a | b\n> |-|-|\n> 1 | 2']],
+    ['one in a list and one in a number', `- ${inside('  ')}\n\n1. x\n\n   ${inside('   ')}`, [inside('  '), inside('   ')]],
+    ['one in a quote in a list', `- > ${inside('  > ')}`, [inside('  > ')]],
+    ['one in a list in a quote', `> - ${inside('>   ')}`, [inside('>   ')]],
+    ['one after frontmatter and none in it', `---\n${TABLE}\n---\n${TABLE}`, [TABLE]],
+    ['one of every run, wikilinks and footnotes', RICH, [RICH]],
+    ['a header with no delimiter row or one of other columns', '| a | b |\n\n| a | b |\n| - |', []],
+    ['one in a fence, indented code and a comment', `\`\`\`\n${TABLE}\n\`\`\`\n\n    ${inside('    ')}\n\n<!--\n${TABLE}\n-->`, []],
+  ])('is marked exactly where hetu finds one: %s', (_, text, wanted) => {
+    const found = hetus(text)
+    expect(found.map(({ from, to }) => text.slice(from, to))).toEqual(wanted)
+    expect(tables(marksOf(text))).toEqual(found)
+    expect(drawn(text, marksOf(text))).toEqual(found)
+  })
+
+  it('is marked where the editor counts it in a note with CRLF line ends', () => {
+    const state = stateOf(`x\r\n\r\n${TABLE.replaceAll('\n', '\r\n')}`)
+    expect(hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart).flatMap(element => element.marks)).toEqual([{ kind: 'table', from: 3, to: 3 + TABLE.length }])
+  })
+
+  it('has nothing hidden and nothing styled in it, the text around it marked as before', () => {
+    const marks = marksOf(`**m**\n\n${RICH}\n\n[l]: u`)
+    expect(marks.filter(mark => mark.kind === 'table')).toEqual([{ kind: 'table', from: 7, to: 7 + RICH.length }])
+    expect(marks.filter(mark => mark.kind !== 'table' && mark.from >= 7 && mark.from < 7 + RICH.length)).toEqual([])
+    expect(marks).toContainEqual({ kind: 'mark', from: 0, to: 5, style: 'strong' })
+  })
+
+  it.each([
+    ['a quote', '> ', [0, 12, 24], TABLE],
+    ['a quote whose first row reads as a callout', '> ', [0, 17, 25], '[!tip] a | b |\n|-|-|\n| 1 |'],
+  ])("keeps %s's markers hidden and the style of its lines on each row", (_, before, starts, table) => {
+    expect(marksOf(before + inside(before, table)).filter(mark => mark.kind !== 'table')).toEqual(starts.flatMap((from): Mark[] => [
+      { kind: 'hide', from, to: from + 2, group: 'g0Blockquote', edge: 'open' },
+      { kind: 'line', from, style: 'quote', group: 'g0Blockquote' },
+    ]))
+  })
+
+  it('is not marked in a quote while quotes are unticked, its runs drawn as before', () => {
+    const text = '> | **a** |\n> | - |'
+    expect(marksShowing(text, ['quote'])).toContainEqual({ kind: 'mark', from: 4, to: 9, style: 'strong' })
+    expect(tables(marksShowing(text, ['quote']))).toEqual([])
+    expect(tables(marksShowing(`> - ${inside('>   ')}`, ['quote']))).toEqual([])
+  })
+
+  it('is marked while any other kind is unticked', () => {
+    const text = '> | **a** |\n> | - |'
+    expect(tables(marksShowing(text, ['bold', 'bullet', 'link']))).toEqual([{ from: 2, to: text.length }])
+    expect(tables(marksShowing(`- ${inside('  ')}`, ['bullet', 'quote']))).toHaveLength(1)
+  })
+
+  it('is marked once and whole from any part of it in the ranges', () => {
+    const text = `x\n\n${TABLE}\n${'| 3 | 4 |\n'.repeat(50)}\ny`
+    const state = stateOf(text)
+    const from = text.indexOf('| 3')
+    const marks = hiddenMarks(state, [{ from, to: from + 20 }], byStart).flatMap(element => element.marks)
+    expect(marks).toEqual([{ kind: 'table', from: 3, to: text.length - 3 }])
+  })
+
+  it("is marked past hetu's caps, where hetu keeps the Markdown", () => {
+    const text = `x\n\n| a |\n| - |\n${'| **b** |\n'.repeat(MAX_TABLE_CELLS)}`
+    expect(marksOf(text)).toEqual([{ kind: 'table', from: 3, to: text.length - 1 }])
+    expect(drawn(text, marksOf(text))).toEqual([])
+  })
+
+  it.each([
+    ['5,000 cells', `x\n\n| a | b | c | d | e |\n|---|---|---|---|---|\n${'| **f** | g | `h` | i | j |\n'.repeat(999)}`, 1],
+    ['three rows, ten of them', `x\n\n${`${TABLE}\n\ntext\n\n`.repeat(10)}`, 10],
+  ])('costs little on each key with one of %s', (_, text, count) => {
+    let state = stateOf(text)
+    const took: number[] = []
+    for (let n = 0; n < 15; n++) {
+      state = state.update({ changes: { from: 1, insert: 'x' } }).state
+      ensureSyntaxTree(state, state.doc.length, 1000)
+      const from = performance.now()
+      const marks = hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart).flatMap(element => element.marks)
+      took.push(performance.now() - from)
+      expect(marks.map(mark => mark.kind)).toEqual(Array.from({ length: count }, () => 'table'))
+    }
+    expect(took.sort((a, b) => a - b)[7]).toBeLessThan(10)
   })
 })
 
@@ -401,8 +516,10 @@ describe('a wikilink', () => {
     expect(drawn(text)).toEqual({ visible, links })
   })
 
-  it('hides the | a table writes escaped with the target', () => {
-    expect(drawn('| t |\n|---|\n| [[a\\|b]] |').visible).toBe('| t |\n|---|\n| b |')
+  it('hides the | written escaped with the target and nothing of one in a table', () => {
+    expect(drawn('[[a\\|b]]').visible).toBe('b')
+    const table = '| t |\n|---|\n| [[a\\|b]] |'
+    expect(drawn(table)).toEqual({ visible: table, links: [] })
   })
 
   it.each([
@@ -411,7 +528,7 @@ describe('a wikilink', () => {
     ['of spaces', '[[ ]]', '[[ ]]'],
     ['across lines', '[[a\nb]]', '[[a\nb]]'],
   ])('is none %s', (_, text, visible) => {
-    expect(marksOf(text).some(mark => mark.kind !== 'task' && mark.group?.endsWith('WikiLink'))).toBe(false)
+    expect(marksOf(text).some(mark => mark.kind !== 'task' && mark.kind !== 'table' && mark.group?.endsWith('WikiLink'))).toBe(false)
     expect(drawn(text).visible).toBe(visible)
   })
 
