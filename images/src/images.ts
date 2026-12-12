@@ -34,12 +34,12 @@ export function isOutside(target: string): boolean {
 }
 
 // A Markdown path as written: the angle brackets taken off and %20, %23 and the like decoded one segment at a time. A
-// %2F stays as written so it never becomes a folder separator, and a segment with a malformed escape is kept as written
+// %2F and %5C stay as written so neither becomes a folder separator, and a segment with a malformed escape is kept as written
 function markdownPath(raw: string): string {
   const bare = raw.startsWith('<') ? raw.slice(1, -1) : raw
   return bare.split('/').map(segment => {
     try {
-      return segment.split(/(%2f)/i).map((piece, at) => (at % 2 === 1 ? piece : decodeURIComponent(piece))).join('')
+      return segment.split(/(%2f|%5c)/i).map((piece, at) => (at % 2 === 1 ? piece : decodeURIComponent(piece))).join('')
     } catch {
       return segment
     }
