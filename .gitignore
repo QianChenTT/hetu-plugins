@@ -1,3 +1,29 @@
+# Top level is an allowlist: anything new at the root stays out until it is listed here
+/*
+!/.gitattributes
+!/.github/
+!/.gitignore
+!/.gitmodules
+!/build.ts
+!/file-explorer/
+!/footnotes/
+!/hetu
+!/hidden-marks/
+!/images/
+!/links/
+!/mcp/
+!/note-history/
+!/notices.ts
+!/pack.ts
+!/package-lock.json
+!/package.json
+!/search/
+!/shared/
+!/test/
+!/tsconfig.json
+!/vitest.config.ts
+
+# Build output, also inside the folders above
 node_modules/
 dist/
 release/
