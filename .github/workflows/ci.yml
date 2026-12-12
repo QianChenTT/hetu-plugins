@@ -11,6 +11,21 @@ permissions:
   contents: read
 
 jobs:
+  # A public repo: no path of the maintainer's own machine or notes in any tracked file. The pattern is written so it
+  # doesn't match itself. The submodule is not searched
+  no-private-paths:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: search tracked files for private paths
+        run: |
+          if git grep -n -i -E 'Obsidian[-]Cybersec|Bai[Z]e|015 [-] hetu|C:[\\/]+Users[\\/]+Han\b|/Users/[h]an\b'; then
+            echo "::error::A tracked file names a private path, take it out"
+            exit 1
+          fi
+
   # The typecheck, the tests and each plugin built with its manifest checked, against hetu at the commit the submodule
   # pins. Windows too, since it is hetu's main target
   test:
