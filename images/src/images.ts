@@ -7,6 +7,9 @@ import { joined } from '../../shared/joined.ts'
 export const IMAGE_EXTENSIONS: readonly string[] = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp', 'svg']
 // The most embeds kept of one note, so one huge note can't fill the view
 export const MAX_EMBEDS = 200
+// The longest line read for embeds. A note's text is untrusted and the patterns below can backtrack a long way on one
+// line of ![ or backticks that never close, so a longer line is skipped whole and no embed is read from it
+export const MAX_EMBED_LINE = 4000
 
 export type Embed = { readonly target: string, readonly alt: string | null, readonly kind: 'wiki' | 'markdown' }
 
@@ -68,6 +71,7 @@ export function embeds(text: string): Embed[] {
       fence = opened[1]!
       continue
     }
+    if (line.length > MAX_EMBED_LINE) continue
     const plain = line.replace(INLINE_CODE, code => ' '.repeat(code.length))
     // In the order written on the line, wikilinks and Markdown images together
     const matches = [
