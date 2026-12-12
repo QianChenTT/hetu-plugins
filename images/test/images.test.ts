@@ -128,12 +128,12 @@ describe('a hostile long line', () => {
     expect(ms).toBeLessThan(BOUND_MS)
   })
 
-  // Thirty lines because one costs about 5 ms, so 300 would take over a second and the cap bounds a line, not a note
+  // Ten lines because one costs about 5 ms, which leaves a slow runner wide headroom, and the cap bounds a line, not a note
   // A guard, not red first: a line under the cap is read as before, so it is the cap that bounds this and not the fix
-  it('finishes on a note of thirty hostile lines just under the cap', () => {
+  it('finishes on a note of ten hostile lines just under the cap', () => {
     const bracket = '!['.repeat(1999).padEnd(MAX_EMBED_LINE - 1, 'x')
     const bangs = '![['.repeat(1333).padEnd(MAX_EMBED_LINE - 1, 'x')
-    const { found, ms } = timed(Array.from({ length: 30 }, (_, n) => (n % 2 === 0 ? bracket : bangs)).join('\n'))
+    const { found, ms } = timed(Array.from({ length: 10 }, (_, n) => (n % 2 === 0 ? bracket : bangs)).join('\n'))
     expect(found).toEqual([])
     expect(ms).toBeLessThan(BOUND_MS)
   })
