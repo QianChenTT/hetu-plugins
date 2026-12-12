@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { joined } from '../../shared/joined.ts'
-import { embeds, ImageIndex, isImage, MAX_EMBEDS, MAX_LINE } from '../src/images.ts'
+import { embeds, ImageIndex, isImage, MAX_EMBEDS, MAX_EMBED_LINE } from '../src/images.ts'
 
 describe('image embeds', () => {
   it('reads wikilink and Markdown embeds in the order written, an alt kept and a size dropped', () => {
@@ -130,8 +130,8 @@ describe('a hostile long line', () => {
 
   it('reads an embed on a line at the cap and none on a line one over it', () => {
     const embed = '![[cap.png]]'
-    expect(embeds('x'.repeat(MAX_LINE - embed.length) + embed).map(found => found.target)).toEqual(['cap.png'])
-    expect(embeds('x'.repeat(MAX_LINE - embed.length + 1) + embed)).toEqual([])
+    expect(embeds('x'.repeat(MAX_EMBED_LINE - embed.length) + embed).map(found => found.target)).toEqual(['cap.png'])
+    expect(embeds('x'.repeat(MAX_EMBED_LINE - embed.length + 1) + embed)).toEqual([])
   })
 
   it('still gives the embeds of the lines around it', () => {
@@ -140,7 +140,7 @@ describe('a hostile long line', () => {
   })
 
   it('still tracks a fence across it', () => {
-    const text = '```\n' + 'x'.repeat(MAX_LINE + 1) + '\n![[fenced.png]]\n```\n![[after.png]]'
+    const text = '```\n' + 'x'.repeat(MAX_EMBED_LINE + 1) + '\n![[fenced.png]]\n```\n![[after.png]]'
     expect(embeds(text).map(found => found.target)).toEqual(['after.png'])
   })
 })
