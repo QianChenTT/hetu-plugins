@@ -24,6 +24,29 @@ describe('image embeds', () => {
     expect(embeds(text).map(embed => embed.target)).toEqual(['my pic.png', 'other pic.png', 't.png'])
   })
 
+  it('takes one level of balanced parentheses in a Markdown path', () => {
+    expect(embeds('![](a(1).png) ![x](pics/b(2)(3).jpg "t") ![](<c(1.png>)').map(embed => embed.target))
+      .toEqual(['a(1).png', 'pics/b(2)(3).jpg', 'c(1.png'])
+  })
+
+  it('reads the size as the last bar piece only, the alt keeping the pieces before it', () => {
+    expect(embeds('![[x.png|alt|300]]')).toEqual([{ target: 'x.png', alt: 'alt', kind: 'wiki' }])
+    expect(embeds('![[y.png|a|b|300x200]]')[0]!.alt).toBe('a|b')
+    expect(embeds('![[z.png|a|b]]')[0]!.alt).toBe('a|b')
+  })
+
+  it('decodes %23 and the like per segment, keeps %2F out of path splitting and a bad escape as written', () => {
+    const targets = embeds('![](a%231.png) ![](d%2Fe/f%20g.png) ![](bad%zz.png) ![](ok%20x/bad%E0%A4.png)').map(embed => embed.target)
+    expect(targets).toEqual(['a#1.png', 'd%2Fe/f g.png', 'bad%zz.png', 'ok x/bad%E0%A4.png'])
+    expect(new ImageIndex(['d/e/f g.png']).resolve({ target: targets[1]!, alt: null, kind: 'markdown' }, 'n.md')).toBe(null)
+  })
+
+  it('keeps %5C as written like %2F so a decoded backslash never becomes a separator', () => {
+    const target = embeds('![](a%5Cb.png) ![](c%5cd.png)').map(embed => embed.target)
+    expect(target).toEqual(['a%5Cb.png', 'c%5cd.png'])
+    expect(new ImageIndex(['a/b.png']).resolve({ target: target[0]!, alt: null, kind: 'markdown' }, 'n.md')).toBe(null)
+  })
+
   it('keeps a web image as an embed whatever its name, which shows as outside the notes folder', () => {
     expect(embeds('![](https://example.com/x) ![](data:image/png;base64,AAAA) ![](//cdn/x.png)').map(embed => embed.target))
       .toEqual(['https://example.com/x', 'data:image/png;base64,AAAA', '//cdn/x.png'])
