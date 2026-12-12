@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { joined } from '../../shared/joined.ts'
-import { embeds, ImageIndex, isImage, MAX_EMBEDS } from '../src/images.ts'
+import { embeds, ImageIndex, isImage, MAX_EMBEDS, MAX_LINE } from '../src/images.ts'
 
 describe('image embeds', () => {
   it('reads wikilink and Markdown embeds in the order written, an alt kept and a size dropped', () => {
@@ -97,5 +97,50 @@ describe('the image index', () => {
     expect(index.resolve(markdown('https://example.com/cat.png'), 'n.md')).toBe(null)
     expect(joined('a', '../../b.png')).toBe(null)
     expect(joined('a/b', './../c.png')).toBe('a/c.png')
+  })
+})
+
+// A note's text is untrusted, so one long line of the shapes that make a pattern slow must not stall the scan. Each size
+// takes the unfixed scan seconds and the capped scan a few milliseconds, so the bound leaves a CI machine wide headroom
+describe('a hostile long line', () => {
+  const BOUND_MS = 500
+  const timed = (text: string) => {
+    const start = performance.now()
+    const found = embeds(text)
+    return { found, ms: performance.now() - start }
+  }
+
+  it('finishes on repeated ![ with no ]', () => {
+    const { found, ms } = timed('![' .repeat(60000))
+    expect(found).toEqual([])
+    expect(ms).toBeLessThan(BOUND_MS)
+  })
+
+  it('finishes on repeated ![[ with no ]]', () => {
+    const { found, ms } = timed('![['.repeat(60000))
+    expect(found).toEqual([])
+    expect(ms).toBeLessThan(BOUND_MS)
+  })
+
+  it('finishes on backtick runs with no match', () => {
+    const { found, ms } = timed(`x${'`'.repeat(200000)}a${'`'.repeat(199999)}a`)
+    expect(found).toEqual([])
+    expect(ms).toBeLessThan(BOUND_MS)
+  })
+
+  it('reads an embed on a line at the cap and none on a line one over it', () => {
+    const embed = '![[cap.png]]'
+    expect(embeds('x'.repeat(MAX_LINE - embed.length) + embed).map(found => found.target)).toEqual(['cap.png'])
+    expect(embeds('x'.repeat(MAX_LINE - embed.length + 1) + embed)).toEqual([])
+  })
+
+  it('still gives the embeds of the lines around it', () => {
+    const text = `![[before.png]]\n${'![['.repeat(60000)}\n![after](after.png)`
+    expect(embeds(text).map(found => found.target)).toEqual(['before.png', 'after.png'])
+  })
+
+  it('still tracks a fence across it', () => {
+    const text = '```\n' + 'x'.repeat(MAX_LINE + 1) + '\n![[fenced.png]]\n```\n![[after.png]]'
+    expect(embeds(text).map(found => found.target)).toEqual(['after.png'])
   })
 })
