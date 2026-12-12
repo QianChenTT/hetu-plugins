@@ -12,7 +12,7 @@ export type Embed = { readonly target: string, readonly alt: string | null, read
 
 // ![[target]], ![[target|alt or size]] and ![alt](path "title") or ![alt](<path with spaces>), on one line
 const WIKI = /!\[\[([^[\]\n]+?)\]\]/g
-const MARKDOWN = /!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^)\s]+)(?:\s+"[^"\n]*")?\s*\)/g
+const MARKDOWN = /!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+"[^"\n]*")?\s*\)/g
 const FENCE = /^\s{0,3}(`{3,}|~{3,})/
 const INLINE_CODE = /(`+)[^`\n]*?\1/g
 // A size Obsidian reads after the bar, 300 or 300x200, which is no alt text
@@ -33,15 +33,17 @@ export function isOutside(target: string): boolean {
   return OUTSIDE.test(target)
 }
 
-// A Markdown path as written: the angle brackets taken off and %20 and the like decoded, kept as written when the
-// escapes don't decode
+// A Markdown path as written: the angle brackets taken off and %20, %23 and the like decoded one segment at a time. A
+// %2F stays as written so it never becomes a folder separator, and a segment with a malformed escape is kept as written
 function markdownPath(raw: string): string {
   const bare = raw.startsWith('<') ? raw.slice(1, -1) : raw
-  try {
-    return decodeURI(bare)
-  } catch {
-    return bare
-  }
+  return bare.split('/').map(segment => {
+    try {
+      return segment.split(/(%2f)/i).map((piece, at) => (at % 2 === 1 ? piece : decodeURIComponent(piece))).join('')
+    } catch {
+      return segment
+    }
+  }).join('/')
 }
 
 // The image embeds of text in the order written, each target once, a code block or inline code left out. An embed of
@@ -85,8 +87,11 @@ function wikiEmbed(inner: string): Embed | null {
   const bar = inner.indexOf('|')
   const target = (bar === -1 ? inner : inner.slice(0, bar)).split('#')[0]!.trim()
   if (target === '' || !isImage(target)) return null
-  const after = bar === -1 ? '' : inner.slice(bar + 1).trim()
-  return { target, alt: after === '' || SIZE.test(after) ? null : after, kind: 'wiki' }
+  const pieces = bar === -1 ? [] : inner.slice(bar + 1).split('|')
+  // The size is the last piece only when it reads as one, the alt is what comes before it
+  if (pieces.length > 0 && SIZE.test(pieces[pieces.length - 1]!)) pieces.pop()
+  const alt = pieces.join('|').trim()
+  return { target, alt: alt === '' ? null : alt, kind: 'wiki' }
 }
 
 function markdownEmbed(alt: string, raw: string): Embed | null {
