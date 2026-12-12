@@ -41,6 +41,12 @@ describe('image embeds', () => {
     expect(new ImageIndex(['d/e/f g.png']).resolve({ target: targets[1]!, alt: null, kind: 'markdown' }, 'n.md')).toBe(null)
   })
 
+  it('keeps %5C as written like %2F so a decoded backslash never becomes a separator', () => {
+    const target = embeds('![](a%5Cb.png) ![](c%5cd.png)').map(embed => embed.target)
+    expect(target).toEqual(['a%5Cb.png', 'c%5cd.png'])
+    expect(new ImageIndex(['a/b.png']).resolve({ target: target[0]!, alt: null, kind: 'markdown' }, 'n.md')).toBe(null)
+  })
+
   it('keeps a web image as an embed whatever its name, which shows as outside the notes folder', () => {
     expect(embeds('![](https://example.com/x) ![](data:image/png;base64,AAAA) ![](//cdn/x.png)').map(embed => embed.target))
       .toEqual(['https://example.com/x', 'data:image/png;base64,AAAA', '//cdn/x.png'])
