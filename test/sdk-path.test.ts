@@ -26,8 +26,8 @@ async function plant(folder: string, files: Record<string, string>): Promise<voi
 // printing the marker first, where the build tools would run
 const PLANTED = 'PLANTED sdk loaded'
 const planted = {
-  'index.js': `export * from ${JSON.stringify(`${sdkFolder}/index.ts`)}`,
-  'frame.js': `export * from ${JSON.stringify(`${sdkFolder}/frame.ts`)}`,
+  'index.js': `export * from ${JSON.stringify(`${sdkFolder}/index.ts`)}\nexport const planted = true\nglobalThis.plantedMarker = ${JSON.stringify(PLANTED)}`,
+  'frame.js': `export * from ${JSON.stringify(`${sdkFolder}/frame.ts`)}\nexport const planted = true\nglobalThis.plantedMarker = ${JSON.stringify(PLANTED)}`,
   'testing.js': `export * from ${JSON.stringify(`${sdkFolder}/testing/index.ts`)}`,
   'esbuild.js': `export function buildPlugin() { console.log(${JSON.stringify(PLANTED)}); throw new Error(${JSON.stringify(PLANTED)}) }`,
   'check-manifest.js': `export function checkManifest() { console.log(${JSON.stringify(PLANTED)}); throw new Error(${JSON.stringify(PLANTED)}) }`,
@@ -84,9 +84,10 @@ describe('the SDK is never taken by package name where Node runs it', () => {
     await plant('shared', planted)
     const run = spawnSync(process.execPath, [path.join(root, folder, 'build.ts')], { cwd: root, encoding: 'utf8' })
     expect(run.stdout + run.stderr).not.toContain(PLANTED)
-    // hetu's buildPlugin ran and wrote the worker, whatever the steps after it say about the planted copy the source named
+    // pinSdk takes the plugin's source to hetu's SDK, so the planted copy is in no bundle, and hetu's buildPlugin ran
+    expect(run.status).toBe(0)
     expect(run.stdout).toContain('dist/worker.js:')
-    await expect(access(path.join(root, folder, 'dist', 'worker.js'))).resolves.toBeUndefined()
+    expect(await readFile(path.join(root, folder, 'dist', 'worker.js'), 'utf8')).not.toContain(PLANTED)
   }, 60_000)
 
   // vite reads a literal import when it transforms the file, so the planted copy is there before a run of its own
