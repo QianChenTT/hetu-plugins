@@ -5,7 +5,7 @@ import { parser } from '@lezer/markdown'
 import { additions, runKinds as additionKinds } from './additions/index.ts'
 import { frontmatterEnd, frontmatterLines } from './standard/frontmatter.ts'
 import { otherKinds, runKinds, standard } from './standard/index.ts'
-import type { Element, Mark, MarkStyle, Page } from './syntax.ts'
+import type { Element, Mark, MarkStyle, Page, Range } from './syntax.ts'
 
 export type { Element, Mark }
 
@@ -26,13 +26,16 @@ export function markdownSupport(): Extension {
 const inlineStyles: Readonly<Record<string, MarkStyle>> = Object.assign({}, ...syntaxes.map(syntax => syntax.styles))
 const hiddenNodes = new Set(syntaxes.flatMap(syntax => syntax.markers ?? []))
 const kindOf: Readonly<Record<string, string>> = Object.assign({}, ...syntaxes.map(syntax => syntax.kinds))
-const leads = new Set(syntaxes.flatMap(syntax => syntax.leads ?? []))
+const lineOpeners = new Set(syntaxes.flatMap(syntax => syntax.lineOpeners ?? []))
 
 // How long one call may parse to reach the ranges asked for. Whatever isn't parsed yet comes on a later call
 const PARSE_MS = 50
 
 // What names an element's group: the node it is and its span
 export type Named = { name: string, from: number, to: number }
+
+// What names a line its opening markers alone would hide whole when it is asked whether it waits
+const LONE_OPENERS = 'LoneOpeners'
 
 // The elements whose markdown the human may choose to show in the plugin's settings, in its order, each with its label
 export const kindLabels = Object.freeze({ ...runKinds, ...additionKinds, ...otherKinds })
@@ -52,17 +55,23 @@ function markersEnd(node: SyntaxNode): number {
 
 // The elements in the ranges given, each element's hidden markers in the group groupOf names. An element of a kind in
 // shown keeps its style and hides nothing. So does one that may wait while waits says so, told where the markers right
-// after it end. late is told when what it needs is not parsed yet, so a later call may hide more
+// after it end and whether it is a line of its own. late is told when what it needs is not parsed yet, so a later call
+// may hide more
 export function hiddenMarks(
   state: EditorState, ranges: readonly { from: number, to: number }[], groupOf: (element: Named) => string, shown: ReadonlySet<ElementKind> = new Set(),
-  waits: (element: Named, end: number) => boolean = () => false, late: () => void = () => {},
+  waits: (element: Named, end: number, ownLine: boolean) => boolean = () => false, late: () => void = () => {},
 ): Element[] {
   const elements = new Map<string, Element>()
+  // The elements whose opening markers start a line of their text
+  const opening = new Set<Element>()
   const groups = new Map<string, string>()
   const elementOf = (node: SyntaxNode) => {
     const key = `${node.name} ${node.from}`
     let element = elements.get(key)
-    if (element === undefined) elements.set(key, element = { from: node.from, to: node.to, marks: [] })
+    if (element === undefined) {
+      elements.set(key, element = { from: node.from, to: node.to, marks: [] })
+      if (lineOpeners.has(node.name)) opening.add(element)
+    }
     return element
   }
   // Whether a parse past the ranges ran out of time, when no more is tried
@@ -94,7 +103,7 @@ export function hiddenMarks(
     },
   }
   const plain = (node: SyntaxNode) => syntaxes.some(syntax => syntax.plain?.(node, page))
-  const waiting = (node: SyntaxNode) => syntaxes.some(syntax => syntax.waits?.(node)) && waits({ name: node.name, from: node.from, to: node.to }, markersEnd(node))
+  const waiting = (node: SyntaxNode) => syntaxes.some(syntax => syntax.waits?.(node)) && waits({ name: node.name, from: node.from, to: node.to }, markersEnd(node), false)
   const end = ranges.reduce((most, range) => Math.max(most, range.to), 0)
   const tree = ensureSyntaxTree(state, end, PARSE_MS) ?? syntaxTree(state)
   const frontmatter = frontmatterEnd(state.doc)
@@ -122,14 +131,16 @@ export function hiddenMarks(
       },
     })
   }
-  showLone(state.doc, elements)
+  showLoneOpeners(state.doc, elements.values(), opening, line => waits({ name: LONE_OPENERS, ...line }, line.to, true))
   return [...elements.values()]
 }
 
-// The opening markers of a line they alone would hide whole, as ## or > with nothing after, shown: hetu's caret on a
-// line with nothing shown takes the next key onto the line above. They hide once text follows them
-function showLone(doc: Text, elements: ReadonlyMap<string, Element>): void {
-  type Line = { from: number, to: number, shown: boolean, hides: { mark: Mark & { kind: 'hide' }, lead: boolean }[] }
+// The opening markers of a line they alone would hide whole, as ## or > with nothing after, shown while the line waits:
+// hetu's caret on a line with nothing shown takes the next key onto the line above. They hide once text follows them or
+// once the line no longer waits. Only the markers of that line are shown, never the rest of a quote it is in
+function showLoneOpeners(doc: Text, elements: Iterable<Element>, opening: ReadonlySet<Element>, waits: (line: Range) => boolean): void {
+  type Line = { from: number, to: number, shown: boolean, hides: { mark: Mark & { kind: 'hide' }, opens: boolean }[] }
+  const all = [...elements]
   const lines = new Map<number, Line>()
   const each = (from: number, to: number, put: (line: Line) => void) => {
     for (let at = from; ;) {
@@ -141,21 +152,21 @@ function showLone(doc: Text, elements: ReadonlyMap<string, Element>): void {
       at = end + 1
     }
   }
-  for (const [key, element] of elements) {
-    const lead = leads.has(key.slice(0, key.indexOf(' ')))
+  for (const element of all) {
+    const opens = opening.has(element)
     for (const mark of element.marks) {
-      if (mark.kind === 'hide') each(mark.from, mark.to, line => void line.hides.push({ mark, lead: lead && mark.edge === 'open' }))
+      if (mark.kind === 'hide') each(mark.from, mark.to, line => void line.hides.push({ mark, opens: opens && mark.edge === 'open' }))
       else if (mark.kind === 'widget' || mark.kind === 'task' || mark.kind === 'table') each(mark.from, mark.to, line => void (line.shown = true))
     }
   }
   const lone = new Set<Mark>()
   for (const line of lines.values()) {
-    if (line.shown || line.to === line.from || !line.hides.every(one => one.lead)) continue
+    if (line.shown || line.to === line.from || !line.hides.every(one => one.opens)) continue
     let at = line.from
     for (const { mark } of [...line.hides].sort((a, b) => a.mark.from - b.mark.from)) if (mark.from <= at) at = Math.max(at, mark.to)
-    if (at >= line.to) for (const { mark } of line.hides) lone.add(mark)
+    if (at >= line.to && waits({ from: line.from, to: line.to })) for (const { mark } of line.hides) lone.add(mark)
   }
-  if (lone.size > 0) for (const element of elements.values()) element.marks = element.marks.filter(mark => !lone.has(mark))
+  if (lone.size > 0) for (const element of all) element.marks = element.marks.filter(mark => !lone.has(mark))
 }
 
 // The marks of the elements nearest around, each element whole, up to max. Those farthest from it are dropped first and
