@@ -1,0 +1,14 @@
+{
+  "id": "quick-open",
+  "name": "Quick open",
+  "version": "0.1.0",
+  "api": "^6",
+  "entries": { "worker": "dist/worker.js" },
+  "requires": ["luoshu"],
+  "views": { "open": { "title": "Open a note", "kind": "view" } },
+  "capabilities": [
+    { "type": "luoshu.list", "paths": ["**"] },
+    { "type": "ui.view" },
+    { "type": "ui.command" }
+  ]
+}
