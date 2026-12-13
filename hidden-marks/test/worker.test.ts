@@ -381,7 +381,7 @@ describe('the settings for which elements hide', () => {
     const drawer = await started()
     await until(() => root(drawer, item(drawer)).length > 0)
     const view = await opened(drawer)
-    expect(view).not.toBe(instancesOf(drawer, 'elements')[0])
+    expect(instancesOf(drawer, 'elements')).toEqual([view])
     expect(boxes(drawer, view)).toEqual(elementKinds.map(kind => [`hide-${kind}`, true]))
     for (const instance of drawer.instances().map(one => one.instance)) expect(kindsIn(drawer.tree(instance) as Node | null)).not.toContain('popover')
     expect(elementKinds).toEqual(['bold', 'italic', 'strike', 'code', 'highlight', 'heading', 'bullet', 'quote', 'rule', 'link', 'fence'])
@@ -393,7 +393,40 @@ describe('the settings for which elements hide', () => {
     const view = await opened(drawer)
     press(drawer)
     await until(() => !drawer.instances().some(one => one.instance === view))
+    expect(instancesOf(drawer, 'elements')).toHaveLength(0)
+  })
+
+  it("closes the core's first instance of the view at start, so the boxes show only once the button is pressed", async () => {
+    const drawer = await started()
+    await until(() => root(drawer, item(drawer)).length > 0)
+    await until(() => instancesOf(drawer, 'elements').length === 0)
+    await tick(30)
+    expect(instancesOf(drawer, 'elements')).toEqual([])
+  })
+
+  it('closes the first instance again after a restart, with the item still there', async () => {
+    const drawer = new FakeDrawer()
+    const core = fakeCore({ manifest, drawer })
+    cores.push(core)
+    expect(await core.start(hiddenMarks)).toEqual({ state: 'ready' })
+    await until(() => instancesOf(drawer, 'elements').length === 0)
+    await core.stop()
+    expect(await core.start(hiddenMarks)).toEqual({ state: 'ready' })
+    await until(() => root(drawer, item(drawer)).length > 0)
+    await until(() => instancesOf(drawer, 'elements').length === 0)
+  })
+
+  it('opens one view for presses that come while it is opening, and shuts it on a press after', async () => {
+    const drawer = await started()
+    await until(() => root(drawer, item(drawer)).length > 0)
+    press(drawer)
+    press(drawer)
+    press(drawer)
+    await until(() => instancesOf(drawer, 'elements').length > 0 && boxes(drawer).length > 0)
+    await tick(30)
     expect(instancesOf(drawer, 'elements')).toHaveLength(1)
+    press(drawer)
+    await until(() => instancesOf(drawer, 'elements').length === 0)
   })
 
   it("shows an element's markdown once the human unticks it, keeps the choice in its storage and holds it in the next run", async () => {

@@ -12,7 +12,7 @@ import hiddenMarks from '../src/worker.ts'
 
 // The ten answers of 2026-11-09 against the real hidden-marks plugin: its worker runs on the fake core, its marks go
 // into the drawer's editor state as the bridge puts them there and the drawer's own rules act on them. The DOM's part
-// (a real Alt+mouse click, where Chromium puts typed text, the clipboard, the popover) is the Electron case in
+// (a real Alt+mouse click, where Chromium puts typed text, the clipboard) is the Electron case in
 // hetu's core/test/e2e/drawer.test.ts
 
 const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
@@ -487,6 +487,10 @@ describe('answer 8: copying gives the markdown', () => {
 describe('answer 9: the settings choose which elements hide', () => {
   it("shows bold's markers while Bold is unticked, every other element still hidden, and hides them once ticked", async () => {
     const note = await opened('x **bold** y\nx [link](https://e.com) y')
+    // The Marks button pressed, which opens the view with the boxes
+    const item = note.drawer.instances().find(one => one.view === 'settings')!.instance
+    note.drawer.emit({ topic: 'view.event', instance: item, node: 'marks', type: 'click' })
+    await until(() => note.drawer.instances().some(one => one.view === 'elements'))
     const settings = note.drawer.instances().find(one => one.view === 'elements')!.instance
     // The box's change as the view sends it, then the plugin's marks drawn again until the note looks as expected
     const choose = async (hides: boolean, looks: string) => {
