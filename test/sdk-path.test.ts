@@ -6,8 +6,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 const root = path.join(import.meta.dirname, '..')
 const sdkFolder = path.join(root, 'hetu', 'core', 'sdk').replaceAll('\\', '/')
 
-// What the folders the test made are, taken away even when the test fails
+// What the tests made, taken away even when a test fails, and nothing else: a path is claimed only when it is absent,
+// else the test fails and says so, so a folder that was there before is never deleted
 const made: string[] = []
+async function claim(entry: string): Promise<void> {
+  const there = await access(path.join(root, entry)).then(() => true, () => false)
+  if (there) throw new Error(`${entry} is there already: remove it by hand, this test only plants and deletes what it made`)
+  made.push(entry)
+}
 afterEach(async () => {
   for (const entry of made.splice(0)) await rm(path.join(root, entry), { recursive: true, force: true })
 })
@@ -15,6 +21,7 @@ afterEach(async () => {
 // A copy of the SDK's name under a folder's node_modules, git-ignored: whatever loads it runs its code. The files
 // are named by their export: index.js is ".", the rest ./<name>
 async function plant(folder: string, files: Record<string, string>): Promise<void> {
+  await claim(`${folder}/node_modules`)
   const sdk = path.join(root, folder, 'node_modules', '@hetu', 'sdk')
   await mkdir(sdk, { recursive: true })
   const exports = Object.fromEntries(Object.keys(files).map(file => [file === 'index.js' ? '.' : `./${file.replace(/\.js$/, '')}`, `./${file}`]))
@@ -77,8 +84,7 @@ describe('the SDK is never taken by package name where Node runs it', () => {
   // takes the build through shared/bundle.ts
   it.each(['hidden-marks', 'search'])('runs the real %s build with hetu\'s tools although a planted SDK is in node_modules', async name => {
     const folder = `.ep29-14-probe-${name}`
-    made.push(folder, 'shared/node_modules')
-    await rm(path.join(root, folder), { recursive: true, force: true })
+    await claim(folder)
     await cp(path.join(root, name), path.join(root, folder), { recursive: true, filter: from => !/[\\/](dist|node_modules|test)$/.test(from) })
     await plant(folder, planted)
     await plant('shared', planted)
@@ -95,7 +101,7 @@ describe('the SDK is never taken by package name where Node runs it', () => {
   it('resolves the SDK and its exports in a test file to hetu\'s files and refuses every other @hetu spelling, with a planted copy present', async () => {
     await plant('search', planted)
     const probe = 'search/test/planted-probe.test.ts'
-    made.push('search/node_modules', probe)
+    await claim(probe)
     const refused = ['@HETU/sdk', '@hetu\\sdk', '@hetu/sdk/', '@hetu/sdk?x', '@hetu./sdk', '@hetu /sdk', '@hetu/other']
     await writeFile(path.join(root, probe), `import { expect, it } from 'vitest'
 import * as main from '@hetu/sdk'
