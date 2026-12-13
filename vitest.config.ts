@@ -15,8 +15,12 @@ const sdk = Object.entries(exported).map(([subpath, file]) => ({
   replacement: path.join(sdkFolder, file),
 }))
 
+// Every other spelling of an @hetu name (case, a backslash, dots or spaces before the slash, a trailing slash or query)
+// goes to a file that throws, so none reaches a node_modules copy. It comes after the exact names above
+const refused = { find: /^@hetu[. ]*[\\/][\s\S]*$/i, replacement: path.join(import.meta.dirname, 'test', 'refuse-hetu-name.ts') }
+
 // A plain object, since vitest is hetu's and nothing at the root resolves vitest/config. hetu's own tests are its own
 export default {
-  resolve: { alias: [...sdk, ...packages] },
+  resolve: { alias: [...sdk, refused, ...packages] },
   test: { include: ['test/**/*.test.ts', '*/test/**/*.test.ts'], exclude: ['hetu/**', '**/node_modules/**'] },
 }
