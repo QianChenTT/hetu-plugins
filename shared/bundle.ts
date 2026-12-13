@@ -1,6 +1,6 @@
 import { copyFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { buildPlugin, type BuiltOutput } from '@hetu/sdk/esbuild'
+import { buildPlugin, type BuiltOutput } from '../hetu/core/sdk/build/esbuild.ts'
 
 // A plugin's worker and the script of its one frame bundled, then the frame's page and stylesheet copied beside them,
 // each where the manifest names it. name is the frame's, whose files are src/frame/<name>

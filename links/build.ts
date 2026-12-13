@@ -1,4 +1,4 @@
-import { checkManifest } from '@hetu/sdk/check-manifest'
+import { checkManifest } from '../hetu/core/sdk/build/check-manifest.ts'
 import { writeNotices } from '../notices.ts'
 import { bundleFrame } from '../shared/bundle.ts'
 

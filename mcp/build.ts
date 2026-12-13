@@ -1,5 +1,5 @@
-import { checkManifest } from '@hetu/sdk/check-manifest'
-import { buildPlugin } from '@hetu/sdk/esbuild'
+import { checkManifest } from '../hetu/core/sdk/build/check-manifest.ts'
+import { buildPlugin } from '../hetu/core/sdk/build/esbuild.ts'
 import { writeNotices } from '../notices.ts'
 
 const root = import.meta.dirname
