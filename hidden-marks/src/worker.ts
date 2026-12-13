@@ -232,11 +232,17 @@ export default definePlugin({
       if (made !== null) void ctx.try(ctx.editor.edit(event.instance, event.version, made.changes.toJSON(), made.selection))
     })
     // The settings: an item in the status row whose button opens a view with a box for each element, ticked while it
-    // hides. A change is stored, then every note marked again
-    const items = new Set<string>()
+    // hides. A change is stored, then every note marked again. hetu opens a first instance of every declared view when
+    // the plugin connects, and again whenever it learns the plugin's views anew, so the plugin closes each instance it
+    // didn't open itself and the boxes show only once the button is pressed
+    const buttons = new Set<string>()
     const panes = new Set<string>()
     // The view the button opened, shut by the next press
-    let mine: string | null = null
+    let opened: string | null = null
+    // A press is being answered. Another that comes meanwhile does nothing
+    let busy = false
+    // The instances of the view heard of while the button's own is opening, which can't be told apart until it answers
+    const unknown = new Set<string>()
     const button = (): UiNode => ({ kind: 'box', id: 'root', children: [{ kind: 'button', id: 'marks', text: 'Marks' }] })
     const boxes = (): UiNode => ({
       kind: 'box',
@@ -252,33 +258,43 @@ export default definePlugin({
     })
     ctx.ui.on('view.opened', event => {
       if (event.view === 'settings') {
-        items.add(event.instance)
+        buttons.add(event.instance)
         void ctx.try(ctx.ui.views.draw(event.instance, button()))
       } else if (event.view === 'elements') {
-        panes.add(event.instance)
-        void ctx.try(ctx.ui.views.draw(event.instance, boxes()))
+        if (busy) unknown.add(event.instance)
+        else if (event.instance !== opened) void ctx.try(ctx.ui.views.close(event.instance))
       }
     })
     ctx.ui.on('view.closed', event => {
-      items.delete(event.instance)
+      buttons.delete(event.instance)
       panes.delete(event.instance)
-      if (mine === event.instance) mine = null
+      unknown.delete(event.instance)
+      if (opened === event.instance) opened = null
     })
     const flip = async () => {
-      if (mine !== null) {
-        const shut = mine
-        mine = null
-        panes.delete(shut)
-        return void await ctx.try(ctx.ui.views.close(shut))
+      if (busy) return
+      busy = true
+      try {
+        if (opened !== null) {
+          const shut = opened
+          opened = null
+          panes.delete(shut)
+          return void await ctx.try(ctx.ui.views.close(shut))
+        }
+        const got = await ctx.try(ctx.ui.views.open('elements'))
+        // What hetu opened by itself meanwhile is shut, the button's own kept
+        for (const instance of unknown) if (!got.ok || instance !== got.value) void ctx.try(ctx.ui.views.close(instance))
+        unknown.clear()
+        if (!got.ok) return
+        opened = got.value
+        panes.add(got.value)
+        void ctx.try(ctx.ui.views.draw(got.value, boxes()))
+      } finally {
+        busy = false
       }
-      const got = await ctx.try(ctx.ui.views.open('elements'))
-      if (!got.ok) return
-      mine = got.value
-      panes.add(got.value)
-      void ctx.try(ctx.ui.views.draw(got.value, boxes()))
     }
     ctx.ui.on('view.event', event => {
-      if (items.has(event.instance) && event.node === 'marks' && event.type === 'click') return void flip()
+      if (buttons.has(event.instance) && event.node === 'marks' && event.type === 'click') return void flip()
       const kind = elementKinds.find(one => `hide-${one}` === event.node)
       if (!panes.has(event.instance) || event.type !== 'change' || kind === undefined || typeof event.value !== 'boolean') return
       if (event.value) shown.delete(kind)
