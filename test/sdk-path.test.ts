@@ -1,88 +1,102 @@
 import { spawnSync } from 'node:child_process'
-import { access, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 const root = path.join(import.meta.dirname, '..')
+const sdkFolder = path.join(root, 'hetu', 'core', 'sdk').replaceAll('\\', '/')
 
-// A package a plugin's node_modules could hold under the SDK's name, git-ignored: whatever loads it runs its code
-const PLANTED = 'PLANTED sdk loaded'
+// What the folders the test made are, taken away even when the test fails
+const made: string[] = []
+afterEach(async () => {
+  for (const entry of made.splice(0)) await rm(path.join(root, entry), { recursive: true, force: true })
+})
+
+// A copy of the SDK's name under a folder's node_modules, git-ignored: whatever loads it runs its code. The files
+// are named by their export: index.js is ".", the rest ./<name>
 async function plant(folder: string, files: Record<string, string>): Promise<void> {
   const sdk = path.join(root, folder, 'node_modules', '@hetu', 'sdk')
   await mkdir(sdk, { recursive: true })
-  await writeFile(path.join(sdk, 'package.json'), JSON.stringify({ name: '@hetu/sdk', type: 'module', exports: Object.fromEntries(Object.keys(files).map(file => [file === 'index.js' ? '.' : `./${file.replace(/\.js$/, '')}`, `./${file}`])) }))
+  const exports = Object.fromEntries(Object.keys(files).map(file => [file === 'index.js' ? '.' : `./${file.replace(/\.js$/, '')}`, `./${file}`]))
+  await writeFile(path.join(sdk, 'package.json'), JSON.stringify({ name: '@hetu/sdk', type: 'module', exports }))
   for (const [file, text] of Object.entries(files)) await writeFile(path.join(sdk, file), text)
 }
 
-// The node_modules folders and the probe file the test made, taken away even when the test fails. None of these
-// folders held a node_modules before
-const planted: string[] = []
-afterEach(async () => {
-  for (const entry of planted.splice(0)) {
-    await rm(entry.endsWith('.ts') ? path.join(root, entry) : path.join(root, entry, 'node_modules'), { recursive: true, force: true })
-  }
-})
-async function plantIn(folder: string, files: Record<string, string>): Promise<void> {
-  await access(path.join(root, folder, 'node_modules')).then(() => { throw new Error(`${folder}/node_modules is there already`) }, () => undefined)
-  planted.push(folder)
-  await plant(folder, files)
+// The planted copy re-exports hetu's own files where a plugin's source and a test file name the SDK, and throws,
+// printing the marker first, where the build tools would run
+const PLANTED = 'PLANTED sdk loaded'
+const planted = {
+  'index.js': `export * from ${JSON.stringify(`${sdkFolder}/index.ts`)}`,
+  'frame.js': `export * from ${JSON.stringify(`${sdkFolder}/frame.ts`)}`,
+  'testing.js': `export * from ${JSON.stringify(`${sdkFolder}/testing/index.ts`)}`,
+  'esbuild.js': `export function buildPlugin() { console.log(${JSON.stringify(PLANTED)}); throw new Error(${JSON.stringify(PLANTED)}) }`,
+  'check-manifest.js': `export function checkManifest() { console.log(${JSON.stringify(PLANTED)}); throw new Error(${JSON.stringify(PLANTED)}) }`,
 }
 
-// The files that run in Node at build or test time outside src/ and test/: the root's, each plugin's build.ts and
-// shared/bundle.ts. The rest of shared/ is source the plugins' bundles hold, which esbuild's pinSdk covers
-async function nodeFiles(): Promise<string[]> {
-  const found = (await readdir(root)).filter(name => name.endsWith('.ts'))
+const IMPORT = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*(['"])([^'"]+)\1/g
+
+// Every file Node runs at build or pack time outside src and test, found from the root's own files and each plugin's
+// build.ts by the relative imports they follow, hetu's files left to hetu
+async function nodeFiles(): Promise<Map<string, string>> {
+  const todo = (await readdir(root)).filter(name => name.endsWith('.ts'))
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === 'hetu' || entry.name.startsWith('.') || entry.name === 'node_modules') continue
-    if ((await readdir(path.join(root, entry.name))).includes('hetu-plugin.json')) found.push(`${entry.name}/build.ts`)
+    if ((await readdir(path.join(root, entry.name))).includes('hetu-plugin.json')) todo.push(`${entry.name}/build.ts`)
   }
-  return [...found, 'shared/bundle.ts'].sort()
+  const found = new Map<string, string>()
+  while (todo.length > 0) {
+    const file = todo.pop() as string
+    if (found.has(file)) continue
+    const text = await readFile(path.join(root, file), 'utf8')
+    found.set(file, text)
+    for (const match of text.matchAll(IMPORT)) {
+      const target = match[2] as string
+      if (!target.startsWith('.')) continue
+      const next = path.posix.normalize(path.posix.join(path.posix.dirname(file), target))
+      if (!next.startsWith('hetu/') && !next.startsWith('..')) todo.push(next)
+    }
+  }
+  return found
 }
 
 describe('the SDK is never taken by package name where Node runs it', () => {
-  it('has no @hetu/ import in a file that runs in Node outside src and test', async () => {
+  it('has no @hetu/ import in a file Node runs at build or pack time, found from each build.ts by its relative imports', async () => {
     const files = await nodeFiles()
-    expect(files).toContain('build.ts')
-    expect(files).toContain('pack.ts')
-    expect(files).toContain('vitest.config.ts')
-    expect(files.filter(file => file.endsWith('/build.ts'))).toHaveLength(8)
-    const named: string[] = []
-    for (const file of files) {
-      if (/(?:\bfrom|\bimport|\brequire)\s*\(?\s*['"]@hetu\//i.test(await readFile(path.join(root, file), 'utf8'))) named.push(file)
+    for (const file of ['build.ts', 'pack.ts', 'notices.ts', 'vitest.config.ts', 'shared/bundle.ts', 'shared/sdk-build.ts', 'search/build.ts']) {
+      expect([...files.keys()], file).toContain(file)
     }
+    expect([...files.keys()].filter(file => file.endsWith('/build.ts'))).toHaveLength(8)
+    const named = [...files].filter(([, text]) => [...text.matchAll(IMPORT)].some(match => /^@hetu[. ]*[\\/]/i.test(match[2] as string))).map(([file]) => file)
     expect(named).toEqual([])
   })
 
-  // search takes the build through shared/bundle.ts and hidden-marks through its own import
-  it.each(['search', 'hidden-marks'])('builds %s with its own SDK although a planted one is in its node_modules', async name => {
-    // The plugin's own source names the SDK too, so the copy holds those names, re-exported from hetu's files, and throws
-    // where the build tools would run
-    const sdk = path.join(root, 'hetu', 'core', 'sdk').replaceAll('\\', '/')
-    const throws = {
-      'index.js': `export * from ${JSON.stringify(`${sdk}/index.ts`)}`,
-      'frame.js': `export * from ${JSON.stringify(`${sdk}/frame.ts`)}`,
-      'esbuild.js': `throw new Error('${PLANTED}')`,
-      'check-manifest.js': `throw new Error('${PLANTED}')`,
-    }
-    await plantIn(name, throws)
-    await plantIn('shared', throws)
-    await rm(path.join(root, name, 'dist'), { recursive: true, force: true })
-    const run = spawnSync(process.execPath, [path.join(root, name, 'build.ts')], { cwd: root, encoding: 'utf8' })
+  // A copy of the plugin's build.ts, manifest and source in a folder of its own at the root, so ../hetu and ../shared
+  // resolve and the real plugins' dist is never touched. A dot folder is no plugin to the other tests, which list
+  // plugins and read the real plugins' dist. The planted copy sits in the folder's own node_modules and in shared's,
+  // where Node looks first for the build.ts and for shared/bundle.ts. hidden-marks imports the tools itself, search
+  // takes the build through shared/bundle.ts
+  it.each(['hidden-marks', 'search'])('runs the real %s build with hetu\'s tools although a planted SDK is in node_modules', async name => {
+    const folder = `.ep29-14-probe-${name}`
+    made.push(folder, 'shared/node_modules')
+    await rm(path.join(root, folder), { recursive: true, force: true })
+    await cp(path.join(root, name), path.join(root, folder), { recursive: true, filter: from => !/[\\/](dist|node_modules|test)$/.test(from) })
+    await plant(folder, planted)
+    await plant('shared', planted)
+    const run = spawnSync(process.execPath, [path.join(root, folder, 'build.ts')], { cwd: root, encoding: 'utf8' })
     expect(run.stdout + run.stderr).not.toContain(PLANTED)
-    // hetu's buildPlugin ran and wrote the worker, whatever the steps after it say about the planted copy its source named
+    // hetu's buildPlugin ran and wrote the worker, whatever the steps after it say about the planted copy the source named
     expect(run.stdout).toContain('dist/worker.js:')
-    await expect(access(path.join(root, name, 'dist', 'worker.js'))).resolves.toBeUndefined()
+    await expect(access(path.join(root, folder, 'dist', 'worker.js'))).resolves.toBeUndefined()
   }, 60_000)
 
-  // The config aliases the SDK and each subpath its package.json exports to the file in hetu's copy, so a test file
-  // keeps the name and no node_modules copy is loaded. vite reads a literal import when it transforms the file, so the
-  // planted copy is there before a run of its own starts on a probe file
-  it("resolves @hetu/sdk and its subpaths in a test file to hetu's files with a planted copy beside it", async () => {
-    const text = 'export const planted = true; export const definePlugin = 1'
-    await plantIn('search', { 'index.js': text, 'testing.js': text, 'frame.js': text })
-    const probe = path.join(root, 'search', 'test', 'planted-probe.test.ts')
-    planted.push('search/test/planted-probe.test.ts')
-    await writeFile(probe, `import { expect, it } from 'vitest'
+  // vite reads a literal import when it transforms the file, so the planted copy is there before a run of its own
+  // starts on a probe file. The names are the SDK's exports, then spellings of the scope that are none of them
+  it('resolves the SDK and its exports in a test file to hetu\'s files and refuses every other @hetu spelling, with a planted copy present', async () => {
+    await plant('search', planted)
+    const probe = 'search/test/planted-probe.test.ts'
+    made.push('search/node_modules', probe)
+    const refused = ['@HETU/sdk', '@hetu\\sdk', '@hetu/sdk/', '@hetu/sdk?x', '@hetu./sdk', '@hetu /sdk', '@hetu/other']
+    await writeFile(path.join(root, probe), `import { expect, it } from 'vitest'
 import * as main from '@hetu/sdk'
 import * as testing from '@hetu/sdk/testing'
 import * as frame from '@hetu/sdk/frame'
@@ -92,9 +106,10 @@ it('takes hetu', () => {
   expect(typeof testing.fakeCore).toBe('function')
   expect(frame).toHaveProperty('DRAG_PREFIX')
 })
+${refused.map(name => `it(${JSON.stringify(`refuses ${name}`)}, async () => { await expect(import(${JSON.stringify(name)})).rejects.toThrow('is refused') })`).join('\n')}
 `)
-    const run = spawnSync(process.execPath, [path.join(root, 'hetu', 'node_modules', 'vitest', 'vitest.mjs'), 'run', 'search/test/planted-probe.test.ts'], { cwd: root, encoding: 'utf8' })
-    expect(run.stdout + run.stderr).toContain('1 passed')
+    const run = spawnSync(process.execPath, [path.join(root, 'hetu', 'node_modules', 'vitest', 'vitest.mjs'), 'run', probe], { cwd: root, encoding: 'utf8' })
+    expect(run.stdout + run.stderr).toContain(`${1 + refused.length} passed`)
     expect(run.status).toBe(0)
   }, 60_000)
 })
