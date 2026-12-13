@@ -41,8 +41,11 @@ export type Syntax = {
   readonly kinds?: Readonly<Record<string, string>>
   // Whether the node is text though the parser reads an element in it
   plain?(node: SyntaxNode, page: Page): boolean
-  // Whether the node's markers stay shown while the human types it
+  // Whether the node's markers stay shown and its line styles wait while the human types it
   waits?(node: SyntaxNode): boolean
+  // The elements whose opening markers start a line of their text. A line those markers alone would hide whole keeps
+  // them shown while it waits, until text follows them
+  readonly lineOpeners?: readonly string[]
   // Draws a node in another syntax's place, true when it did. Nothing else is drawn for the node or in it
   takes?(node: SyntaxNode, page: Page): boolean
   // Draws what a node needs past its style and markers, a block's lines only inside the range within

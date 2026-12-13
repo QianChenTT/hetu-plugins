@@ -145,11 +145,12 @@ export default definePlugin({
         known.set(key, [...known.get(key) ?? [], kept.group])
       }
       note.reread = false
-      // An element waits from a change that ends in it or right after it. One hidden before a change in it stays hidden
+      // An element waits from a change that ends in it or right after it. One hidden before a change in it stays hidden.
+      // A line of its own waits from any change that ends on it, a Backspace included
       const same = (named: Named) => (one: Named) => one.name === named.name && one.from === named.from && one.to === named.to
       const hidden = (named: Named) => note.groups.some(kept => (reread ? kept.name === named.name && kept.sign === signOf(named) : same(named)(kept)))
-      const waits = (named: Named, end: number) => note.waiting.some(same(named))
-        || note.changed.some(({ at, put }) => at > named.from && at <= end && (at >= named.to ? put : !hidden(named)))
+      const waits = (named: Named, end: number, ownLine: boolean) => note.waiting.some(same(named))
+        || note.changed.some(({ at, put }) => at > named.from && at <= end && (ownLine || (at >= named.to ? put : !hidden(named))))
       const waiting = new Map<number, Waiting>()
       const groups: Kept[] = []
       const elements = hiddenMarks(state, [range], named => {
@@ -157,8 +158,8 @@ export default definePlugin({
         const group = known.get(keyOf(named.name, named.from, sign))?.shift() ?? `g${++note.named}`
         groups.push({ ...named, sign, group })
         return group
-      }, shown, (named, end) => {
-        const wait = waits(named, end)
+      }, shown, (named, end, ownLine) => {
+        const wait = waits(named, end, ownLine)
         if (wait) waiting.set(named.from, { ...named, end })
         return wait
       }, () => {
@@ -184,7 +185,8 @@ export default definePlugin({
     }
 
     // Whether the caret is still at the elements that wait, those it left marked as any other. A read ahead of the copy is
-    // asked again by the pass after its change
+    // asked again by the pass after its change. It runs only after a pass, which a change, a viewport moved or a format
+    // key brings. The plugin hears no caret move, so one left by a click or an arrow key waits shown until one of those
     const ask = async (instance: string, note: Note) => {
       if (note.asking || note.waiting.length === 0) return
       note.asking = true

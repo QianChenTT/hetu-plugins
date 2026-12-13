@@ -14,6 +14,10 @@ const headings = Object.fromEntries([1, 2, 3, 4, 5, 6].flatMap(level => [[`ATXHe
 
 export const blocks: Syntax = {
   kinds: { ...headings, ListItem: 'bullet', Blockquote: 'quote', HorizontalRule: 'rule', FencedCode: 'fence' },
+  // A setext underline being typed may yet be a bullet or text, so it shows and the line above stays text while it
+  // waits. A rule being typed shows as typed too, as hiding it would hide the caret's line whole
+  waits: node => node.name.startsWith('SetextHeading') || node.name === 'HorizontalRule',
+  lineOpeners: [...[1, 2, 3, 4, 5, 6].map(level => `ATXHeading${level}`), 'Blockquote'],
   draws(node, page, { from, to }) {
     const parent = node.parent ?? node
     const heading = HEADING.exec(node.name)
@@ -21,7 +25,8 @@ export const blocks: Syntax = {
     switch (node.name) {
       case 'HeaderMark': {
         if (parent.name.startsWith('Setext')) page.hide(parent, node.from, node.to, 'close')
-        else if (node.from === page.doc.lineAt(node.from).from) {
+        // The first opens it, in a quote too, where it doesn't start its line
+        else if (node.from === parent.from) {
           // The opening #'s and the space after them
           page.hide(parent, node.from, page.text(node.to, node.to + 1) === ' ' ? node.to + 1 : node.to, 'open')
         } else {
