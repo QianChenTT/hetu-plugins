@@ -347,31 +347,86 @@ describe('a run the human empties', () => {
 })
 
 describe('the settings for which elements hide', () => {
-  const settingsView = (drawer: FakeDrawer) => drawer.instances().find(one => one.view === 'settings')?.instance ?? ''
   type Node = { kind: string, id: string, checked?: boolean, children?: Node[] }
-  const root = (drawer: FakeDrawer) => (drawer.tree(settingsView(drawer)) as Node | null)?.children ?? []
-  // The boxes in the popover the item's button opens, none while it is shut
-  const boxes = (drawer: FakeDrawer) => (root(drawer).find(child => child.kind === 'popover')?.children ?? [])
+  const instancesOf = (drawer: FakeDrawer, view: string) => drawer.instances().filter(one => one.view === view).map(one => one.instance)
+  // The item in the status row, whose button opens the view
+  const item = (drawer: FakeDrawer) => instancesOf(drawer, 'settings')[0] ?? ''
+  const root = (drawer: FakeDrawer, instance: string) => (drawer.tree(instance) as Node | null)?.children ?? []
+  const kindsIn = (node: Node | null): string[] => (node === null ? [] : [node.kind, ...(node.children ?? []).flatMap(child => kindsIn(child))])
+  // The boxes of the latest view the button opened
+  const latest = (drawer: FakeDrawer) => instancesOf(drawer, 'elements').at(-1) ?? ''
+  const boxes = (drawer: FakeDrawer, instance = latest(drawer)) => root(drawer, instance)
     .filter(child => child.kind === 'checkbox').map(child => [child.id, child.checked])
-  const press = (drawer: FakeDrawer) => drawer.emit({ topic: 'view.event', instance: settingsView(drawer), node: 'marks', type: 'click' })
+  const press = (drawer: FakeDrawer) => drawer.emit({ topic: 'view.event', instance: item(drawer), node: 'marks', type: 'click' })
   const hiddenAt = (drawer: FakeDrawer, instance: string, from: number) => marksOn(drawer, instance).some(mark => mark.kind === 'hide' && mark.from === from)
+  // The button pressed and the view it opened drawn
+  const opened = async (drawer: FakeDrawer) => {
+    const before = instancesOf(drawer, 'elements').length
+    press(drawer)
+    await until(() => instancesOf(drawer, 'elements').length > before && boxes(drawer).length > 0)
+    return latest(drawer)
+  }
 
-  it('is a small item with a button, so it takes no place a view would in the layout', async () => {
-    expect(JSON.parse(await readFile(manifest, 'utf8')).views).toEqual({ settings: { title: 'Hidden marks', kind: 'item' } })
+  it('declares a small item with a button and a view for the boxes', async () => {
+    expect(JSON.parse(await readFile(manifest, 'utf8')).views).toEqual({
+      settings: { title: 'Hidden marks', kind: 'item' },
+      elements: { title: 'Hidden marks settings', kind: 'view' },
+    })
     const drawer = await started()
-    await until(() => root(drawer).length > 0)
-    expect(root(drawer).map(child => child.kind)).toEqual(['button'])
+    await until(() => root(drawer, item(drawer)).length > 0)
+    expect(root(drawer, item(drawer)).map(child => child.kind)).toEqual(['button'])
   })
 
-  it('opens a popover from its button with a box for each element answer 7 names, each ticked as hidden at first then shuts it again', async () => {
+  it('opens the view from its button with a box for each element answer 7 names, each ticked as hidden at first, and draws no popover', async () => {
     const drawer = await started()
-    await until(() => root(drawer).length > 0)
-    press(drawer)
-    await until(() => boxes(drawer).length > 0)
-    expect(boxes(drawer)).toEqual(elementKinds.map(kind => [`hide-${kind}`, true]))
-    press(drawer)
-    await until(() => boxes(drawer).length === 0)
+    await until(() => root(drawer, item(drawer)).length > 0)
+    const view = await opened(drawer)
+    expect(instancesOf(drawer, 'elements')).toEqual([view])
+    expect(boxes(drawer, view)).toEqual(elementKinds.map(kind => [`hide-${kind}`, true]))
+    for (const instance of drawer.instances().map(one => one.instance)) expect(kindsIn(drawer.tree(instance) as Node | null)).not.toContain('popover')
     expect(elementKinds).toEqual(['bold', 'italic', 'strike', 'code', 'highlight', 'heading', 'bullet', 'quote', 'rule', 'link', 'fence'])
+  })
+
+  it('shuts the view it opened on the next press of the button', async () => {
+    const drawer = await started()
+    await until(() => root(drawer, item(drawer)).length > 0)
+    const view = await opened(drawer)
+    press(drawer)
+    await until(() => !drawer.instances().some(one => one.instance === view))
+    expect(instancesOf(drawer, 'elements')).toHaveLength(0)
+  })
+
+  it("closes the core's first instance of the view at start, so the boxes show only once the button is pressed", async () => {
+    const drawer = await started()
+    await until(() => root(drawer, item(drawer)).length > 0)
+    await until(() => instancesOf(drawer, 'elements').length === 0)
+    await tick(30)
+    expect(instancesOf(drawer, 'elements')).toEqual([])
+  })
+
+  it('closes the first instance again after a restart, with the item still there', async () => {
+    const drawer = new FakeDrawer()
+    const core = fakeCore({ manifest, drawer })
+    cores.push(core)
+    expect(await core.start(hiddenMarks)).toEqual({ state: 'ready' })
+    await until(() => instancesOf(drawer, 'elements').length === 0)
+    await core.stop()
+    expect(await core.start(hiddenMarks)).toEqual({ state: 'ready' })
+    await until(() => root(drawer, item(drawer)).length > 0)
+    await until(() => instancesOf(drawer, 'elements').length === 0)
+  })
+
+  it('opens one view for presses that come while it is opening, and shuts it on a press after', async () => {
+    const drawer = await started()
+    await until(() => root(drawer, item(drawer)).length > 0)
+    press(drawer)
+    press(drawer)
+    press(drawer)
+    await until(() => instancesOf(drawer, 'elements').length > 0 && boxes(drawer).length > 0)
+    await tick(30)
+    expect(instancesOf(drawer, 'elements')).toHaveLength(1)
+    press(drawer)
+    await until(() => instancesOf(drawer, 'elements').length === 0)
   })
 
   it("shows an element's markdown once the human unticks it, keeps the choice in its storage and holds it in the next run", async () => {
@@ -381,23 +436,21 @@ describe('the settings for which elements hide', () => {
     expect(await core.start(hiddenMarks)).toEqual({ state: 'ready' })
     const instance = drawer.openNote('notes/a.md', '**a** *b*')
     await until(() => hiddenAt(drawer, instance, 0) && hiddenAt(drawer, instance, 6))
-    press(drawer)
-    await until(() => boxes(drawer).length > 0)
-    drawer.emit({ topic: 'view.event', instance: settingsView(drawer), node: 'hide-bold', type: 'change', value: false })
+    const view = await opened(drawer)
+    drawer.emit({ topic: 'view.event', instance: view, node: 'hide-bold', type: 'change', value: false })
     await until(() => !hiddenAt(drawer, instance, 0))
     expect(hiddenAt(drawer, instance, 6)).toBe(true)
     expect(has(drawer, instance, strong(0, 5))).toBe(true)
-    expect(boxes(drawer)[0]).toEqual(['hide-bold', false])
+    expect(boxes(drawer, view)[0]).toEqual(['hide-bold', false])
     expect(core.stored('storage', 'shown')).toEqual(['bold'])
     await core.stop()
     expect(await core.start(hiddenMarks)).toEqual({ state: 'ready' })
-    await until(() => root(drawer).length > 0)
-    press(drawer)
-    await until(() => boxes(drawer).length > 0)
-    expect(boxes(drawer)[0]).toEqual(['hide-bold', false])
-    const again = drawer.openNote('notes/b.md', '**a** *b*')
-    await until(() => hiddenAt(drawer, again, 6))
-    expect(hiddenAt(drawer, again, 0)).toBe(false)
+    await until(() => root(drawer, item(drawer)).length > 0)
+    const again = await opened(drawer)
+    expect(boxes(drawer, again)[0]).toEqual(['hide-bold', false])
+    const other = drawer.openNote('notes/b.md', '**a** *b*')
+    await until(() => hiddenAt(drawer, other, 6))
+    expect(hiddenAt(drawer, other, 0)).toBe(false)
   })
 })
 

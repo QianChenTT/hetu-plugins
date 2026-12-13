@@ -4,7 +4,10 @@
   "version": "0.1.0",
   "api": "^3",
   "entries": { "worker": "dist/worker.js" },
-  "views": { "settings": { "title": "Hidden marks", "kind": "item" } },
+  "views": {
+    "settings": { "title": "Hidden marks", "kind": "item" },
+    "elements": { "title": "Hidden marks settings", "kind": "view" }
+  },
   "capabilities": [
     { "type": "ui.read", "paths": ["**"] },
     { "type": "ui.edit", "paths": ["**"] },
