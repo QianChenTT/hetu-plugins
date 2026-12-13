@@ -1,5 +1,5 @@
 import { defineLanguageFacet, ensureSyntaxTree, Language, LanguageSupport, syntaxTree } from '@codemirror/language'
-import type { EditorState, Extension } from '@codemirror/state'
+import type { EditorState, Extension, Text } from '@codemirror/state'
 import { IterMode, type SyntaxNode } from '@lezer/common'
 import { parser } from '@lezer/markdown'
 import { additions, runKinds as additionKinds } from './additions/index.ts'
@@ -26,6 +26,7 @@ export function markdownSupport(): Extension {
 const inlineStyles: Readonly<Record<string, MarkStyle>> = Object.assign({}, ...syntaxes.map(syntax => syntax.styles))
 const hiddenNodes = new Set(syntaxes.flatMap(syntax => syntax.markers ?? []))
 const kindOf: Readonly<Record<string, string>> = Object.assign({}, ...syntaxes.map(syntax => syntax.kinds))
+const leads = new Set(syntaxes.flatMap(syntax => syntax.leads ?? []))
 
 // How long one call may parse to reach the ranges asked for. Whatever isn't parsed yet comes on a later call
 const PARSE_MS = 50
@@ -88,7 +89,9 @@ export function hiddenMarks(
       const group = page.group(owner)
       page.add(owner, edge === undefined ? { kind: 'hide', from, to, group } : { kind: 'hide', from, to, group, edge })
     },
-    line: (owner, at, style) => page.add(owner, { kind: 'line', from: state.doc.lineAt(at).from, style, group: page.group(owner) }),
+    line(owner, at, style) {
+      if (!waiting(owner)) page.add(owner, { kind: 'line', from: state.doc.lineAt(at).from, style, group: page.group(owner) })
+    },
   }
   const plain = (node: SyntaxNode) => syntaxes.some(syntax => syntax.plain?.(node, page))
   const waiting = (node: SyntaxNode) => syntaxes.some(syntax => syntax.waits?.(node)) && waits({ name: node.name, from: node.from, to: node.to }, markersEnd(node))
@@ -119,7 +122,40 @@ export function hiddenMarks(
       },
     })
   }
+  showLone(state.doc, elements)
   return [...elements.values()]
+}
+
+// The opening markers of a line they alone would hide whole, as ## or > with nothing after, shown: hetu's caret on a
+// line with nothing shown takes the next key onto the line above. They hide once text follows them
+function showLone(doc: Text, elements: ReadonlyMap<string, Element>): void {
+  type Line = { from: number, to: number, shown: boolean, hides: { mark: Mark & { kind: 'hide' }, lead: boolean }[] }
+  const lines = new Map<number, Line>()
+  const each = (from: number, to: number, put: (line: Line) => void) => {
+    for (let at = from; ;) {
+      const { from: start, to: end } = doc.lineAt(at)
+      let line = lines.get(start)
+      if (line === undefined) lines.set(start, line = { from: start, to: end, shown: false, hides: [] })
+      put(line)
+      if (end >= to || end >= doc.length) return
+      at = end + 1
+    }
+  }
+  for (const [key, element] of elements) {
+    const lead = leads.has(key.slice(0, key.indexOf(' ')))
+    for (const mark of element.marks) {
+      if (mark.kind === 'hide') each(mark.from, mark.to, line => void line.hides.push({ mark, lead: lead && mark.edge === 'open' }))
+      else if (mark.kind === 'widget' || mark.kind === 'task' || mark.kind === 'table') each(mark.from, mark.to, line => void (line.shown = true))
+    }
+  }
+  const lone = new Set<Mark>()
+  for (const line of lines.values()) {
+    if (line.shown || line.to === line.from || !line.hides.every(one => one.lead)) continue
+    let at = line.from
+    for (const { mark } of [...line.hides].sort((a, b) => a.mark.from - b.mark.from)) if (mark.from <= at) at = Math.max(at, mark.to)
+    if (at >= line.to) for (const { mark } of line.hides) lone.add(mark)
+  }
+  if (lone.size > 0) for (const element of elements.values()) element.marks = element.marks.filter(mark => !lone.has(mark))
 }
 
 // The marks of the elements nearest around, each element whole, up to max. Those farthest from it are dropped first and
