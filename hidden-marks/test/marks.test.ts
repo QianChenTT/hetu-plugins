@@ -152,6 +152,37 @@ describe("an element's markers", () => {
   })
 })
 
+describe('a line its opening markers alone would hide whole', () => {
+  it.each([
+    ['an empty heading', '## ', 'h2'],
+    ['an empty heading with no space', '##', 'h2'],
+    ['an empty quote', '> ', 'quote'],
+    ['an empty quote inside a quote', '> > ', 'quote'],
+    ['an empty heading in a quote', '> ## ', 'h2'],
+  ])('shows them, its line styles kept: %s', (_case, text, style) => {
+    const marks = marksOf(text)
+    expect(hides(marks)).toEqual([])
+    expect(marks.some(mark => mark.kind === 'line' && mark.style === style)).toBe(true)
+  })
+
+  it('hides them once text follows them', () => {
+    expect(hides(marksOf('## x'))).toEqual([{ kind: 'hide', from: 0, to: 3, group: 'g0ATXHeading2', edge: 'open' }])
+    expect(hides(marksOf('> > x')).map(mark => [mark.from, mark.to])).toEqual([[0, 2], [2, 4]])
+    expect(hides(marksOf('> ## x')).map(mark => [mark.from, mark.to, mark.kind === 'hide' && mark.edge])).toEqual([[0, 2, 'open'], [2, 5, 'open']])
+  })
+
+  it("shows only that line's, the quote's other lines hidden", () => {
+    expect(hides(marksOf('> a\n>\n> b')).map(mark => [mark.from, mark.to])).toEqual([[0, 2], [6, 8]])
+  })
+
+  it('leaves the lines markers stand for hidden: a rule, a fence and a setext underline', () => {
+    expect(hides(marksOf('---')).map(mark => [mark.from, mark.to])).toEqual([[0, 3]])
+    expect(hides(marksOf('```\ncode\n```')).map(mark => [mark.from, mark.to])).toEqual([[0, 3], [9, 12]])
+    expect(hides(marksOf('T\n=')).map(mark => [mark.from, mark.to])).toEqual([[2, 3]])
+    expect(hides(marksOf('> ---')).map(mark => [mark.from, mark.to])).toEqual([[0, 2], [2, 5]])
+  })
+})
+
 describe('a fenced block reaching past the ranges', () => {
   it('styles only its lines inside them', () => {
     const text = `\`\`\`\n${Array.from({ length: 100 }, (_, n) => `line ${n}`).join('\n')}\n\`\`\``
