@@ -153,33 +153,67 @@ describe("an element's markers", () => {
 })
 
 describe('a line its opening markers alone would hide whole', () => {
+  type Asked = { name: string, from: number, to: number, end: number, ownLine: boolean }
+  // The marks with the elements and lines named waiting, each one asked about kept in asked
+  const waitingOf = (text: string, waiting: (asked: Asked) => boolean) => {
+    const state = stateOf(text)
+    const asked: Asked[] = []
+    const marks = hiddenMarks(state, [{ from: 0, to: state.doc.length }], byStart, new Set(), (element, end, ownLine) => {
+      asked.push({ ...element, end, ownLine })
+      return waiting({ ...element, end, ownLine })
+    }).flatMap(element => element.marks)
+    return { marks, asked }
+  }
+  const spans = (marks: Mark[]) => hides(marks).map(mark => [mark.from, mark.to])
+
   it.each([
     ['an empty heading', '## ', 'h2'],
     ['an empty heading with no space', '##', 'h2'],
     ['an empty quote', '> ', 'quote'],
     ['an empty quote inside a quote', '> > ', 'quote'],
     ['an empty heading in a quote', '> ## ', 'h2'],
-  ])('shows them, its line styles kept: %s', (_case, text, style) => {
-    const marks = marksOf(text)
+  ])('shows them while the line waits and hides them whole once it no longer does, its line styles kept: %s', (_case, text, style) => {
+    const { marks, asked } = waitingOf(text, () => true)
     expect(hides(marks)).toEqual([])
     expect(marks.some(mark => mark.kind === 'line' && mark.style === style)).toBe(true)
+    expect(asked).toEqual([{ name: 'LoneOpeners', from: 0, to: text.length, end: text.length, ownLine: true }])
+    const left = marksOf(text)
+    expect(spans(left).at(-1)?.[1]).toBe(text.length)
+    expect(left.some(mark => mark.kind === 'line' && mark.style === style)).toBe(true)
   })
 
-  it('hides them once text follows them', () => {
+  it('hides them once text follows them, asking nothing', () => {
+    for (const text of ['## x', '> > x', '> ## x']) expect(waitingOf(text, () => true).asked).toEqual([])
     expect(hides(marksOf('## x'))).toEqual([{ kind: 'hide', from: 0, to: 3, group: 'g0ATXHeading2', edge: 'open' }])
-    expect(hides(marksOf('> > x')).map(mark => [mark.from, mark.to])).toEqual([[0, 2], [2, 4]])
+    expect(spans(marksOf('> > x'))).toEqual([[0, 2], [2, 4]])
     expect(hides(marksOf('> ## x')).map(mark => [mark.from, mark.to, mark.kind === 'hide' && mark.edge])).toEqual([[0, 2, 'open'], [2, 5, 'open']])
   })
 
-  it("shows only that line's, the quote's other lines hidden", () => {
-    expect(hides(marksOf('> a\n>\n> b')).map(mark => [mark.from, mark.to])).toEqual([[0, 2], [6, 8]])
+  // D-301, answer 3: syntax hidden again when the cursor leaves
+  it("shows only that line's marker while it waits, the quote's other lines hidden, and hides it when it doesn't", () => {
+    const text = '> a\n>\n> b'
+    const { marks, asked } = waitingOf(text, () => true)
+    expect(spans(marks)).toEqual([[0, 2], [6, 8]])
+    expect(asked).toEqual([{ name: 'LoneOpeners', from: 4, to: 5, end: 5, ownLine: true }])
+    expect(spans(marksOf(text))).toEqual([[0, 2], [4, 5], [6, 8]])
+  })
+
+  it('shows a rule while it waits and hides it whole when it does not', () => {
+    const { marks, asked } = waitingOf('abc\n\n***', one => one.name === 'HorizontalRule')
+    // Asked once for its marker and once for its line style
+    expect(new Set(asked.map(one => JSON.stringify(one)))).toEqual(new Set([JSON.stringify({ name: 'HorizontalRule', from: 5, to: 8, end: 8, ownLine: false })]))
+    expect(marks.filter(mark => mark.kind === 'hide' || mark.kind === 'line')).toEqual([])
+    expect(sorted(marksOf('abc\n\n***')).filter(mark => mark.kind !== 'mark')).toEqual([
+      { kind: 'hide', from: 5, to: 8, group: 'g5HorizontalRule' },
+      { kind: 'line', from: 5, style: 'rule', group: 'g5HorizontalRule' },
+    ])
   })
 
   it('leaves the lines markers stand for hidden: a rule, a fence and a setext underline', () => {
-    expect(hides(marksOf('---')).map(mark => [mark.from, mark.to])).toEqual([[0, 3]])
-    expect(hides(marksOf('```\ncode\n```')).map(mark => [mark.from, mark.to])).toEqual([[0, 3], [9, 12]])
-    expect(hides(marksOf('T\n=')).map(mark => [mark.from, mark.to])).toEqual([[2, 3]])
-    expect(hides(marksOf('> ---')).map(mark => [mark.from, mark.to])).toEqual([[0, 2], [2, 5]])
+    expect(spans(marksOf('---'))).toEqual([[0, 3]])
+    expect(spans(marksOf('```\ncode\n```'))).toEqual([[0, 3], [9, 12]])
+    expect(spans(marksOf('T\n='))).toEqual([[2, 3]])
+    expect(spans(marksOf('> ---'))).toEqual([[0, 2], [2, 5]])
   })
 })
 

@@ -682,8 +682,11 @@ describe('the marks beside links, typed by hand', () => {
 })
 
 // D-301 leaves which line shows while typing open. A line hidden whole takes the next key onto the line above, so a line
-// typed is never hidden whole: a setext underline waits as a link's target does (D-859) and a lone opening marker hides
-// once text follows it
+// being typed is never hidden whole: a setext underline and a rule wait as a link's target does (D-859) and a lone
+// opening marker shows while its line waits, until text follows it. D-301's answer 3 hides each again once the caret
+// leaves, which the plugin learns only at its next pass, a change, a viewport moved or a format key, as it hears no
+// caret move. The harness puts a key at the caret, so where the key lands passes either way: what proves the cause gone
+// is the caret's line never hidden whole and what is visible
 describe('a line typed under text or alone', () => {
   // Whether the caret's line is hidden whole, nothing on it shown
   const hiddenWhole = (note: Note) => {
@@ -699,14 +702,14 @@ describe('a line typed under text or alone', () => {
   it.each([
     ['==', 'h1'],
     ['--', 'h2'],
-  ])('%s under text is shown as typed and the line above stays text until the caret leaves', async (underline, style) => {
+  ])('%s under text: the caret\'s line never hidden whole and the line above text while typed, a heading once a key moves the caret off', async (underline, style) => {
     const note = await opened('abc\n')
     await note.click(4)
     for (const [at, char] of [...underline].entries()) {
       await note.keys(char)
-      expect([note.text, note.head, note.visible]).toEqual([`abc\n${underline.slice(0, at + 1)}`, 5 + at, note.text])
       expect(hiddenWhole(note)).toBe(false)
       expect(lineStyles(note)).toEqual([])
+      expect([note.text, note.head, note.visible]).toEqual([`abc\n${underline.slice(0, at + 1)}`, 5 + at, note.text])
     }
     await note.keys('\n')
     expect([note.text, note.visible, lineStyles(note)]).toEqual([`abc\n${underline}\n`, 'abc\n\n', [`${style}@0`]])
@@ -718,29 +721,49 @@ describe('a line typed under text or alone', () => {
     ['==x', 'abc\n==x'],
     ['-- x', 'abc\n-- x'],
     ['- x', 'abc\n- x'],
-  ])('%s under text goes where it was typed, the line above never a heading', async (typed, text) => {
+  ])('%s under text: the caret\'s line never hidden whole nor the line above a heading at any key', async (typed, text) => {
     const note = await opened('abc\n')
     await note.click(4)
     for (const [at, char] of [...typed].entries()) {
       await note.keys(char)
-      expect([note.text, note.head]).toEqual([`abc\n${typed.slice(0, at + 1)}`, 5 + at])
       expect(hiddenWhole(note)).toBe(false)
       expect(lineStyles(note).filter(one => one.startsWith('h'))).toEqual([])
+      expect([note.text, note.head]).toEqual([`abc\n${typed.slice(0, at + 1)}`, 5 + at])
     }
     expect(note.text).toBe(text)
   })
 
   it.each([
+    ['***'],
+    ['___'],
+    ['---'],
+  ])('a rule %s typed after a blank line: the caret\'s line never hidden whole while typed, the rule hidden once a key moves the caret off', async rule => {
+    const note = await opened('abc\n\n')
+    await note.click(5)
+    for (const [at, char] of [...rule].entries()) {
+      await note.keys(char)
+      expect(hiddenWhole(note)).toBe(false)
+      expect(lineStyles(note)).toEqual([])
+      expect([note.text, note.head]).toEqual([`abc\n\n${rule.slice(0, at + 1)}`, 6 + at])
+    }
+    expect(note.visible).toBe(note.text)
+    await note.keys('\n')
+    expect([note.text, note.visible, lineStyles(note)]).toEqual([`abc\n\n${rule}\n`, 'abc\n\n\n', ['rule@5']])
+    await note.keys('z')
+    expect(note.text).toBe(`abc\n\n${rule}\nz`)
+  })
+
+  it.each([
     ['an empty quote', '> ', 'quote'],
     ['an empty heading', '## ', 'h2'],
-  ])('%s line shows its marker until text follows it, which goes where it was typed', async (_case, marker, style) => {
+  ])('%s line: the caret\'s line never hidden whole while its marker is typed, the marker hidden once text follows it', async (_case, marker, style) => {
     for (const before of ['', 'abc\n\n']) {
       const note = await opened(before)
       await note.click(before.length)
       for (const [at, char] of [...marker].entries()) {
         await note.keys(char)
-        expect([note.text, note.head, note.visible]).toEqual([before + marker.slice(0, at + 1), before.length + at + 1, note.text])
         expect(hiddenWhole(note)).toBe(false)
+        expect([note.text, note.head, note.visible]).toEqual([before + marker.slice(0, at + 1), before.length + at + 1, note.text])
       }
       await note.keys('xy')
       expect([note.text, note.head, note.visible]).toEqual([`${before}${marker}xy`, before.length + marker.length + 2, `${before}xy`])
@@ -751,18 +774,36 @@ describe('a line typed under text or alone', () => {
   it.each([
     ['an empty quote', '> '],
     ['an empty heading', '## '],
-  ])('%s line emptied by Backspace or clicked into shows its marker and takes the key where the caret is', async (_case, marker) => {
+  ])('%s line emptied by Backspace: the caret\'s line not hidden whole, its marker shown', async (_case, marker) => {
     const note = await opened(`abc\n\n${marker}x`)
     expect(note.visible).toBe('abc\n\nx')
     await note.click(note.text.length)
     await note.press(backspace)
-    expect([note.text, note.visible, hiddenWhole(note)]).toEqual([`abc\n\n${marker}`, `abc\n\n${marker}`, false])
+    expect(hiddenWhole(note)).toBe(false)
+    expect([note.text, note.visible]).toEqual([`abc\n\n${marker}`, `abc\n\n${marker}`])
     await note.keys('y')
     expect([note.text, note.visible]).toEqual([`abc\n\n${marker}y`, 'abc\n\ny'])
-    const other = await opened(`${marker}\n\nabc`)
-    await other.click(marker.length)
-    expect(hiddenWhole(other)).toBe(false)
-    await other.keys('y')
-    expect([other.text, other.visible]).toEqual([`${marker}y\n\nabc`, 'y\n\nabc'])
+  })
+
+  // D-301, answer 3: the separator of a quote's paragraphs shows only while typed on
+  it('a lone > between paragraphs of a quote: shown while typed on, hidden once a key moves the caret off, the other > hidden throughout', async () => {
+    const note = await opened('> a')
+    await note.click(3)
+    await note.keys('\n>')
+    expect(hiddenWhole(note)).toBe(false)
+    expect([note.text, note.visible]).toEqual(['> a\n>', 'a\n>'])
+    await note.keys('\n')
+    expect([note.text, note.visible]).toEqual(['> a\n>\n', 'a\n\n'])
+    await note.keys('> b')
+    expect([note.text, note.visible]).toEqual(['> a\n>\n> b', 'a\n\nb'])
+    expect(lineStyles(note)).toEqual(['quote@0', 'quote@4', 'quote@6'])
+  })
+
+  it('a lone > not typed on stays hidden while another line is typed', async () => {
+    const note = await opened('> a\n>\n> b')
+    expect(note.visible).toBe('a\n\nb')
+    await note.click(note.text.length)
+    await note.keys('c')
+    expect([note.text, note.visible]).toEqual(['> a\n>\n> bc', 'a\n\nbc'])
   })
 })
