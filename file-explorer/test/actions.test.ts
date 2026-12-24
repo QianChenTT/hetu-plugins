@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
+import { OPEN_GRACE_MS } from '../../hetu/core/api/ui-limits.ts'
 import { Explorer } from '../src/explorer.ts'
 import { deleteWords, keyOf } from '../src/frame/pane.ts'
 import { click, close, core, manifest, type Mounted, QUICK_MS, row, rows, same, started, tick, until } from './helpers.ts'
@@ -11,10 +12,10 @@ afterEach(close)
 const question = (path: string) => deleteWords(path, false).question
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
 
-// The plugin with every luoshu call it makes written down and a hook run just before a remove goes out
+// The plugin with every luoshu call it makes written down and hooks run just before a remove or a write goes out
 function counted() {
   const calls: string[] = []
-  const hooks: { beforeRemove?: () => Promise<void> } = {}
+  const hooks: { beforeRemove?: () => Promise<void>, beforeWrite?: () => Promise<void> } = {}
   const plugin = definePlugin({
     start: ctx => {
       const luoshu = new Proxy(ctx.luoshu, {
@@ -23,6 +24,7 @@ function counted() {
           return async (...args: unknown[]) => {
             calls.push(`${String(key)} ${JSON.stringify(args[0])}`)
             if (key === 'remove') await hooks.beforeRemove?.()
+            if (key === 'write') await hooks.beforeWrite?.()
             return method(...args)
           }
         },
@@ -84,6 +86,31 @@ describe('creating a note', () => {
     expect(made.drawer.isHuman(made.opened[0]!)).toBe(true)
     expect(made.drawer.opened).toEqual([])
     expect(made.fake.luoshu.read('b.md')).toBe('')
+  })
+
+  // hetu counts a press for OPEN_GRACE_MS, so a write slower than that has the note open behind the one in front
+  it('opens a note whose write was slow in the background as the plugin\'s, and none once the human left the frame', async () => {
+    const { plugin, hooks } = counted()
+    hooks.beforeWrite = async () => void await tick(OPEN_GRACE_MS + 50)
+    const made = await started({ 'a.md': 'x' }, core({ notes: { 'a.md': 'x' } }), plugin)
+    const create = (typed: string) => {
+      made.pane.creating()
+      made.frame.pressed()
+      made.pane.pressed()
+      name(made, typed)
+    }
+    create('b')
+    await until(() => made.drawer.opened.length > 0)
+    expect(made.opened).toEqual([null])
+    expect(made.drawer.opened).toEqual(['b.md'])
+    expect(made.pane.selected).toBe('note:b.md')
+    create('c')
+    made.pane.left()
+    await until(() => made.pane.selected === 'note:c.md')
+    await tick(100)
+    expect(made.drawer.opened).toEqual(['b.md'])
+    expect(made.opened).toHaveLength(1)
+    expect(made.drawer.calls).not.toContain('editor.open')
   })
 
   it('says a name is taken and leaves that note and the name box as they were', async () => {

@@ -21,17 +21,14 @@ export type Mode =
 
 // What the pane does outside itself: a message to the worker, a note opened in front as the human's
 export type Out = { post(data: ToWorker): void, open(path: string): void }
-// Whether the frame runs on a Mac, whose delete key sends Backspace, and the frame's clock
-export type Where = { readonly mac: boolean, now(): number }
+// Whether the frame runs on a Mac, whose delete key sends Backspace
+export type Where = { readonly mac: boolean }
 
 const NOTE = '.md'
 const NONE: Mode = { kind: 'none' }
 // Trees in a row that neither show the note the selection waits for nor open a folder toward it, after which it is
 // taken as gone, made and removed before a tree showed it
 const WAIT_TREES = 3
-// How long after the human's press a note it made is still opened by the frame, under the OPEN_GRACE_MS hetu counts an
-// open as theirs for, since hetu saw the press before the frame did and hears of the open after it
-export const OPEN_WITHIN_MS = 400
 
 // A folder and a note may share a path, so a row is named by both
 export const keyOf = (row: Pick<Row, 'kind' | 'path'>) => `${row.kind}:${row.path}`
@@ -76,9 +73,10 @@ export class Pane {
   private asks = 0
   // The create or rename asked and not yet answered, whose answer closes the box
   private asked: number | null = null
-  // The human's last press in the frame while focus stays in it, not yet spent on an open, and the create it asked
-  private press: { at: number } | null = null
-  private made: { ask: number, press: { at: number } } | null = null
+  // The human's last press in the frame while focus stays in it, not yet spent on an open, and the create it asked. Each
+  // press is an object of its own, so the note made opens only while no other came after
+  private press: object | null = null
+  private made: { readonly ask: number, press: object } | null = null
   private changed: () => void = () => {}
 
   constructor(out: Out, where: Where) {
@@ -97,12 +95,7 @@ export class Pane {
 
   // The human pressed in the frame, or pressed Enter in it, as hetu counts presses there
   pressed(): void {
-    this.press = { at: this.where.now() }
-  }
-
-  // Letting go of the press counts it from then, as hetu does
-  released(): void {
-    if (this.press !== null) this.press.at = this.where.now()
+    this.press = {}
   }
 
   // Focus left the frame, so a press in it is worth nothing anymore
@@ -248,8 +241,9 @@ export class Pane {
       this.reveal()
     }
     if (mine && (this.mode.kind === 'create' || this.mode.kind === 'rename')) this.mode = NONE
-    // Only on the press that made the note and only while it counts, since hetu would open the note in the background
-    if (mine && answer.path !== null && made !== null && made.press === this.press && this.where.now() - made.press.at <= OPEN_WITHIN_MS) this.open(answer.path)
+    // However late the answer, unless the human did something else since the press that made the note. hetu alone says
+    // where it opens: in front while it counts that press, OPEN_GRACE_MS, and in the background after
+    if (mine && answer.path !== null && made !== null && made.press === this.press) this.open(answer.path)
     this.changed()
   }
 
@@ -400,10 +394,11 @@ export class Pane {
     if (this.mode.kind === 'create' || this.mode.kind === 'rename') this.mode = { ...this.mode, value }
   }
 
-  // One ask at a time, so Enter pressed again while it is out sends nothing. The part of the box still as it was filled
-  // goes as the path it was filled with, a bidi mark in it as it is
+  // One ask at a time, so Enter pressed again while it is out sends nothing and only stands for the press that asked. The
+  // part of the box still as it was filled goes as the path it was filled with, a bidi mark in it as it is
   submit(): void {
     const mode = this.mode
+    if (this.asked !== null && this.made?.ask === this.asked && this.press !== null) this.made.press = this.press
     if ((mode.kind !== 'create' && mode.kind !== 'rename') || mode.value.trim() === '' || this.asked !== null) return
     const filled = this.filled
     const value = filled !== null && mode.value.startsWith(filled.text) ? `${filled.path}${mode.value.slice(filled.text.length)}` : mode.value
