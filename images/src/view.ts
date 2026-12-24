@@ -11,7 +11,8 @@ const HEADER = { padding: '6px 8px 2px', color: 'var(--hetu-color-muted)', 'font
 const NOTE = { padding: '4px 8px', color: 'var(--hetu-color-muted)', 'font-size': '12px' }
 const CARD = { display: 'flex', 'flex-direction': 'column', padding: '4px 8px 8px', 'flex-shrink': '0' }
 const CAPTION = { color: 'var(--hetu-color-muted)', 'font-size': '12px', 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' }
-const IMAGE = { 'max-width': '100%', 'max-height': '320px', width: 'auto', height: 'auto', 'margin-top': '4px', 'border-radius': 'var(--hetu-radius)' }
+// flex-start, as the card's column would stretch an image narrower than the panel to its width
+const IMAGE = { 'align-self': 'flex-start', 'max-width': '100%', 'max-height': '320px', width: 'auto', height: 'auto', 'margin-top': '4px', 'border-radius': 'var(--hetu-radius)' }
 const MISSING = { ...NOTE, 'font-style': 'italic', 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' }
 
 // Control characters and the marks that set the direction of text, which could reorder or hide the text around a path,

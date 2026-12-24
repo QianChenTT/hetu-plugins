@@ -97,6 +97,17 @@ describe('the images view', () => {
     expect(texts(drawer)).toContain('https://example.com/x.png (not in the notes folder)')
   })
 
+  // The card is a column, which stretches a child as wide as itself unless the child says otherwise
+  it('draws a small image no larger than it is, kept from the stretch of the column it stands in', async () => {
+    const { fake, drawer } = core()
+    await fake.start(images)
+    drawer.openNote('notes/trip.md', VAULT['notes/trip.md'])
+    await until(() => drawn(drawer).length === 2)
+    for (const node of nodes(view(drawer)).filter(node => node.kind === 'image')) {
+      expect(node.style).toMatchObject({ width: 'auto', height: 'auto', 'max-width': '100%', 'align-self': 'flex-start' })
+    }
+  })
+
   it('says None for a note with no images', async () => {
     const { fake, drawer } = core()
     await fake.start(images)
