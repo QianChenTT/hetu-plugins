@@ -1,4 +1,5 @@
 import type { PluginContext, UiNode } from '@hetu/sdk'
+import { QUIET_MS } from './schedule.ts'
 import { MUTED, plain, weight } from './textPane.ts'
 
 export type LogEntry = Awaited<ReturnType<PluginContext['history']['log']>>['commits'][number]
@@ -64,9 +65,9 @@ export function viewOf(look: Look): UiNode {
   const children: UiNode[] = [{ id: 'note', kind: 'select', value: look.note, options }]
   if (look.parked !== null) children.push({ id: 'parked', kind: 'text', text: `Not in history: ${look.parked}` })
   if (look.status !== null) children.push({ id: 'status', kind: 'text', text: look.status, style: { ...MUTED } })
-  // A note's first commit comes from a change saved after history starts, so a note never changed since has none
+  // A note's first commit comes QUIET_MS after its last save, and each save until then starts that wait again
   if (look.commits.length === 0 && look.status === null && look.parked === null) {
-    children.push({ id: 'no-history', kind: 'text', text: 'No history yet, it starts with the next save', style: { ...MUTED } })
+    children.push({ id: 'no-history', kind: 'text', text: `No history yet, the first version is kept once ${QUIET_MS / 1000} seconds pass with no save`, style: { ...MUTED } })
   }
   const rows = look.commits.map((entry): UiNode => ({
     id: `c${entry.commit}`, kind: 'button', text: rowText(entry), style: { ...ROW, ...(entry.commit === look.picked?.commit ? CHOSEN : {}) },
