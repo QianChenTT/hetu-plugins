@@ -10,7 +10,7 @@ import { Current } from '../src/current.ts'
 import { Pane } from '../src/frame/pane.ts'
 import type { Line } from '../src/protocol.ts'
 import { label, linesOf, MAX_ROWS, MAX_TEXT } from '../src/view.ts'
-import links from '../src/worker.ts'
+import links, { RELIST_MS } from '../src/worker.ts'
 
 const root = path.join(import.meta.dirname, '..')
 const manifest = path.join(root, 'hetu-plugin.json')
@@ -141,6 +141,35 @@ describe('the links view', () => {
     await until(() => has(pane, 'outgoing', ['Links (3)', 'spoke · notes', 'Missing (no note)', 'leaf · deep']))
     expect(section(pane, 'backlinks')).toEqual(['Linked from (2)', 'leaf · deep', 'spoke · notes'])
     expect(pane.lines.find(line => line.text === 'Missing (no note)')?.kind).toBe('missing')
+  })
+
+  // T-32b: an image that is there read as a link to nothing
+  it('says a linked image is a file and follows it as it goes and comes back', async () => {
+    const { fake, drawer } = core({ notes: { 'n.md': '![[pic.png]] ![[gone.png]]', 'media/pic.png': 'x' } })
+    await fake.start(links)
+    const { pane } = await mount(drawer)
+    drawer.openNote('n.md', '')
+    await until(() => has(pane, 'outgoing', ['Links (2)', 'pic.png (file)', 'gone.png (no note)']))
+    expect(notes(pane)).toEqual([])
+    await fake.luoshu.remove('media/pic.png', { outside: true })
+    await until(() => has(pane, 'outgoing', ['Links (2)', 'pic.png (no note)', 'gone.png (no note)']))
+    await fake.luoshu.write('gone.png', 'x', { outside: true })
+    await until(() => has(pane, 'outgoing', ['Links (2)', 'pic.png (no note)', 'gone.png (file)']))
+  })
+
+  // What was listed is still the best word on the files, a short listing says nothing of the rest
+  it('keeps the files it knew when a listing after a change is refused', async () => {
+    const { fake, drawer } = core({ notes: { 'n.md': '![[pic.png]] ![[new.png]]', 'pic.png': 'x' } })
+    await fake.start(links)
+    const { pane } = await mount(drawer)
+    drawer.openNote('n.md', '')
+    await until(() => has(pane, 'outgoing', ['Links (2)', 'pic.png (file)', 'new.png (no note)']))
+    await fake.luoshu.write('new.png', 'x', { outside: true })
+    fake.luoshu.refuseNext('unavailable')
+    await tick(RELIST_MS + 200)
+    expect(section(pane, 'outgoing')).toEqual(['Links (2)', 'pic.png (file)', 'new.png (no note)'])
+    await fake.luoshu.write('other.png', 'x', { outside: true })
+    await until(() => has(pane, 'outgoing', ['Links (2)', 'pic.png (file)', 'new.png (file)']))
   })
 
   it('says None for a list with no note in it', async () => {

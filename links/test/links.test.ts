@@ -243,6 +243,23 @@ describe('Markdown links in the index', () => {
     expect(index.outgoing('n.md').map(link => link.target)).toEqual(['later', 'later2.md', 'v1.2'])
   })
 
+  it('tells a link to a file that is there from one to nothing, by its path, its end or its name, case not counted', () => {
+    const index = indexOf({ 'a/n.md': '![[pic.png]] ![[Media/PIC.png]] [[media/paper.pdf]] ![[gone.png]] [[Missing]] [[LICENSE]] [l](../LICENSE) [[LICENSE.md]]' })
+    index.setFiles(['a/x.md', 'media/pic.png', 'media/paper.pdf', 'LICENSE'])
+    expect(index.outgoing('a/n.md')).toEqual([
+      { target: 'pic.png', path: null, file: true }, { target: 'media/paper.pdf', path: null, file: true }, { target: 'gone.png', path: null },
+      { target: 'Missing', path: null }, { target: 'LICENSE', path: null, file: true }, { target: 'LICENSE.md', path: null },
+    ])
+    index.setFiles([])
+    expect(index.outgoing('a/n.md').some(link => link.file === true)).toBe(false)
+  })
+
+  it('names the note where a note and a file share a name', () => {
+    const index = indexOf({ 'n.md': '[[plan]]', 'plan.md': '' })
+    index.setFiles(['plan'])
+    expect(index.outgoing('n.md')).toEqual([{ target: 'plan', path: 'plan.md' }])
+  })
+
   it(`keeps at most ${MAX_LINKS} links of one note, of both kinds`, () => {
     const index = indexOf({ 'n.md': Array.from({ length: MAX_LINKS }, (_, at) => `[[w${at}]] [m](m${at}.md)\n\n`).join('') })
     expect(index.outgoing('n.md')).toHaveLength(MAX_LINKS)

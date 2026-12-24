@@ -78,7 +78,8 @@ function written(text: string): Link[] {
   return [...wiki, ...markdown].sort((a, b) => a.at - b.at).slice(0, MAX_LINKS).map(({ kind, target }) => ({ kind, target }))
 }
 
-export type Outgoing = { target: string, path: string | null }
+// file says a link to no note names a file that is there, as an image
+export type Outgoing = { target: string, path: string | null, file?: true }
 // The note a link in the note at from names, null for none. With old, as if a note were at that path too
 type Resolve = (link: Link, from: string, old?: string) => string | null
 // A path a note was moved from and, once another note is there, the keys of the notes that named it until then, whose
@@ -130,6 +131,8 @@ function resolver(listed: Iterable<string>): Resolve {
 export class LinkIndex {
   private readonly notes = new Map<string, Note>()
   private built: Built | null = null
+  // How a link resolves among the files that are no note, by the rules notes have
+  private fileOf: Resolve = resolver([])
   // The old paths of the notes hetu moved, the latest move last, for this run only
   private olds: Old[] = []
 
@@ -145,6 +148,11 @@ export class LinkIndex {
     const key = keyOf(path)
     for (const old of this.olds) if (old.at === key) old.gone = true
     if (this.notes.delete(key)) this.built = null
+  }
+
+  // The files of a listing, the notes among them left out
+  setFiles(listed: readonly string[]): void {
+    this.fileOf = resolver(listed.filter(path => !fold(path).endsWith(NOTE)))
   }
 
   paths(): string[] {
@@ -191,8 +199,8 @@ export class LinkIndex {
     return this.build().back.get(keyOf(path)) ?? []
   }
 
-  // What path links to in the order written, each once: a note's path, or the target as written for a link to no note. A
-  // Markdown link to a file that is no note is left out
+  // What path links to in the order written, each once: a note's path, or the target as written for a link to no note,
+  // which says when a file is there. A Markdown link whose name ends as a file's does is left out
   outgoing(path: string): Outgoing[] {
     const seen = new Set<string>()
     const out: Outgoing[] = []
@@ -200,10 +208,11 @@ export class LinkIndex {
     for (const link of this.notes.get(keyOf(path))?.links ?? []) {
       const found = resolve(link, path)
       if (found === null && link.kind === 'markdown' && isFile(link.target)) continue
-      const key = found ?? `?${fold(link.target)}`
+      const file = found === null && !fold(link.target).endsWith(NOTE) ? this.fileOf(link, path) : null
+      const key = found ?? file ?? `?${fold(link.target)}`
       if (seen.has(key)) continue
       seen.add(key)
-      out.push({ target: link.target, path: found })
+      out.push({ target: link.target, path: found, ...(file === null ? {} : { file: true }) })
     }
     return out
   }

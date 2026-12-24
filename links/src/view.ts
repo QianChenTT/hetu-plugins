@@ -28,13 +28,14 @@ function counted(title: string, total: number): string {
   return total > MAX_ROWS ? `${title} (first ${MAX_ROWS} of ${total})` : `${title} (${total})`
 }
 
-// A header and a row for each note in the list, a link to no note a line that opens nothing. A row names its note, which
+// A header and a row for each note in the list, a link to no note a line that opens nothing and says whether a file is
+// there. A row names its note, which
 // the frame opens on a click or Enter and carries on a drag into the editor
 function section(title: string, list: 'in' | 'out' | 'old', rows: readonly Outgoing[]): Line[] {
   const lines: Line[] = [{ kind: 'header', text: counted(title, rows.length) }]
   if (rows.length === 0) lines.push({ kind: 'words', text: 'None' })
   for (const row of rows.slice(0, MAX_ROWS)) {
-    if (row.path === null) lines.push({ kind: 'missing', text: shown(`${row.target.slice(0, MAX_TEXT - 10)} (no note)`) })
+    if (row.path === null) lines.push({ kind: 'missing', text: shown(`${row.target.slice(0, MAX_TEXT - 10)} ${row.file === true ? '(file)' : '(no note)'}`) })
     else lines.push({ kind: 'note', list, path: row.path, text: label(row.path) })
   }
   return lines

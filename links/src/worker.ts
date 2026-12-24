@@ -11,6 +11,8 @@ const BATCH = 16
 // A throttled page of the listing is asked for again after a second, for a minute in all
 const RETRY_MS = 1000
 const WAIT_MS = 60_000
+// Changes to files that are no note heard within this long are one listing
+export const RELIST_MS = 500
 
 // A throw that isn't a refusal is a bug in links. It is logged, so no promise left running ends unhandled
 function threw(err: unknown): void {
@@ -79,21 +81,37 @@ async function start(ctx: PluginContext): Promise<void> {
   }
 
   // Every page of the listing, a throttled one asked for again. Any other refusal ends it with what was listed
-  async function listAll(): Promise<string[]> {
+  async function listAll(): Promise<{ paths: string[], whole: boolean }> {
     const paths: string[] = []
     let after: string | undefined
     for (let waited = 0; ;) {
       const page = await ctx.try(ctx.luoshu.list(after === undefined ? {} : { after }))
       if (!page.ok) {
-        if (page.refused.code !== 'throttled' || waited >= WAIT_MS) return paths
+        if (page.refused.code !== 'throttled' || waited >= WAIT_MS) return { paths, whole: false }
         await new Promise(resolve => setTimeout(resolve, RETRY_MS))
         waited += RETRY_MS
         continue
       }
       paths.push(...page.value.paths)
-      if (page.value.next === null) return paths
+      if (page.value.next === null) return { paths, whole: true }
       after = page.value.next
     }
+  }
+
+  // The files that are no note are known by name alone, so a change to one lists again and reads none. A listing cut
+  // short leaves them as they were, and one a newer listing overtook keeps nothing
+  let relist: ReturnType<typeof setTimeout> | null = null
+  let listings = 0
+  function filesSoon(): void {
+    relist ??= setTimeout(() => {
+      relist = null
+      const mine = ++listings
+      void listAll().then(({ paths, whole }) => {
+        if (!whole || mine !== listings) return
+        index.setFiles(paths)
+        draw()
+      }).catch(threw)
+    }, RELIST_MS)
   }
 
   frames.start()
@@ -108,7 +126,8 @@ async function start(ctx: PluginContext): Promise<void> {
   // A path-less event names no note, so it waits for the resync that follows. A refused subscribe leaves the index as
   // the listing at start made it
   await ctx.try(ctx.events.on(['luoshu.changed', 'luoshu.outside'], async event => {
-    if (event.path === undefined || !event.path.toLowerCase().endsWith(NOTE)) return
+    if (event.path === undefined) return
+    if (!event.path.toLowerCase().endsWith(NOTE)) return filesSoon()
     // Only a move by hetu names where the note was. A file that was no note before is no moved note
     const from = event.topic === 'luoshu.changed' && event.from?.toLowerCase().endsWith(NOTE) === true ? event.from : null
     if (from !== null) current.moved(from, event.path)
@@ -116,13 +135,18 @@ async function start(ctx: PluginContext): Promise<void> {
     if (from !== null) index.moved(from, event.path)
     changed()
   }, {
-    onResync: () => void readAll(index.paths()).then(changed).catch(threw),
+    onResync: () => {
+      filesSoon()
+      void readAll(index.paths()).then(changed).catch(threw)
+    },
   }))
 
   // After the subscribe, so a change made while it lists is heard
   void (async () => {
-    const listed = await listAll()
-    await readAll(listed.filter(path => path.toLowerCase().endsWith(NOTE)))
+    const mine = ++listings
+    const { paths } = await listAll()
+    if (mine === listings) index.setFiles(paths)
+    await readAll(paths.filter(path => path.toLowerCase().endsWith(NOTE)))
     listing = false
     await current.refresh()
     changed()
