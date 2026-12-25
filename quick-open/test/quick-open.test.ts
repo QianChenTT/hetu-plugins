@@ -2,7 +2,8 @@ import path from 'node:path'
 import { definePlugin, type PluginContext, Refused, type UiNode } from '@hetu/sdk'
 import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { filterNames, listNames, PAGES, RETRY_MS, WAIT_MS } from '../src/notes.ts'
+import { rankPaths, type Lister, listPaths, type Page, RETRY_MS, WAIT_MS } from '../src/notes.ts'
+import { GAP_MS } from '../../shared/refresh.ts'
 import quickOpen, { OPEN_KEY } from '../src/worker.ts'
 
 const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
@@ -28,7 +29,10 @@ function nodes(tree: UiNode | null): UiNode[] {
 
 type Row = { box: string, id: string, folderId: string | null, name: string, folder: string | null, drags: unknown[] }
 
-async function started(notes: Record<string, string>) {
+// A listing as the test answers it, list being the fake core's own
+type Listing = (list: Lister, args: { after?: string }) => Promise<Page>
+
+async function started(notes: Record<string, string>, listing?: Listing) {
   const drawer = new FakeDrawer()
   const fake = fakeCore({ manifest, drawer, notes })
   cores.push(fake)
@@ -38,6 +42,10 @@ async function started(notes: Record<string, string>) {
     start(given) {
       ctx = given
       const bind = vi.spyOn(given.ui.views, 'bind')
+      if (listing !== undefined) {
+        const list = given.luoshu.list.bind(given.luoshu)
+        vi.spyOn(given.luoshu, 'list').mockImplementation(args => listing(list, args ?? {}))
+      }
       void quickOpen.spec.start(given)
       bound = bind.mock.calls.flatMap(call => call[0])
     },
@@ -54,16 +62,75 @@ async function started(notes: Record<string, string>) {
     })
   }
   const type = (value: string) => drawer.emit({ topic: 'view.event', instance: instance(), node: 'filter', type: 'input', value })
-  return { fake, drawer, ctx, bound, instance, rows, type }
+  const status = () => (nodes(drawer.tree(instance())).find(node => node.id === 'status') as { text: string } | undefined)?.text ?? null
+  const close = async () => {
+    drawer.emit({ topic: 'view.command', instance: instance(), command: 'close' })
+    await until(() => drawer.instances().length === 0)
+  }
+  // Mod-p, then its fresh view open and drawn
+  const modP = async () => {
+    const before = drawer.instances().at(-1)?.instance
+    drawer.command('show')
+    await until(() => drawer.instances().length === 1 && instance() !== before && drawer.tree(instance()) !== null, 1000)
+  }
+  return { fake, drawer, ctx, bound, instance, rows, type, status, close, modP }
+}
+
+function held() {
+  let release!: () => void
+  const until = new Promise<void>(resolve => { release = resolve })
+  return { until, release }
+}
+
+// Each listing answered as the fake core lists when it was asked, after its turn's hold, and the calls counted
+function listings(holds: (Promise<void> | undefined)[]) {
+  const made = { calls: 0, listed: 0 }
+  const listing: Listing = async (list, args) => {
+    const hold = holds[made.calls++]
+    const page = await list(args)
+    made.listed++
+    await hold
+    return page
+  }
+  return { made, listing }
 }
 
 describe('the view', () => {
   it('lists each note by name with its folder after it, a note in the top folder having none', async () => {
-    const { rows } = await started({ 'b.md': 'b', 'work/plans/a.md': 'a', 'work/map.png': '' })
-    await until(() => rows().length === 3)
-    expect(rows().map(row => [row.name, row.folder])).toEqual([['b', null], ['map.png', 'work'], ['a', 'work/plans']])
+    const { rows } = await started({ 'b.md': 'b', 'work/plans/a.md': 'a' })
+    await until(() => rows().length === 2)
+    expect(rows().map(row => [row.name, row.folder])).toEqual([['b', null], ['a', 'work/plans']])
     const drag = { type: 'note', value: 'work/plans/a.md' }
-    expect(rows()[2]!.drags).toEqual([drag, drag])
+    expect(rows()[1]!.drags).toEqual([drag, drag])
+  })
+
+  // The files Files shows as notes
+  it('has a row for a .md file alone and counts no other file', async () => {
+    const { rows, type, status } = await started({ 'a.md': '', 'map.png': '', 'B.MD': '', 'c.mdx': '' })
+    await until(() => rows().length > 0 && status() === null)
+    expect(rows().map(row => row.name)).toEqual(['a'])
+    type('map')
+    await until(() => status() === 'No note name matches')
+    expect(rows()).toEqual([])
+  })
+
+  it('finds a name stored decomposed by the composed letter typed and the other way, drawing it as stored', async () => {
+    const stored = ['cafe\u0301.md', 'r\u00e9sum\u00e9.md']
+    const { rows, type } = await started(Object.fromEntries(stored.map(name => [name, ''])))
+    await until(() => rows().length === 2)
+    type('caf\u00e9')
+    await until(() => rows().length === 1)
+    expect(rows()[0]).toMatchObject({ name: 'cafe\u0301', drags: [{ value: stored[0] }, { value: stored[0] }] })
+    type('re\u0301sume\u0301')
+    await until(() => rows().length === 1 && rows()[0]!.name === 'r\u00e9sum\u00e9')
+  })
+
+  it('tells a row\'s whole path in its tip, as shown and cut to 200', async () => {
+    const long = `${'f'.repeat(150)}/${'n'.repeat(100)}.md`
+    const { drawer, instance, rows } = await started({ 'a\u202eb/c.md': '', [long]: '' })
+    await until(() => rows().length === 2)
+    const tips = nodes(drawer.tree(instance())).filter(node => rows().some(row => row.box === node.id)).map(node => node.tip)
+    expect(tips).toEqual(['a\ufffdb/c.md', long.slice(0, 200)])
   })
 
   // The box and the button carry the note each, so a press anywhere on the row opens it, and the drawer stops a press
@@ -153,6 +220,100 @@ describe('Esc', () => {
   })
 })
 
+describe('listing while the view is used', () => {
+  it('says it is listing from the first draw, before any page came', async () => {
+    const hold = held()
+    const { status, rows } = await started({ 'a.md': '' }, listings([hold.until]).listing)
+    await until(() => status() === 'Listing notes')
+    expect(rows()).toEqual([])
+    hold.release()
+    await until(() => rows().length === 1 && status() === null)
+  })
+
+  it('opens a view on Mod-p while a listing runs', async () => {
+    const hold = held()
+    const { close, modP } = await started({ 'a.md': '' }, listings([hold.until]).listing)
+    await modP()
+    await close()
+    await modP()
+    hold.release()
+  })
+
+  it('draws a view opened during a listing at once and lists once more after it, one at a time', async () => {
+    const hold = held()
+    const { made, listing } = listings([hold.until])
+    const { fake, rows, status, modP } = await started({ 'a.md': '' }, listing)
+    await until(() => made.listed === 1)
+    await fake.luoshu.write('b.md', '')
+    await modP()
+    expect(status()).toBe('Listing notes')
+    await modP()
+    await tick(50)
+    expect(made.calls).toBe(1)
+    hold.release()
+    await until(() => rows().length === 2 && status() === null)
+    expect(made.calls).toBe(2)
+  })
+
+  it('lists no more once every view is closed', async () => {
+    const hold = held()
+    const { made, listing } = listings([hold.until])
+    const { close, modP } = await started({ 'a.md': '' }, listing)
+    await modP()
+    await close()
+    hold.release()
+    await tick(GAP_MS + 300)
+    expect(made.calls).toBe(1)
+  })
+
+  // hetu tells view.opened of a view a plugin opens too, which the fake drawer doesn't
+  it('lists once for a view Mod-p opened that hetu also tells it opened', async () => {
+    const { made, listing } = listings([])
+    const { drawer, instance, rows, status, modP } = await started({ 'a.md': '' }, listing)
+    await until(() => rows().length === 1 && status() === null)
+    await tick(GAP_MS + 100)
+    await modP()
+    drawer.emit({ topic: 'view.opened', instance: instance(), view: 'open' })
+    await tick(GAP_MS + 300)
+    expect(made.calls).toBe(2)
+    expect(rows()).toHaveLength(1)
+  })
+
+  it('keeps the old rows until the new listing is whole', async () => {
+    const hold = held()
+    let again = false
+    const { rows, status, modP } = await started({ 'a.md': '', 'b.md': '' }, async (list, args) => {
+      if (!again) return list(args)
+      // Now two pages of one note, the last one held
+      if (args.after === undefined) return { paths: ['c.md'], next: 'c.md' }
+      await hold.until
+      return { paths: ['d.md'], next: null }
+    })
+    await until(() => rows().length === 2 && status() === null)
+    again = true
+    await modP()
+    await until(() => status() === 'Listing notes')
+    await tick(GAP_MS + 100)
+    expect(rows().map(row => row.name)).toEqual(['a', 'b'])
+    hold.release()
+    await until(() => status() === null && rows().map(row => row.name).join() === 'c,d')
+  })
+
+  it('keeps the old rows when the new listing is cut short, saying so', async () => {
+    let again = false
+    const { rows, status, modP } = await started({ 'a.md': '', 'b.md': '' }, async (list, args) => {
+      if (!again) return list(args)
+      if (args.after !== undefined) throw new Refused('unavailable' as never, 'luoshu.list')
+      return { paths: ['c.md'], next: 'c.md' }
+    })
+    await until(() => rows().length === 2 && status() === null)
+    again = true
+    await modP()
+    await until(() => status() === 'Not every note could be listed: unavailable')
+    expect(rows().map(row => row.name)).toEqual(['a', 'b'])
+  })
+})
+
 describe('Ctrl+P twice at once', () => {
   // The second Mod-p could drop the view the first had just opened, leaving it never drawn nor closed
   it('leaves one view, drawn', async () => {
@@ -184,26 +345,24 @@ describe('listing names', () => {
   it('asks for a throttled page again a second later, and ends at any other refusal with what it listed', async () => {
     const waited: number[] = []
     const wait = async (ms: number) => { waited.push(ms) }
-    const throttled = pages(['a', 'b', 'c'], { b: ['throttled'] })
-    expect(await listNames(throttled.list, wait)).toEqual({ names: ['a', 'b', 'c'], cut: false, refused: null })
+    const abc = ['a.md', 'b.md', 'c.md']
+    const throttled = pages(abc, { 'b.md': ['throttled'] })
+    expect(await listPaths(throttled.list, wait)).toMatchObject({ paths: abc, refused: null })
     expect(waited).toEqual([RETRY_MS])
-    expect(await listNames(pages(['a', 'b', 'c'], { b: ['unavailable'] }).list, wait)).toEqual({ names: ['a', 'b'], cut: false, refused: 'unavailable' })
-    const stuck = pages(['a', 'b', 'c'], { b: Array(1000).fill('throttled') })
-    expect((await listNames(stuck.list, wait)).refused).toBe('throttled')
+    expect(await listPaths(pages(abc, { 'b.md': ['unavailable'] }).list, wait)).toMatchObject({ paths: ['a.md', 'b.md'], refused: 'unavailable' })
+    const stuck = pages(abc, { 'b.md': Array(1000).fill('throttled') })
+    expect((await listPaths(stuck.list, wait)).refused).toBe('throttled')
     expect(waited.slice(1).reduce((sum, ms) => sum + ms, 0)).toBe(WAIT_MS)
   })
 
-  it('stops after PAGES pages and says the list was cut', async () => {
-    const many = Array.from({ length: PAGES * 2 + 4 }, (_, at) => `n${String(at).padStart(4, '0')}`)
-    const listed = await listNames(pages(many).list)
-    expect(listed.cut).toBe(true)
-    expect(listed.names).toHaveLength(PAGES * 2)
+  it('lists every page, however many', async () => {
+    const many = Array.from({ length: 64 }, (_, at) => `n${String(at).padStart(4, '0')}.md`)
+    expect(await listPaths(pages(many).list)).toMatchObject({ paths: many, refused: null })
   })
-
 })
 
 describe('ranking', () => {
-  const found = (names: string[], query: string) => filterNames(names, query, 10)
+  const found = (names: string[], query: string) => rankPaths(names, query, 10)
 
   it('puts the whole text in the name first, then its letters in order there, then the same two through the path', () => {
     const names = ['meeting/agenda.md', 'm-x/e-e.md', 'x/m-e-e.md', 'Meeting with the design team.md', 'projects/Home lab network.md']
@@ -222,6 +381,6 @@ describe('ranking', () => {
   })
 
   it('keeps name order for an empty query, at most max', () => {
-    expect(filterNames(['b', 'a', 'c'], ' ', 2)).toEqual(['b', 'a'])
+    expect(rankPaths(['b', 'a', 'c'], ' ', 2)).toEqual(['b', 'a'])
   })
 })
