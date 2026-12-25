@@ -16,7 +16,12 @@ export type Look = {
   // Why history never took the note (D-659), null when it holds its last change or is yet to try
   readonly parked: string | null
   readonly status: string | null
+  // Whether no change of the notes is heard, so no version is kept
+  readonly blind?: boolean
 }
+
+// The button shown meanwhile, which subscribes again
+export const BLIND = 'Note history can’t see changes to your notes, so it keeps no new versions. Try again'
 
 // The most commits one history.log call gives (MAX_LOG_PAGE in core/api/exec.ts). It takes no cursor, so the view lists
 // that many and a full page says older ones may be left out
@@ -85,17 +90,19 @@ function optionsOf(notes: ReadonlyMap<string, string>, note: string): { value: s
   })
 }
 
-// The view: a pick of the open notes, the parked line, the note's commits newest first with a line when they may not be
-// all and the picked commit's text beside the note's text as it is, with Restore. The two texts share what the rest of
-// the tree leaves of DRAW_BYTES
+// The view: the button while no change is heard, a pick of the open notes, the parked line, the note's commits newest
+// first with a line when they may not be all and the picked commit's text beside the note's text as it is, with Restore.
+// While no change is heard it has no Restore and no parked line, as either may be of another notes folder. The two texts
+// share what the rest of the tree leaves of DRAW_BYTES
 export function viewOf(look: Look): UiNode {
-  if (look.note === null) return { id: 'root', kind: 'box', style: { ...ROOT }, children: [{ id: 'empty', kind: 'text', text: 'Open a note to see its history', style: { ...MUTED } }] }
+  const blind: UiNode[] = look.blind === true ? [{ id: 'listen', kind: 'button', text: BLIND, style: { ...ROW } }] : []
+  if (look.note === null) return { id: 'root', kind: 'box', style: { ...ROOT }, children: [...blind, { id: 'empty', kind: 'text', text: 'Open a note to see its history', style: { ...MUTED } }] }
   const options = optionsOf(look.notes, look.note)
-  const children: UiNode[] = [{ id: 'note', kind: 'select', value: look.note, options }]
-  if (look.parked !== null) children.push({ id: 'parked', kind: 'text', text: `Not in history: ${look.parked}` })
+  const children: UiNode[] = [...blind, { id: 'note', kind: 'select', value: look.note, options }]
+  if (look.parked !== null && look.blind !== true) children.push({ id: 'parked', kind: 'text', text: `Not in history: ${look.parked}` })
   if (look.status !== null) children.push({ id: 'status', kind: 'text', text: look.status, style: { ...MUTED } })
   // A note's first commit comes QUIET_MS after its last save, and each save until then starts that wait again
-  if (look.commits.length === 0 && look.status === null && look.parked === null) {
+  if (look.commits.length === 0 && look.status === null && look.parked === null && look.blind !== true) {
     children.push({ id: 'no-history', kind: 'text', text: `No history yet, the first version is kept once ${QUIET_MS / 1000} seconds pass with no save`, style: { ...MUTED } })
   }
   const rows = look.commits.map((entry): UiNode => ({
@@ -107,7 +114,7 @@ export function viewOf(look: Look): UiNode {
   if (look.picked === null) return root([])
   const texts = (old: string, now: string, room: number): UiNode[] => [
     { id: 'texts', kind: 'split', direction: 'row', children: [plain('old', 'At this commit', old, room), plain('now', 'Now', now, room)] },
-    { id: 'restore', kind: 'button', text: 'Restore in the editor' },
+    ...(look.blind === true ? [] : [{ id: 'restore', kind: 'button' as const, text: 'Restore in the editor' }]),
   ]
   const room = Math.floor((DRAW_BYTES - weight(root(texts('', '', 0)))) / 2)
   return root(texts(look.picked.atCommit, look.picked.inEditor, room))

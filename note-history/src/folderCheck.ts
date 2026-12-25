@@ -34,9 +34,13 @@ export class FolderCheck {
   checking: Promise<void> = Promise.resolve()
   // Whether the kept mark was read. It is read before the lists are taken, as it says which folder they are of
   known = false
-  // The resyncs heard and the times everything was dropped for another notes folder
+  // The resyncs heard, the ends of the subscription among them, and the times everything was dropped for another notes
+  // folder
   resyncs = 0
   drops = 0
+  // Set until the subscription is answered at start and from its end on. Another notes folder would go unheard, so it is
+  // unsure as long and asks nothing
+  private deaf = false
   private readonly ctx: Ctx
   private readonly clock: Clock
   private readonly host: Host
@@ -68,7 +72,36 @@ export class FolderCheck {
     if (this.mark !== null) this.check()
   }
 
+  // Unsure from the start until the subscription is answered
+  begin(): void {
+    this.deaf = true
+    this.check()
+  }
+
+  // The subscription was answered at start, so nothing went unheard since
+  hear(): void {
+    this.deaf = false
+    this.wake?.()
+  }
+
+  // Nothing is heard until the next resync. An answer under way may already be of another folder
+  lose(): void {
+    this.deaf = true
+    this.resyncs++
+    this.check()
+  }
+
+  // Whether the notes folder is known to be the one all this is of, once that is found out. False when it stops first
+  async sure(): Promise<boolean> {
+    for (let last: Promise<void> | null = null; this.unsure && last !== this.checking;) {
+      last = this.checking
+      await last
+    }
+    return !this.unsure
+  }
+
   resync(): void {
+    this.deaf = false
     this.resyncs++
     this.missed = true
     this.check()
@@ -135,11 +168,15 @@ export class FolderCheck {
     this.checking = this.decide().catch(threw)
   }
 
-  // Stays unsure when it stops before history could say, which leaves the lists and the mark to the next start
+  // Stays unsure while nothing is heard and when it stops before history could say, which leaves the lists and the mark to the next start
   private async decide(): Promise<void> {
     let folder: Folder | null
     let asked: number
     do {
+      while (this.deaf) {
+        if (this.stopping) return
+        await this.untilWoken()
+      }
       asked = this.resyncs
       folder = await this.judge()
     } while (folder !== null && asked !== this.resyncs)
@@ -150,9 +187,10 @@ export class FolderCheck {
     this.host.decided(folder, missed)
   }
 
-  // By the mark, read first when it wasn't yet, and with none by the notes kept. A mark history no longer finds is asked
+  // With no mark and nothing unheard there is nothing to check. By the mark, read first when it wasn't yet, and with none by the notes kept. A mark history no longer finds is asked
   // for once more, as one failed git run answers the same. null when it stops first
   private async judge(): Promise<Folder | null> {
+    if (this.mark === null && !this.missed) return 'same'
     if (!this.known && await this.asked(() => this.host.readMark()) === STOPPED) return null
     if (this.mark === null) {
       await this.inFlight
@@ -225,15 +263,15 @@ export class FolderCheck {
       if (answer !== null && permanent(answer.refused)) return UNSAID
       if (answer === null || !passing(answer.refused)) tries++
       if (tries >= TRIES) return UNSAID
-      if (!this.stopping) await this.untilAsked()
+      if (!this.stopping) await this.untilWoken(QUIET_MS)
       if (this.stopping) return STOPPED
     }
   }
 
-  // QUIET_MS, or less when a resync or a stop comes
-  private untilAsked(): Promise<void> {
+  // Until a resync, an answer to the subscription or a stop comes, or ms passed
+  private untilWoken(ms?: number): Promise<void> {
     return new Promise(resolve => {
-      const cancel = this.clock.after(QUIET_MS, () => this.wake?.())
+      const cancel = ms === undefined ? () => {} : this.clock.after(ms, () => this.wake?.())
       this.wake = () => {
         this.wake = null
         cancel()

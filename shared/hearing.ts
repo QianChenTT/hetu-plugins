@@ -22,9 +22,13 @@ export class Hearing {
     this.lost = lost
   }
 
-  // Rejects as the subscribe does
-  async start(): Promise<void> {
-    this.subscription = await this.make()
+  // A subscribe refused is one that ended. Whether changes are heard from here on, which one that stands until the gate
+  // allows it doesn't
+  async start(): Promise<boolean> {
+    const made = await this.ctx.try(this.make())
+    if (made.ok) this.subscription = made.value
+    else this.ended()
+    return made.ok && made.value.standing.length === 0
   }
 
   readonly resync = (): void => {

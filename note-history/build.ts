@@ -2,7 +2,7 @@ import { buildPlugin, checkManifest } from '../shared/sdk-build.ts'
 import { writeNotices } from '../notices.ts'
 
 const root = import.meta.dirname
-const outputs = await buildPlugin(root, { entries: { 'dist/worker.js': 'src/worker.ts' }, workers: ['dist/worker.js'] })
+const outputs = await buildPlugin(root, { entries: { 'dist/worker.js': 'src/worker.ts' }, workers: ['dist/worker.js'], sources: ['../shared'] })
 for (const output of outputs) {
   console.log(`${output.path}: ${output.bytes} bytes`)
 }

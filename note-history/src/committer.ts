@@ -1,4 +1,5 @@
 import { actionPathProblem, type BusEvent, type PluginContext } from '@hetu/sdk'
+import { Hearing } from '../../shared/hearing.ts'
 import {
   baseline, byPolicy, type Cause, type Clock, type Commit, changed, dropped, due, halves, type Held, MAX_COMMIT_PATHS, none, notesOf, outside,
   passing, type Pending, permanent, QUIET_MS, restored, resumed, sample, sentAgain, type Step, stop, TRIES, wake,
@@ -70,6 +71,9 @@ type Ctx = Pick<PluginContext, 'events' | 'history' | 'luoshu' | 'storage' | 'on
 // The note history worker: hears the luoshu, keeps what waits in its storage and commits through history, one commit
 // after another
 export class Committer {
+  // Whether no change of the notes is heard, another notes folder among them. Nothing is committed and all that waits is
+  // kept until a resync, whose check says which folder it is
+  blind = false
   private readonly ctx: Ctx
   private readonly clock: Clock
   private readonly held: Held
@@ -93,6 +97,7 @@ export class Committer {
   private readonly causeAgain = new Map<string, Cause>()
   // Whether the notes folder is still the one all this is of
   private readonly folder: FolderCheck
+  private readonly hearing: Hearing
   // The changes heard while that isn't known, which are of the folder as it is now whatever the check says
   private readonly later = new Map<string, BusEvent>()
   // Set from a drop of all this for another notes folder until the lists storage holds of the one before are emptied.
@@ -101,6 +106,8 @@ export class Committer {
   // Set once a note kept as on disk may have history from before, so its commit doesn't claim to be the first
   private reopened = false
   private listening = false
+  // Set once changes went unheard, notes made among them, so the notes on disk are listed again once the folder is known
+  private relist = false
   private outsideTimer: ReturnType<typeof setTimeout> | null = null
   private readonly watchers: (() => void)[] = []
   private committing: Promise<void> = Promise.resolve()
@@ -150,6 +157,9 @@ export class Committer {
     this.folder = new FolderCheck(ctx, this.clock, {
       save: () => this.save(), readMark: () => this.askMark(), kept: () => this.keptNotes(), decided: (found, missed) => this.decided(found, missed),
     })
+    this.hearing = new Hearing(ctx, (resync, ended) => ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => this.heard(event), {
+      onResync: resync, onEnded: ended,
+    }), () => this.resync(), () => this.lost())
   }
 
   // The notes that wait, in name order
@@ -162,7 +172,17 @@ export class Committer {
     return this.parkedFor.get(path) ?? null
   }
 
-  // Told after each commit history answers, so the view lists it
+  // Counts each time the notes folder may have become another one, so a text read at another count is not trusted
+  get resyncs(): number {
+    return this.folder.resyncs
+  }
+
+  // Subscribes again while blind. Only for a press, since hetu may ask the human each time
+  async listen(): Promise<void> {
+    if (this.blind) await this.hearing.again()
+  }
+
+  // Told after each commit history answers, so the view lists it, and when changes are no longer heard or heard again
   watch(watcher: () => void): void {
     this.watchers.push(watcher)
   }
@@ -174,16 +194,21 @@ export class Committer {
   }
 
   // What was kept goes first and the subscription after, so no change heard is lost to the start step's pending. Its
-  // commits wait until history shows the notes folder is the one the lists were kept in
+  // commits wait until the subscription is answered and history shows the notes folder is the one the lists were kept in.
+  // One refused or standing leaves it blind
   async start(): Promise<void> {
     this.ctx.onStop(() => this.stop())
+    this.folder.begin()
     await this.readKept()
     if (this.stopping) return
     if (!this.folder.known || !this.readPending) this.save()
-    await this.ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => this.heard(event), {
-      onResync: () => this.resync(),
-    })
+    const heard = await this.hearing.start()
     this.listening = true
+    if (!heard) {
+      if (!this.blind) this.lost()
+      return
+    }
+    this.folder.hear()
     void this.startBaseline().catch(threw)
   }
 
@@ -218,7 +243,8 @@ export class Committer {
   }
 
   // In the same folder everything goes on and a resync commits what may have gone unheard. Where only the notes kept say
-  // it is the same, the notes on disk are listed again too, so another folder's get a version. In another folder, or
+  // it is the same, or after a time with nothing heard, the notes on disk are listed again too, so another folder's and
+  // those made meanwhile get a version. In another folder, or
   // where history will never find the mark, everything is dropped and the notes on disk are committed as at a first
   // start. No edit is claimed that wasn't made there and each text on disk is kept. Lost are the word that a text was
   // edited and a removal that waited, as the listing names only notes that are there
@@ -228,7 +254,9 @@ export class Committer {
     const later = [...this.later.values()]
     this.later.clear()
     for (const event of later) this.heard(event)
-    if (found === 'same') this.nextBatch()
+    const { relist } = this
+    this.relist = false
+    if (found === 'same' && !relist) this.nextBatch()
     else if (this.listening) void this.startBaseline().catch(threw)
   }
 
@@ -254,6 +282,10 @@ export class Committer {
     this.baselineWait = null
     this.arm()
     this.save()
+    this.tell()
+  }
+
+  private tell(): void {
     for (const watcher of this.watchers) watcher()
   }
 
@@ -285,7 +317,7 @@ export class Committer {
     const kept = [...restored(value, 0).keys()]
     const still = kept.filter(path => onDisk.has(path))
     const same = await this.committed(sample(still))
-    if (this.folder.unsure) await this.folder.checking
+    await this.folder.sure()
     if (this.stopping || run !== this.listing) return
     if (same && still.length > 0) this.folder.findIn(still, null, resyncs)
     // A kept note gone from disk starts over when it comes back, but for one a listing cut short did not reach
@@ -407,20 +439,38 @@ export class Committer {
   }
 
   // A note removed while the plugin was off is never heard of, so the reason kept for it is dropped once a read finds
-  // no such note
+  // no such note in the folder the reason is of
   private async forgetRemoved(paths: readonly string[]): Promise<void> {
     for (const path of paths) {
+      if (!await this.folder.sure()) return
+      const { resyncs } = this.folder
       const read = await this.ctx.try(this.ctx.luoshu.read({ path })).catch(() => null)
-      if (read?.ok === false && read.refused.code === 'not-found') this.parkedFor.delete(path)
+      if (resyncs === this.folder.resyncs && read?.ok === false && read.refused.code === 'not-found') this.parkedFor.delete(path)
     }
     this.save()
+  }
+
+  private resync(): void {
+    this.blind = false
+    this.settleLater()
+    this.folder.resync()
+    this.tell()
+  }
+
+  // hetu ended the subscription for good, refused it at start or keeps it standing. What was heard before is of the
+  // folder known then
+  private lost(): void {
+    this.blind = this.relist = this.reopened = true
+    this.settleLater()
+    this.folder.lose()
+    this.tell()
   }
 
   // The notes folder may be another one now, or changes of this one went unheard. A change heard before the first resync
   // is of the folder the check began in. One heard since an earlier resync still being checked is of a folder that may
   // be neither the one before nor the one now, so it never counts as an edit. Its note goes back to the baseline, which
   // keeps the text as it is on disk
-  private resync(): void {
+  private settleLater(): void {
     for (const { path } of this.later.values()) {
       if (this.folder.missed) {
         this.todo.add(path!)
@@ -434,7 +484,6 @@ export class Committer {
     }
     if (this.later.size > 0) this.save()
     this.later.clear()
-    this.folder.resync()
   }
 
   // Every note it knows of is committed but one a dropped commit not yet sent will read, and nothing when none is left
@@ -528,15 +577,13 @@ export class Committer {
   // baseline and a note it gives up is left to the next start. One queued or in flight when everything was dropped for
   // another folder is dropped too, whatever its answer
   private async commit(commit: Commit): Promise<void> {
-    if (this.folder.unsure) await this.folder.checking
-    if (this.folder.unsure || !this.outstanding.has(commit)) return
+    if (!await this.folder.sure() || !this.outstanding.has(commit)) return
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
     const message = MESSAGES[commit.cause === 'baseline' && this.reopened ? 'reopened' : commit.cause]
     const answer = this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message })).catch(() => null)
     this.folder.sending(commit.paths, answer)
     const made = await answer
-    if (this.folder.unsure) await this.folder.checking
-    if (this.folder.unsure || !this.outstanding.delete(commit)) return
+    if (!await this.folder.sure() || !this.outstanding.delete(commit)) return
     if (made?.ok === true) {
       for (const path of commit.paths) {
         this.parkedFor.delete(path)
@@ -575,7 +622,7 @@ export class Committer {
     this.save()
     // Once what landed is kept, so a crash repeats no batch but the one under way
     void this.saving.then(() => this.nextBatch()).catch(threw)
-    for (const watcher of this.watchers) watcher()
+    this.tell()
   }
 
   // The halves of a batch of the baseline wait their turn as its batches do

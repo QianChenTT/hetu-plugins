@@ -132,8 +132,7 @@ async function start(ctx: PluginContext): Promise<void> {
     index.clear()
     changed()
   })
-  // A subscribe refused is one that ended
-  if (!(await ctx.try(hearing.start())).ok) hearing.ended()
+  await hearing.start()
 
   // After the subscribe, so a change made while it lists is heard
   void (async () => {
