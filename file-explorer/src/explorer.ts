@@ -1,4 +1,5 @@
 import type { PluginContext, Refused, Subscription, TryResult, UiEvent } from '@hetu/sdk'
+import { Hearing } from '../../shared/hearing.ts'
 import { runName } from '../../shared/run.ts'
 import { listAll } from './listing.ts'
 import { BLIND, piecesOf, RELOADED, type ToFrame, type ToWorker, toWorker } from './protocol.ts'
@@ -64,17 +65,16 @@ export class Explorer {
   // The one listing waiting to be asked for again
   private retry: ReturnType<typeof setTimeout> | null = null
   private retryMs = FIRST_RETRY_MS
-  // Whether the subscription ended, so another notes folder would go unheard: nothing is made, moved or removed until it
-  // is made again
-  private blind = false
-  private subscription: Subscription | null = null
-  private listening = false
+  // While it is blind another notes folder would go unheard: nothing is made, moved or removed until the subscription is
+  // made again
+  private readonly hearing: Hearing
   private readonly refresher: Refresher
 
   // gapMs is the wait between two listings, GAP_MS but in tests that make many changes one after another
   constructor(ctx: PluginContext, gapMs = GAP_MS) {
     this.ctx = ctx
     this.refresher = new Refresher(() => this.list(), gapMs)
+    this.hearing = new Hearing(ctx, (resync, ended) => subscribe(ctx, () => this.refresher.request(), resync, ended), () => this.resync(), () => this.ended())
   }
 
   // The handlers go first, so events held for start reach them
@@ -97,24 +97,18 @@ export class Explorer {
     this.ctx.ui.on('view.message', event => void this.heard(event))
     const saved = await this.ctx.try(this.ctx.storage.get({ key: OPEN }))
     if (saved.ok && Array.isArray(saved.value)) this.open = new Set(saved.value.filter((path): path is string => typeof path === 'string'))
-    this.subscription = await this.subscribe()
+    await this.hearing.start()
     this.refresher.request()
-  }
-
-  private subscribe(): Promise<Subscription> {
-    return subscribe(this.ctx, () => this.refresher.request(), () => this.resync(), () => this.ended())
   }
 
   // Every path held is of the notes folder before from here on, which may be another one: no question asked before is
   // acted on, though it names a note this folder has too. The frames close theirs at once and take the new tree after
   private resync(): void {
-    this.blind = false
     this.renew({ type: 'resync' })
   }
 
   // No resync comes from here on, so what is open closes as at one and nothing is asked until the subscription is back
   private ended(): void {
-    this.blind = true
     this.renew({ type: 'status', text: this.listing, blind: true })
   }
 
@@ -128,23 +122,10 @@ export class Explorer {
     this.refresher.request()
   }
 
-  // Subscribes again as the human asked for something Files refuses while blind. Never on its own, since hetu may ask the
-  // human each time. One that stands until the gate allows it starts with a resync of its own
+  // A frame asked for something Files refuses while blind, so the subscription is asked for again
   private async listen(instance: string): Promise<void> {
-    if (!this.blind) return this.send(instance)
-    if (this.listening) return
-    this.listening = true
-    try {
-      const { subscription } = this
-      this.subscription = null
-      if (subscription !== null) await this.ctx.try(subscription.off())
-      const made = await this.ctx.try(this.subscribe())
-      if (!made.ok) return
-      this.subscription = made.value
-      if (made.value.standing.length === 0) this.resync()
-    } finally {
-      this.listening = false
-    }
+    if (!this.hearing.blind) return this.send(instance)
+    await this.hearing.again()
   }
 
   // A listing a resync came during says nothing of the folder now, and the resync asked for another
@@ -200,7 +181,7 @@ export class Explorer {
     if (to.length === 0) return
     const seq = ++this.seq
     const pieces = this.treeRun === this.run ? piecesOf(this.tree, this.open, this.run, seq) : []
-    const messages: ToFrame[] = [...pieces, { type: 'status', text: this.listing, blind: this.blind }]
+    const messages: ToFrame[] = [...pieces, { type: 'status', text: this.listing, blind: this.hearing.blind }]
     for (const instance of to) void this.deliver(instance, messages, seq, resends)
   }
 
@@ -243,7 +224,7 @@ export class Explorer {
   // before a resync is kept nowhere, so its yes does nothing
   private questioned(instance: string, { question, run, path }: Extract<ToWorker, { type: 'question' }>): void {
     this.questions.delete(instance)
-    if (this.blind || run !== this.run || !this.notes.has(path)) return
+    if (this.hearing.blind || run !== this.run || !this.notes.has(path)) return
     this.questions.set(instance, { question, path, version: this.versionOf(path) })
   }
 
@@ -261,7 +242,7 @@ export class Explorer {
     if (typed === '') return null
     const path = typed.endsWith(NOTE) ? typed : `${typed}${NOTE}`
     if (message.type === 'rename') return this.rename(instance, message, typed, path, done, failed)
-    if (this.blind || message.run !== this.run) return failed(`${this.why()}, so ${path} was not made`)
+    if (this.hearing.blind || message.run !== this.run) return failed(`${this.why()}, so ${path} was not made`)
     // Empty text and no base version, which the luoshu refuses stale for a name that exists
     const written = await this.ctx.try(this.ctx.luoshu.write({ path, text: '' }))
     return written.ok ? done(path) : failed(this.taken(written.refused, `create ${path}`))
@@ -269,7 +250,7 @@ export class Explorer {
 
   // Why something asked before a resync, or while blind, is not done
   private why(): string {
-    return this.blind ? BLIND : RELOADED
+    return this.hearing.blind ? BLIND : RELOADED
   }
 
   // The question a frame's yes answers, undefined for one from before a resync

@@ -76,6 +76,7 @@ A lease is a lock hetu's lock module holds for the agent's own session, its whol
 - Taking the same notes again renews the lease, ending its minutes from then, sooner than before when fewer are named. A write renews nothing
 - `release_notes` ends only this session's leases and answers the same for a note it doesn't lease
 - A lease that runs out frees its notes for any writer
+- Picking another notes folder ends every lease too. Picking the folder already picked ends none
 - The lock module holds at most 256 locks for one client, its sessions together, and 1024 for all agents together
 
 ## Refusals and what the agent does

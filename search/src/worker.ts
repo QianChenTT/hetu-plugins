@@ -1,4 +1,5 @@
 import { definePlugin, type PluginContext, Refused } from '@hetu/sdk'
+import { Hearing } from '../../shared/hearing.ts'
 import { listAll } from '../../shared/listing.ts'
 import { Refresher } from '../../shared/refresh.ts'
 import { Reread } from '../../shared/reread.ts'
@@ -12,6 +13,8 @@ const OLD_INDEX_KEY = 'index'
 const NOTE = '.md'
 // What gate.filterReadable takes in one call
 const MAX_HITS = 1024
+// The least between two tries to subscribe again, so words typed letter by letter ask hetu once
+const NUDGE_MS = 1000
 
 // The query's args exactly: { text: string } and nothing else, since they come from another plugin
 function textOf(args: unknown): string | null {
@@ -26,7 +29,12 @@ async function start(ctx: PluginContext): Promise<void> {
   // may be of another notes folder, picked while search wasn't running
   await ctx.try(ctx.cache.delete({ key: OLD_INDEX_KEY }))
   const index = new Index()
-  const viewer = new Viewer(ctx, text => index.search(text))
+  let nudged = -Infinity
+  const viewer = new Viewer(ctx, text => index.search(text), () => hearing.blind, () => {
+    if (!hearing.blind || performance.now() - nudged < NUDGE_MS) return
+    nudged = performance.now()
+    void hearing.again().catch(threw)
+  })
 
   // Paths of other kinds an event named, which a listing reads again too, so one whose read found retries full isn't lost
   const others = new Set<string>()
@@ -52,6 +60,7 @@ async function start(ctx: PluginContext): Promise<void> {
 
   // Reads each listed note the index doesn't hold, at start all of them
   async function listing(): Promise<void> {
+    if (hearing.blind) return
     const sent = notes.generation
     const listed = await listAll(args => ctx.luoshu.list(args))
     notes.listed(sent, listed.refused)
@@ -59,6 +68,24 @@ async function start(ctx: PluginContext): Promise<void> {
     const named = listed.paths.filter(path => path.endsWith(NOTE) || others.has(path))
     void notes.read(named.filter(path => !have.has(path) && !notes.retrying(path))).catch(threw)
   }
+
+  // A path-less event names no note, so it waits for the resync that follows
+  const hearing = new Hearing(ctx, (resync, ended) => ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => {
+    if (event.path === undefined) return
+    if (!event.path.endsWith(NOTE)) others.add(event.path)
+    return notes.refresh(event.path)
+  }, { onResync: resync, onEnded: ended }), () => {
+    const held = index.paths()
+    index.clear()
+    viewer.resync()
+    viewer.draw()
+    notes.resync(held)
+  }, () => {
+    // Another notes folder would go unheard, so nothing read is kept
+    notes.forget()
+    index.clear()
+    viewer.draw()
+  })
 
   // Answers only the notes the caller may read too
   ctx.provide('query', async (call, args) => {
@@ -72,21 +99,8 @@ async function start(ctx: PluginContext): Promise<void> {
   })
   viewer.start()
 
-  // A path-less event names no note, so it waits for the resync that follows. A refused subscribe leaves search
-  // answering from the index it has
-  await ctx.try(ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => {
-    if (event.path === undefined) return
-    if (!event.path.endsWith(NOTE)) others.add(event.path)
-    return notes.refresh(event.path)
-  }, {
-    onResync: () => {
-      const held = index.paths()
-      index.clear()
-      viewer.resync()
-      viewer.draw()
-      notes.resync(held)
-    },
-  }))
+  // A subscribe refused is one that ended
+  if (!(await ctx.try(hearing.start())).ok) hearing.ended()
   // After the subscribe, so a change made while it lists is heard. A query meanwhile finds what was read so far
   lists.request()
 

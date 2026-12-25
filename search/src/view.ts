@@ -5,6 +5,9 @@ export const MAX_ROWS = 200
 // The most text typed, a longer paste in the input is cut to it
 export const MAX_TEXT = 4000
 
+// What the status line says while search hears of no change to the notes, another notes folder among them
+export const BLIND = 'Search can’t see changes to your notes'
+
 // What the status line says of a search that found total notes, null before any word is typed
 export function counted(typed: string, total: number): string | null {
   if (typed.trim() === '') return null
@@ -14,8 +17,8 @@ export function counted(typed: string, total: number): string | null {
 }
 
 // The words typed with their number, the status line and each note found, up to MAX_ROWS
-export function linesOf(typed: string, ask: string | null, hits: readonly string[]): Line[] {
-  const status = counted(typed, hits.length)
+export function linesOf(typed: string, ask: string | null, hits: readonly string[], blind = false): Line[] {
+  const status = blind ? BLIND : counted(typed, hits.length)
   return [
     { kind: 'typed', text: typed, ask },
     ...(status === null ? [] : [{ kind: 'status' as const, text: status }]),

@@ -32,6 +32,11 @@ export class Pane {
     return true
   }
 
+  // A press of the line that says links can't see the notes' changes
+  retry(): void {
+    if (this.lines.some(line => line.kind === 'blind')) this.out.post({ type: 'listen' })
+  }
+
   // A click on a note's row or Enter on it. A note in no row opens nothing
   activate(path: string): void {
     if (this.lines.some(line => line.kind === 'note' && line.path === path)) this.out.open(path)

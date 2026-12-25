@@ -6,6 +6,8 @@ import type { Line } from './protocol.ts'
 export const MAX_ROWS = 200
 // The most text a line draws. A path is at most 512 characters, a link to no note as long as it was written
 export const MAX_TEXT = 4000
+// The one line while links hears of no change to the notes, another notes folder among them
+export const BLIND = 'Links can’t see changes to your notes. Try again'
 
 // A note's path as a row shows it: the folder after the name, the .md left out
 export function label(path: string): string {
@@ -22,6 +24,7 @@ export type Look = {
   readonly backlinks: readonly string[]
   readonly outgoing: readonly Outgoing[]
   readonly status: string | null
+  readonly blind?: boolean
 }
 
 function counted(title: string, total: number): string {
@@ -54,6 +57,7 @@ function oldSection({ names, notes }: OldNames): Line[] {
 }
 
 export function linesOf(look: Look): Line[] {
+  if (look.blind === true) return [{ kind: 'blind', text: BLIND }]
   const lines: Line[] = []
   if (look.status !== null) lines.push({ kind: 'words', text: shown(look.status) })
   if (look.note === null) lines.push({ kind: 'words', text: 'Open a note to see its links' })
