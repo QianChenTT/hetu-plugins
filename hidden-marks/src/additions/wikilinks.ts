@@ -1,3 +1,4 @@
+import type { Text } from '@codemirror/state'
 import type { SyntaxNode } from '@lezer/common'
 import type { MarkdownConfig } from '@lezer/markdown'
 import type { Syntax } from '../syntax.ts'
@@ -43,10 +44,26 @@ export function holds(node: SyntaxNode, named: string): boolean {
   return found
 }
 
+// Whether pos lies inside a wikilink or its embed, which is an image to the parser, and outside the text after its bar:
+// in a bracket, the name or the bar
+function inName(node: SyntaxNode, doc: Text, pos: number): boolean {
+  if ((node.name !== 'WikiLink' && node.name !== 'Image') || pos <= node.from || pos >= node.to) return false
+  const text = doc.sliceString(node.from, node.to)
+  const link = text.startsWith('!') ? text.slice(1) : text
+  const found = WIKILINK.exec(link)
+  if (found?.[0] !== link) return false
+  const inner = found[1]!
+  const bar = inner.indexOf('|')
+  const alias = bar >= 0 && inner.slice(bar + 1).trim() !== ''
+  const name = node.from + text.length - link.length + 2
+  return !alias || pos < name + bar + 1 || pos > name + inner.length
+}
+
 export const wikilinks: Syntax = {
   parse: WikiLink,
   styles: { WikiLink: 'link' },
   markers: ['WikiLinkMark'],
+  named: inName,
   kinds: { WikiLink: 'link' },
   // Brackets around a wikilink, which close a link as a link in it would
   plain: node => node.name === 'Link' && holds(node, 'WikiLink'),
