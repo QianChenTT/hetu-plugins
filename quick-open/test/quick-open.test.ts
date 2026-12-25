@@ -4,7 +4,7 @@ import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { rankPaths, type Lister, listPaths, type Page, RETRY_MS, WAIT_MS } from '../src/notes.ts'
 import { GAP_MS } from '../../shared/refresh.ts'
-import quickOpen, { OPEN_KEY } from '../src/worker.ts'
+import quickOpen from '../src/worker.ts'
 
 const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
 const cores: FakeCore[] = []
@@ -38,6 +38,7 @@ async function started(notes: Record<string, string>, listing?: Listing) {
   cores.push(fake)
   let ctx!: PluginContext
   let bound!: { key: string, command: string }[]
+  const submitted: unknown[] = []
   await fake.start(definePlugin({
     start(given) {
       ctx = given
@@ -46,6 +47,7 @@ async function started(notes: Record<string, string>, listing?: Listing) {
         const list = given.luoshu.list.bind(given.luoshu)
         vi.spyOn(given.luoshu, 'list').mockImplementation(args => listing(list, args ?? {}))
       }
+      given.ui.on('view.event', event => { if (event.type === 'submit') submitted.push(event.value) })
       void quickOpen.spec.start(given)
       bound = bind.mock.calls.flatMap(call => call[0])
     },
@@ -63,17 +65,24 @@ async function started(notes: Record<string, string>, listing?: Listing) {
   }
   const type = (value: string) => drawer.emit({ topic: 'view.event', instance: instance(), node: 'filter', type: 'input', value })
   const status = () => (nodes(drawer.tree(instance())).find(node => node.id === 'status') as { text: string } | undefined)?.text ?? null
-  const close = async () => {
-    drawer.emit({ topic: 'view.command', instance: instance(), command: 'close' })
-    await until(() => drawer.instances().length === 0)
+  // What hetu tells when the view leaves the screen and comes back, as at Esc and the next Ctrl+P
+  const reopen = () => {
+    drawer.emit({ topic: 'view.hidden', instance: instance() })
+    drawer.emit({ topic: 'view.shown', instance: instance(), width: 200, height: 400 })
   }
-  // Mod-p, then its fresh view open and drawn
-  const modP = async () => {
-    const before = drawer.instances().at(-1)?.instance
-    drawer.command('show')
-    await until(() => drawer.instances().length === 1 && instance() !== before && drawer.tree(instance()) !== null, 1000)
+  // The name of the row Enter opens as the view draws it, null when it marks none
+  const marked = () => {
+    const list = nodes(drawer.tree(instance())).find(node => node.id === 'rows') as (UiNode & { rows: UiNode[] }) | undefined
+    const ringed = (list?.rows ?? []).filter(box => box.style?.outline !== undefined)
+    expect(ringed.length).toBeLessThan(2)
+    return ringed.length === 0 ? null : (ringed[0] as { children: { text: string }[] }).children[0]!.text
   }
-  return { fake, drawer, ctx, bound, instance, rows, type, status, close, modP }
+  const enterOf = () => (nodes(drawer.tree(instance())).find(node => node.id === 'filter') as { enter?: { node: string, typed: string } }).enter
+  // Typed into the input itself, as the human does, so the drawer holds the text
+  const into = (value: string) => expect(drawer.typeIn(instance(), 'filter', value)).toBe(true)
+  const enter = () => drawer.enterIn(instance(), 'filter')
+  const arrow = (command: 'up' | 'down') => drawer.emit({ topic: 'view.command', instance: instance(), command })
+  return { fake, drawer, ctx, bound, submitted, instance, rows, type, status, reopen, marked, enterOf, into, enter, arrow }
 }
 
 function held() {
@@ -170,7 +179,7 @@ describe('the view', () => {
   })
 
   // It never reads a note and never opens one itself: the drawer opens the row's note as the human's
-  it('asks for luoshu.list alone, with its view and its key', async () => {
+  it('asks for luoshu.list alone, with its view and its shortcut', async () => {
     const { readFile } = await import('node:fs/promises')
     expect(JSON.parse(await readFile(manifest, 'utf8')).capabilities).toEqual([
       { type: 'luoshu.list', paths: ['**'] }, { type: 'ui.view' }, { type: 'ui.command' },
@@ -179,44 +188,153 @@ describe('the view', () => {
 })
 
 describe('Ctrl+P', () => {
-  it('binds Mod-p and on it opens a fresh view in place of the one open, listing the notes again', async () => {
-    const { fake, drawer, rows } = await started({ 'a.md': '' })
+  it('is declared for the view\'s box, the plugin binding no key of its own for it', async () => {
+    const { readFile } = await import('node:fs/promises')
+    expect(JSON.parse(await readFile(manifest, 'utf8')).views.open.opens).toEqual({ key: 'Mod-p', focus: 'filter' })
+    const { drawer, rows } = await started({ 'a.md': '' })
     await until(() => rows().length === 1)
-    const first = drawer.instances()[0]!.instance
-    const luoshu = (fake as unknown as { memory: { notes: Map<string, string> } }).memory
-    luoshu.notes.set('b.md', '')
-    expect(drawer.command('show')).toBe(true)
-    await until(() => drawer.instances().length === 1 && drawer.instances()[0]!.instance !== first)
-    await until(() => rows().length === 2)
-    expect(OPEN_KEY).toBe('Mod-p')
+    expect(drawer.command('show')).toBe(false)
+  })
+
+  it('opens the one view with the cursor in its box, listing the notes again', async () => {
+    const { fake, drawer, instance, rows, status } = await started({ 'a.md': '' })
+    await until(() => rows().length === 1 && status() === null)
+    const first = instance()
+    await fake.luoshu.write('b.md', '')
+    expect(drawer.shortcut('Mod-p')).toBe(true)
+    await until(() => rows().length === 2 && status() === null)
+    expect([instance(), drawer.focusInView()]).toEqual([first, 'input'])
+    expect(drawer.instances()).toHaveLength(1)
+  })
+})
+
+describe('Enter in the box', () => {
+  const notes = { 'x/alpha.md': 'a', 'x/beta.md': 'b', 'x/gamma.md': 'g' }
+
+  it('opens the first row as the human\'s, the row marked', async () => {
+    const { drawer, rows, into, enter, enterOf, marked } = await started(notes)
+    await until(() => rows().length === 3)
+    expect([marked(), enterOf()]).toEqual(['alpha', { node: rows()[0]!.box, typed: '' }])
+    into('eta')
+    await until(() => rows().length === 1)
+    expect([marked(), enterOf()]).toEqual(['beta', { node: rows()[0]!.box, typed: 'eta' }])
+    expect(drawer.isHuman(enter()!)).toBe(true)
+  })
+
+  it('takes the text as typed, spaces kept, and opens nothing when no note matches', async () => {
+    const { rows, into, enter, enterOf, marked, status } = await started(notes)
+    await until(() => rows().length === 3)
+    into(' Gam ')
+    await until(() => rows().length === 1)
+    expect(enterOf()).toEqual({ node: rows()[0]!.box, typed: ' Gam ' })
+    into('zz')
+    await until(() => status() === 'No note name matches')
+    expect(enterOf()).toEqual({ node: 'none', typed: 'zz' })
+    expect([marked(), enter()]).toEqual([null, null])
+  })
+
+  it('is drawn before any note is listed', async () => {
+    const hold = held()
+    const { enterOf, enter } = await started({ 'a.md': '' }, listings([hold.until]).listing)
+    expect(enterOf()).toEqual({ node: 'none', typed: '' })
+    expect(enter()).toBeNull()
+    hold.release()
+  })
+
+  // Submit carries the text too, and is no typing
+  it('keeps the marked row when Enter is pressed', async () => {
+    const { drawer, rows, arrow, enter, marked } = await started(notes)
+    await until(() => rows().length === 3)
+    arrow('down')
+    await until(() => marked() === 'beta')
+    expect(drawer.isHuman(enter()!)).toBe(true)
+    await tick(30)
+    expect(marked()).toBe('beta')
+  })
+})
+
+describe('the arrows', () => {
+  const notes = { 'alpha.md': '', 'beta.md': '', 'gamma.md': '' }
+
+  it('are bound in the view and move the marked row, stopping at the ends', async () => {
+    const { bound, rows, arrow, marked, enterOf } = await started(notes)
+    await until(() => rows().length === 3)
+    expect(bound).toEqual([{ key: 'ArrowDown', command: 'down' }, { key: 'ArrowUp', command: 'up' }])
+    const at = async (name: string, row: number) => {
+      await tick(20)
+      expect([marked(), enterOf()!.node]).toEqual([name, rows()[row]!.box])
+    }
+    arrow('up')
+    await at('alpha', 0)
+    arrow('down')
+    await at('beta', 1)
+    arrow('down')
+    arrow('down')
+    await at('gamma', 2)
+    arrow('up')
+    await at('beta', 1)
+  })
+
+  it('move nothing from a view that is not the plugin\'s', async () => {
+    const { drawer, rows, marked } = await started(notes)
+    await until(() => rows().length === 3)
+    drawer.emit({ topic: 'view.command', instance: 'v999', command: 'down' })
+    await tick(30)
+    expect(marked()).toBe('alpha')
+  })
+
+  it('leave the mark on the first row once the human types', async () => {
+    const { rows, arrow, into, marked } = await started(notes)
+    await until(() => rows().length === 3)
+    arrow('down')
+    arrow('down')
+    await until(() => marked() === 'gamma')
+    // Every name holds an a, the shortest first
+    into('a')
+    await until(() => rows()[0]!.name === 'beta')
+    expect(marked()).toBe('beta')
+  })
+
+  it('keep the mark on its note when a new listing moves its row', async () => {
+    const { fake, drawer, instance, rows, arrow, marked, status } = await started(notes)
+    const onScreenOnce = () => drawer.emit({ topic: 'view.shown', instance: instance(), width: 200, height: 400 })
+    await until(() => rows().length === 3 && status() === null)
+    arrow('down')
+    await until(() => marked() === 'beta')
+    await fake.luoshu.write('aa.md', '')
+    // Listed again with no hiding, which puts the mark back: the first time a view comes on screen
+    onScreenOnce()
+    await until(() => rows().length === 4 && status() === null)
+    expect(marked()).toBe('beta')
   })
 })
 
 describe('Esc', () => {
-  // The drawer sends a view's bound key from any node of it, the input or a row
-  it('is bound in the view and closes the view it was pressed in', async () => {
-    const { drawer, bound, instance, rows } = await started({ 'a.md': '' })
-    await until(() => rows().length === 1)
-    expect(bound).toEqual([{ key: 'Escape', command: 'close' }])
-    drawer.emit({ topic: 'view.command', instance: 'v999', command: 'close' })
-    await tick(30)
-    expect(drawer.instances()).toHaveLength(1)
-    drawer.emit({ topic: 'view.command', instance: instance(), command: 'close' })
-    await until(() => drawer.instances().length === 0)
+  it('leaves the box empty and the mark on the first row, for the next Ctrl+P', async () => {
+    const { drawer, rows, into, arrow, marked, enter, enterOf, submitted } = await started({ 'a.md': '', 'ab.md': '', 'b.md': '' })
+    await until(() => rows().length === 3)
+    drawer.shortcut('Mod-p')
+    into('b')
+    await until(() => rows().length === 2)
+    arrow('down')
+    await until(() => marked() === 'ab')
+    expect(drawer.escape()).toBe(true)
+    await until(() => rows().length === 3)
+    expect([marked(), enterOf()!.typed]).toEqual(['a', ''])
+    drawer.shortcut('Mod-p')
+    enter()
+    await until(() => submitted.length === 1)
+    expect(submitted).toEqual([''])
   })
 
-  it('leaves nothing typed for a view the layout opens afterwards, whose input is empty', async () => {
+  it('leaves nothing typed for a view hetu opens afterwards', async () => {
     const { drawer, ctx, instance, rows, type } = await started({ 'a.md': '', 'b.md': '' })
     await until(() => rows().length === 2)
     type('a')
     await until(() => rows().length === 1)
-    drawer.emit({ topic: 'view.command', instance: instance(), command: 'close' })
-    await until(() => drawer.instances().length === 0)
     const opened = await ctx.ui.views.open('open')
     drawer.emit({ topic: 'view.opened', instance: opened, view: 'open' })
-    await until(() => drawer.tree(opened) !== null && rows().length > 0)
-    await tick(50)
-    expect(rows()).toHaveLength(2)
+    await until(() => instance() === opened && drawer.tree(opened) !== null && rows().length === 2)
   })
 })
 
@@ -230,24 +348,15 @@ describe('listing while the view is used', () => {
     await until(() => rows().length === 1 && status() === null)
   })
 
-  it('opens a view on Mod-p while a listing runs', async () => {
-    const hold = held()
-    const { close, modP } = await started({ 'a.md': '' }, listings([hold.until]).listing)
-    await modP()
-    await close()
-    await modP()
-    hold.release()
-  })
-
-  it('draws a view opened during a listing at once and lists once more after it, one at a time', async () => {
+  it('draws a view shown again during a listing and lists once more after it, one at a time', async () => {
     const hold = held()
     const { made, listing } = listings([hold.until])
-    const { fake, rows, status, modP } = await started({ 'a.md': '' }, listing)
+    const { fake, rows, status, reopen } = await started({ 'a.md': '' }, listing)
     await until(() => made.listed === 1)
     await fake.luoshu.write('b.md', '')
-    await modP()
+    reopen()
     expect(status()).toBe('Listing notes')
-    await modP()
+    reopen()
     await tick(50)
     expect(made.calls).toBe(1)
     hold.release()
@@ -258,31 +367,18 @@ describe('listing while the view is used', () => {
   it('lists no more once every view is closed', async () => {
     const hold = held()
     const { made, listing } = listings([hold.until])
-    const { close, modP } = await started({ 'a.md': '' }, listing)
-    await modP()
-    await close()
+    const { drawer, instance, reopen } = await started({ 'a.md': '' }, listing)
+    reopen()
+    drawer.emit({ topic: 'view.closed', instance: instance() })
     hold.release()
     await tick(GAP_MS + 300)
     expect(made.calls).toBe(1)
   })
 
-  // hetu tells view.opened of a view a plugin opens too, which the fake drawer doesn't
-  it('lists once for a view Mod-p opened that hetu also tells it opened', async () => {
-    const { made, listing } = listings([])
-    const { drawer, instance, rows, status, modP } = await started({ 'a.md': '' }, listing)
-    await until(() => rows().length === 1 && status() === null)
-    await tick(GAP_MS + 100)
-    await modP()
-    drawer.emit({ topic: 'view.opened', instance: instance(), view: 'open' })
-    await tick(GAP_MS + 300)
-    expect(made.calls).toBe(2)
-    expect(rows()).toHaveLength(1)
-  })
-
   it('keeps the old rows until the new listing is whole', async () => {
     const hold = held()
     let again = false
-    const { rows, status, modP } = await started({ 'a.md': '', 'b.md': '' }, async (list, args) => {
+    const { rows, status, reopen } = await started({ 'a.md': '', 'b.md': '' }, async (list, args) => {
       if (!again) return list(args)
       // Now two pages of one note, the last one held
       if (args.after === undefined) return { paths: ['c.md'], next: 'c.md' }
@@ -291,7 +387,7 @@ describe('listing while the view is used', () => {
     })
     await until(() => rows().length === 2 && status() === null)
     again = true
-    await modP()
+    reopen()
     await until(() => status() === 'Listing notes')
     await tick(GAP_MS + 100)
     expect(rows().map(row => row.name)).toEqual(['a', 'b'])
@@ -301,14 +397,14 @@ describe('listing while the view is used', () => {
 
   it('keeps the old rows when the new listing is cut short, saying so', async () => {
     let again = false
-    const { rows, status, modP } = await started({ 'a.md': '', 'b.md': '' }, async (list, args) => {
+    const { rows, status, reopen } = await started({ 'a.md': '', 'b.md': '' }, async (list, args) => {
       if (!again) return list(args)
       if (args.after !== undefined) throw new Refused('unavailable' as never, 'luoshu.list')
       return { paths: ['c.md'], next: 'c.md' }
     })
     await until(() => rows().length === 2 && status() === null)
     again = true
-    await modP()
+    reopen()
     await until(() => status() === 'Not every note could be listed: unavailable')
     expect(rows().map(row => row.name)).toEqual(['a', 'b'])
   })
@@ -321,7 +417,7 @@ describe('a view shown', () => {
   const offScreen = (drawer: FakeDrawer, instance: string) => drawer.emit({ topic: 'view.hidden', instance })
   const idle = () => tick(GAP_MS + 100)
 
-  it('lists again after it was hidden, keeping the rows meanwhile and what was typed', async () => {
+  it('lists again after it was hidden, what was typed gone and the old rows up meanwhile', async () => {
     const hold = held()
     const { made, listing } = listings([undefined, undefined, hold.until])
     const { fake, drawer, instance, rows, status, type } = await started({ 'a.md': '', 'b.md': '' }, listing)
@@ -336,9 +432,9 @@ describe('a view shown', () => {
     await fake.luoshu.write('ab.md', '')
     onScreen(drawer, instance())
     await until(() => made.calls === calls + 1)
-    expect(rows().map(row => row.name)).toEqual(['a'])
+    expect(rows().map(row => row.name)).toEqual(['a', 'b'])
     hold.release()
-    await until(() => status() === null && rows().map(row => row.name).join() === 'a,ab')
+    await until(() => status() === null && rows().map(row => row.name).join() === 'a,ab,b')
   })
 
   // A tab not picked since it opened was never on screen, so hetu told no view.hidden of it
@@ -356,30 +452,27 @@ describe('a view shown', () => {
     expect(made.calls).toBe(2)
   })
 
-  it('asks for no second listing when first shown while its own runs, or when Mod-p opened it', async () => {
+  it('asks for no second listing when first shown while its own runs', async () => {
     const hold = held()
     const { made, listing } = listings([hold.until])
-    const { drawer, instance, rows, status, modP } = await started({ 'a.md': '' }, listing)
+    const { drawer, instance, rows, status, reopen } = await started({ 'a.md': '' }, listing)
     onScreen(drawer, instance())
     hold.release()
     await until(() => rows().length === 1 && status() === null)
     await idle()
     expect(made.calls).toBe(1)
-    await modP()
-    await until(() => made.calls === 2 && status() === null)
-    await idle()
     onScreen(drawer, instance())
     await idle()
-    expect(made.calls).toBe(2)
+    expect(made.calls).toBe(1)
   })
 })
 
 describe('the status while a listing is owed', () => {
   it('says it is listing, never that no name matches, while the wait after a listing holds the next one', async () => {
-    const { fake, rows, status, type, modP } = await started({ 'a.md': '' })
+    const { fake, rows, status, type, reopen } = await started({ 'a.md': '' })
     await until(() => rows().length === 1 && status() === null)
     await fake.luoshu.write('b.md', '')
-    await modP()
+    reopen()
     type('b')
     await until(() => rows().length === 0)
     expect(status()).toBe('Listing notes')
@@ -395,20 +488,6 @@ describe('the status while a listing is owed', () => {
     } finally {
       logged.mockRestore()
     }
-  })
-})
-
-describe('Ctrl+P twice at once', () => {
-  // The second Mod-p could drop the view the first had just opened, leaving it never drawn nor closed
-  it('leaves one view, drawn', async () => {
-    const { drawer, rows } = await started({ 'a.md': '' })
-    await until(() => rows().length === 1)
-    drawer.command('show')
-    drawer.command('show')
-    await until(() => drawer.instances().length === 1 && rows().length === 1)
-    await tick(50)
-    expect(drawer.instances()).toHaveLength(1)
-    expect(drawer.tree(drawer.instances()[0]!.instance)).not.toBeNull()
   })
 })
 
