@@ -56,15 +56,15 @@ const SAID: Record<Cause, string> = {
 // plugin as both
 function saidOf({ author, committer, message }: LogEntry): string {
   if (committer === DOOR) return `Edited in hetu by ${author.split('#')[0]}`
-  if (committer !== SELF) return author === committer ? `Recorded by ${committer}` : `Recorded for ${author} by ${committer}`
-  if (author !== SELF) return `Recorded for ${author} by ${committer}`
+  // The committer comes first, as the author is free text of any length that a narrow pane may cut
+  if (committer !== SELF || author !== SELF) return author === committer ? `Recorded by ${committer}` : `Recorded by ${committer} for ${author}`
   const cause = (Object.keys(MESSAGES) as Cause[]).find(one => MESSAGES[one] === message)
   return cause === undefined ? 'Kept by history' : SAID[cause]
 }
 
-// The time first, to the minute, so what follows it is read before a narrow pane cuts the row
+// The time first, to the second, so what follows it is read before a narrow pane cuts the row
 export function rowText(entry: LogEntry): string {
-  return `${entry.date.slice(0, 16).replace('T', ' ')} · ${saidOf(entry)}`
+  return `${entry.date.slice(0, 19).replace('T', ' ')} · ${saidOf(entry)}`
 }
 
 // The open notes the select offers: the newest opened that fit with the note shown kept among them, each path cut from

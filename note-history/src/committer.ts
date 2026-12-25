@@ -92,8 +92,8 @@ export class Committer {
   private readonly failures = new Map<string, number>()
   // Changes from outside hetu heard and not yet committed, gathered for OUTSIDE_MS. Saved with what waits
   private readonly outsideSoon = new Set<string>()
-  // Paths whose outside commit failed and wait to be tried again, which keep the outside message until the human edits
-  private readonly outsideAgain = new Set<string>()
+  // Paths whose failed commit waits to be tried again, each with the cause it keeps until the human edits
+  private readonly causeAgain = new Map<string, Cause>()
   private outsideTimer: ReturnType<typeof setTimeout> | null = null
   private readonly watchers: (() => void)[] = []
   private committing: Promise<void> = Promise.resolve()
@@ -334,7 +334,7 @@ export class Committer {
     this.touch([path])
     if (event.topic === 'luoshu.outside') this.outsideLater(path)
     else {
-      this.outsideAgain.delete(path)
+      this.causeAgain.delete(path)
       this.apply({ pending: changed(this.pending, path, this.clock.now()), commits: [] })
     }
   }
@@ -364,14 +364,18 @@ export class Committer {
     this.save()
   }
 
-  // A quiet commit's paths whose outside commit failed go in a commit of their own that says so
+  // A quiet commit's paths whose commit of another cause failed go in commits of their own that keep that cause
   private relabeled(commit: Commit): Commit[] {
     if (commit.cause !== 'quiet') return [commit]
-    const again = commit.paths.filter(path => this.outsideAgain.has(path))
-    if (again.length === 0) return [commit]
-    for (const path of again) this.outsideAgain.delete(path)
-    const rest = commit.paths.filter(path => !again.includes(path))
-    return [...(rest.length > 0 ? [{ paths: rest, cause: commit.cause }] : []), { paths: again, cause: 'outside' }]
+    const parts = new Map<Cause, string[]>()
+    for (const path of commit.paths) {
+      const cause = this.causeAgain.get(path) ?? commit.cause
+      this.causeAgain.delete(path)
+      const paths = parts.get(cause)
+      if (paths === undefined) parts.set(cause, [path])
+      else paths.push(path)
+    }
+    return [...parts].map(([cause, paths]) => ({ paths, cause }))
   }
 
   private queue(commit: Commit): void {
@@ -433,7 +437,7 @@ export class Committer {
           else this.parkedFor.delete(path)
           if (this.pending.has(path)) continue
           this.pending = changed(this.pending, path, this.clock.now())
-          if (commit.cause === 'outside') this.outsideAgain.add(path)
+          if (commit.cause !== 'quiet') this.causeAgain.set(path, commit.cause)
         }
         this.arm()
       }
