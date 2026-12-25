@@ -1,7 +1,7 @@
 import path from 'node:path'
-import { Refused, type UiNode } from '@hetu/sdk'
+import { definePlugin, type PluginContext, Refused, type UiNode } from '@hetu/sdk'
 import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { filterNames, listNames, PAGES, RETRY_MS, WAIT_MS } from '../src/notes.ts'
 import quickOpen, { OPEN_KEY } from '../src/worker.ts'
 
@@ -26,40 +26,80 @@ function nodes(tree: UiNode | null): UiNode[] {
   return [tree, ...kids.flatMap(nodes)]
 }
 
+type Row = { box: string, id: string, folderId: string | null, name: string, folder: string | null, drags: unknown[] }
+
 async function started(notes: Record<string, string>) {
   const drawer = new FakeDrawer()
   const fake = fakeCore({ manifest, drawer, notes })
   cores.push(fake)
-  await fake.start(quickOpen)
+  let ctx!: PluginContext
+  let bound!: { key: string, command: string }[]
+  await fake.start(definePlugin({
+    start(given) {
+      ctx = given
+      const bind = vi.spyOn(given.ui.views, 'bind')
+      void quickOpen.spec.start(given)
+      bound = bind.mock.calls.flatMap(call => call[0])
+    },
+  }))
   await until(() => drawer.instances().length === 1 && drawer.tree(drawer.instances()[0]!.instance) !== null)
   const instance = () => drawer.instances().at(-1)!.instance
-  const rows = () => nodes(drawer.tree(instance())).filter(node => node.kind === 'button') as (UiNode & { text: string, drag?: { type: string, value: string } })[]
-  return { fake, drawer, instance, rows }
+  // Each row is a box holding the name's button and, below the top folder, the folder's text
+  const rows = (): Row[] => {
+    const list = nodes(drawer.tree(instance())).find(node => node.id === 'rows') as (UiNode & { rows: UiNode[] }) | undefined
+    return (list?.rows ?? []).map(box => {
+      const [button, folder] = (box as { children: UiNode[] }).children as [UiNode & { text: string }, (UiNode & { text: string })?]
+      expect([box.kind, button.kind, folder?.kind ?? 'text']).toEqual(['box', 'button', 'text'])
+      return { box: box.id, id: button.id, folderId: folder?.id ?? null, name: button.text, folder: folder?.text ?? null, drags: [box.drag, button.drag] }
+    })
+  }
+  const type = (value: string) => drawer.emit({ topic: 'view.event', instance: instance(), node: 'filter', type: 'input', value })
+  return { fake, drawer, ctx, bound, instance, rows, type }
 }
 
 describe('the view', () => {
-  it('lists every note by name, each row carrying its note for the human to open', async () => {
-    const { rows } = await started({ 'b.md': 'b', 'notes/a.md': 'a' })
-    await until(() => rows().length === 2)
-    expect(rows().map(row => [row.text, row.drag])).toEqual([
-      ['b.md', { type: 'note', value: 'b.md' }],
-      ['notes/a.md', { type: 'note', value: 'notes/a.md' }],
-    ])
+  it('lists each note by name with its folder after it, a note in the top folder having none', async () => {
+    const { rows } = await started({ 'b.md': 'b', 'work/plans/a.md': 'a', 'work/map.png': '' })
+    await until(() => rows().length === 3)
+    expect(rows().map(row => [row.name, row.folder])).toEqual([['b', null], ['map.png', 'work'], ['a', 'work/plans']])
+    const drag = { type: 'note', value: 'work/plans/a.md' }
+    expect(rows()[2]!.drags).toEqual([drag, drag])
   })
 
-  it('filters the rows as the human types, keeping a row\'s node id with its note', async () => {
-    const { drawer, instance, rows } = await started({ 'alpha.md': '', 'beta.md': '', 'gamma.md': '' })
+  // The box and the button carry the note each, so a press anywhere on the row opens it, and the drawer stops a press
+  // on the button before the box, so one press opens once
+  it('opens the row\'s note as the human\'s from the name and from the rest of the row', async () => {
+    const { drawer, instance, rows } = await started({ 'work/a.md': 'a', 'work/b.md': 'b' })
+    await until(() => rows().length === 2)
+    const [a, b] = rows() as [Row, Row]
+    const byName = drawer.press(instance(), a.id)
+    const byRow = drawer.press(instance(), b.box)
+    expect([drawer.isHuman(byName!), drawer.isHuman(byRow!)]).toEqual([true, true])
+    expect(drawer.opened).toEqual([])
+  })
+
+  it('filters the rows as the human types, keeping a row\'s node ids with its note', async () => {
+    const { drawer, instance, rows, type } = await started({ 'x/alpha.md': '', 'x/beta.md': '', 'x/gamma.md': '' })
     await until(() => rows().length === 3)
     // The input is never drawn with what was typed, so a late draw can't put it back
     const filter = () => nodes(drawer.tree(instance())).find(node => node.id === 'filter') as { value?: string }
-    const beta = rows().find(row => row.text === 'beta.md')!.id
-    drawer.emit({ topic: 'view.event', instance: instance(), node: 'filter', type: 'input', value: 'eta' })
+    const before = rows().find(row => row.name === 'beta')!
+    expect(new Set(rows().flatMap(row => [row.box, row.id, row.folderId])).size).toBe(9)
+    type('eta')
     await until(() => rows().length === 1)
-    expect(rows()[0]).toMatchObject({ id: beta, text: 'beta.md' })
+    expect(rows()[0]).toEqual(before)
     expect(filter().value).toBe('')
-    drawer.emit({ topic: 'view.event', instance: instance(), node: 'filter', type: 'input', value: 'zz' })
+    type('zz')
     await until(() => rows().length === 0)
     expect(nodes(drawer.tree(instance())).find(node => node.id === 'status')).toMatchObject({ text: 'No note name matches' })
+  })
+
+  it('draws the marks that reorder a name or a folder as U+FFFD, the payload keeping the path', async () => {
+    const path = 'a\u202eb/c\u2066d.md'
+    const { rows } = await started({ [path]: '' })
+    await until(() => rows().length === 1)
+    expect(rows()[0]).toMatchObject({ name: 'c\ufffdd', folder: 'a\ufffdb' })
+    expect(rows()[0]!.drags[1]).toEqual({ type: 'note', value: path })
   })
 
   // It never reads a note and never opens one itself: the drawer opens the row's note as the human's
@@ -82,6 +122,34 @@ describe('Ctrl+P', () => {
     await until(() => drawer.instances().length === 1 && drawer.instances()[0]!.instance !== first)
     await until(() => rows().length === 2)
     expect(OPEN_KEY).toBe('Mod-p')
+  })
+})
+
+describe('Esc', () => {
+  // The drawer sends a view's bound key from any node of it, the input or a row
+  it('is bound in the view and closes the view it was pressed in', async () => {
+    const { drawer, bound, instance, rows } = await started({ 'a.md': '' })
+    await until(() => rows().length === 1)
+    expect(bound).toEqual([{ key: 'Escape', command: 'close' }])
+    drawer.emit({ topic: 'view.command', instance: 'v999', command: 'close' })
+    await tick(30)
+    expect(drawer.instances()).toHaveLength(1)
+    drawer.emit({ topic: 'view.command', instance: instance(), command: 'close' })
+    await until(() => drawer.instances().length === 0)
+  })
+
+  it('leaves nothing typed for a view the layout opens afterwards, whose input is empty', async () => {
+    const { drawer, ctx, instance, rows, type } = await started({ 'a.md': '', 'b.md': '' })
+    await until(() => rows().length === 2)
+    type('a')
+    await until(() => rows().length === 1)
+    drawer.emit({ topic: 'view.command', instance: instance(), command: 'close' })
+    await until(() => drawer.instances().length === 0)
+    const opened = await ctx.ui.views.open('open')
+    drawer.emit({ topic: 'view.opened', instance: opened, view: 'open' })
+    await until(() => drawer.tree(opened) !== null && rows().length > 0)
+    await tick(50)
+    expect(rows()).toHaveLength(2)
   })
 })
 
@@ -132,8 +200,28 @@ describe('listing names', () => {
     expect(listed.names).toHaveLength(PAGES * 2)
   })
 
-  it('ranks a whole match first, then letters in order, by where they start', () => {
-    expect(filterNames(['xbeta.md', 'beta.md', 'b-e-t-a.md', 'alpha.md'], 'beta', 10)).toEqual(['beta.md', 'xbeta.md', 'b-e-t-a.md'])
+})
+
+describe('ranking', () => {
+  const found = (names: string[], query: string) => filterNames(names, query, 10)
+
+  it('puts the whole text in the name first, then its letters in order there, then the same two through the path', () => {
+    const names = ['meeting/agenda.md', 'm-x/e-e.md', 'x/m-e-e.md', 'Meeting with the design team.md', 'projects/Home lab network.md']
+    expect(found(names, 'mee')).toEqual(['Meeting with the design team.md', 'x/m-e-e.md', 'projects/Home lab network.md', 'meeting/agenda.md', 'm-x/e-e.md'])
+    expect(found(names, 'MEE ')).toEqual(found(names, 'mee'))
+  })
+
+  it('breaks a tie by the shorter name, then by path order', () => {
+    expect(found(['z/plan.md', 'b/plans.md', 'a/the plan.md', 'a/plan.md'], 'plan')).toEqual(['a/plan.md', 'z/plan.md', 'b/plans.md', 'a/the plan.md'])
+  })
+
+  // Else every note would match "md" by its name
+  it('leaves .md out of a note\'s name, keeping it in the path', () => {
+    expect(found(['a.md', 'b/md.md', 'c.png'], 'md')).toEqual(['b/md.md', 'a.md'])
+    expect(found(['x/plan.md', 'plan.mdx'], 'plan.md')).toEqual(['plan.mdx', 'x/plan.md'])
+  })
+
+  it('keeps name order for an empty query, at most max', () => {
     expect(filterNames(['b', 'a', 'c'], ' ', 2)).toEqual(['b', 'a'])
   })
 })
