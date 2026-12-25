@@ -106,7 +106,8 @@ export class Committer {
   // Set once a note kept as on disk may have history from before, so its commit doesn't claim to be the first
   private reopened = false
   private listening = false
-  // Set once changes went unheard, notes made among them, so the notes on disk are listed again once the folder is known
+  // Set once changes went unheard, until the notes on disk are listed again once the folder is known. Any of them may have
+  // been saved meanwhile, so the kept list is let go and each is committed again, which writes nothing for one unchanged
   private relist = false
   private outsideTimer: ReturnType<typeof setTimeout> | null = null
   private readonly watchers: (() => void)[] = []
@@ -155,7 +156,8 @@ export class Committer {
     this.clock = options.clock ?? realClock
     this.held = options.held ?? (() => false)
     this.folder = new FolderCheck(ctx, this.clock, {
-      save: () => this.save(), readMark: () => this.askMark(), kept: () => this.keptNotes(), decided: (found, missed) => this.decided(found, missed),
+      save: () => this.save(), readMark: () => this.askMark(), kept: () => this.keptNotes(), holds: () => this.holds(),
+      decided: (found, missed) => this.decided(found, missed),
     })
     this.hearing = new Hearing(ctx, (resync, ended) => ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => this.heard(event), {
       onResync: resync, onEnded: ended,
@@ -226,6 +228,11 @@ export class Committer {
     if (!this.folder.known) return
     if (parked?.ok === true) this.takeParked(parked.value)
     if (kept?.ok === true) this.takePending(kept.value)
+    if (parked?.ok === true || kept?.ok === true) this.folder.taken()
+  }
+
+  private holds(): boolean {
+    return this.pending.size > 0 || this.outstanding.size > 0 || this.parkedFor.size > 0
   }
 
   // Reads the mark through a save, as saves go one after another and each reads what was not read yet
@@ -243,9 +250,9 @@ export class Committer {
   }
 
   // In the same folder everything goes on and a resync commits what may have gone unheard. Where only the notes kept say
-  // it is the same, or after a time with nothing heard, the notes on disk are listed again too, so another folder's and
-  // those made meanwhile get a version. In another folder, or
-  // where history will never find the mark, everything is dropped and the notes on disk are committed as at a first
+  // it is the same at a resync, or after a time with nothing heard, the notes on disk are listed again too, so another
+  // folder's and those made or saved meanwhile get a version. A start lists them itself. In another folder, or where
+  // history will never find the mark, everything is dropped and the notes on disk are committed as at a first
   // start. No edit is claimed that wasn't made there and each text on disk is kept. Lost are the word that a text was
   // edited and a removal that waited, as the listing names only notes that are there
   private decided(found: Folder, missed: boolean): void {
@@ -254,9 +261,8 @@ export class Committer {
     const later = [...this.later.values()]
     this.later.clear()
     for (const event of later) this.heard(event)
-    const { relist } = this
-    this.relist = false
-    if (found === 'same' && !relist) this.nextBatch()
+    if (found === 'another') this.relist = false
+    if (found !== 'another' && !this.relist && (found === 'same' || !missed)) this.nextBatch()
     else if (this.listening) void this.startBaseline().catch(threw)
   }
 
@@ -299,7 +305,7 @@ export class Committer {
     this.baselineWait?.()
     this.baselineWait = null
     const { resyncs } = this.folder
-    const taken = this.lastBaselined !== null || this.folder.drops > 0
+    let taken = this.lastBaselined !== null || this.folder.drops > 0
     let value: unknown = [...this.baselined]
     if (!taken) {
       let read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
@@ -312,6 +318,15 @@ export class Committer {
       if (!read.ok && read.refused.code !== 'tampered') return
       value = read.ok ? read.value : null
     }
+    if (this.relist) {
+      // The notes kept tell this folder from another until its mark is known, so that is looked for before they go
+      await this.folder.findIn([...restored(value, 0).keys()], null, resyncs)
+      await this.folder.sure()
+      if (this.stopping || run !== this.listing) return
+      this.letGo(value)
+      value = []
+      taken = true
+    }
     const { notes, whole } = await this.listNotes(run)
     const onDisk = new Set(notes)
     const kept = [...restored(value, 0).keys()]
@@ -319,7 +334,7 @@ export class Committer {
     const same = await this.committed(sample(still))
     await this.folder.sure()
     if (this.stopping || run !== this.listing) return
-    if (same && still.length > 0) this.folder.findIn(still, null, resyncs)
+    if (same && still.length > 0) void this.folder.findIn(still, null, resyncs)
     // A kept note gone from disk starts over when it comes back, but for one a listing cut short did not reach
     if (same) for (const path of whole ? still : kept) this.baselined.add(path)
     for (const path of notes) if (!this.baselined.has(path) && !this.heardOf.has(path)) this.todo.add(path)
@@ -327,6 +342,19 @@ export class Committer {
     this.baselinedChanged = true
     this.save()
     this.nextBatch()
+  }
+
+  // The kept list goes, out of storage before the notes are listed, so a crash meanwhile leaves none unread. A batch of the
+  // baseline on its way may have read a note before it was saved, so its answer counts for nothing
+  private letGo(kept: unknown): void {
+    this.relist = false
+    this.lastBaselined ??= JSON.stringify(kept ?? [])
+    this.baselined.clear()
+    this.fresh.clear()
+    this.baselinedTooLarge = false
+    this.baselinedChanged = true
+    for (const commit of [...this.outstanding]) if (commit.cause === 'baseline') this.outstanding.delete(commit)
+    this.save()
   }
 
   // Every page of the listing, a throttled one asked for again. A page throttled past its minute is asked for again every
@@ -673,10 +701,12 @@ export class Committer {
   }
 
   // The lists of the folder before go first and its mark last. So at no moment does storage hold them under no mark or
-  // another folder's, and a start after a crash in between finds lists its mark speaks for. False when storage refused
+  // another folder's, and a start after a crash in between finds lists its mark speaks for. The notes kept go first, as a
+  // note still on that list with its edit no longer waiting gets no version at a start in the folder before. With no mark
+  // they are all that tells another folder, so they go last there. False when storage refused
   private async emptyKept(): Promise<boolean> {
     const { drops } = this.folder
-    for (const key of [PENDING, PARKED, BASELINED]) {
+    for (const key of this.folder.marked ? [BASELINED, PENDING, PARKED] : [PENDING, PARKED, BASELINED]) {
       const set = await this.ctx.try(this.ctx.storage.set({ key, value: [] })).catch(() => null)
       if (set?.ok !== true) return false
     }

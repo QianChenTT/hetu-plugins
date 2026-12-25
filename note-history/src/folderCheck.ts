@@ -17,11 +17,13 @@ const STOPPED = Symbol('stopped')
 type Ctx = Pick<PluginContext, 'history' | 'luoshu' | 'storage' | 'try'>
 
 // The committer as the check needs it. readMark reads the mark and calls take, kept gives the list of notes kept as they
-// were on disk and decided is told what the check found and whether a resync came
+// were on disk, holds whether anything waits or a reason is held and decided is told what the check found and whether a
+// resync came
 type Host = {
   save(): void
   readMark(): Promise<Outcome<unknown>>
   kept(): Promise<Outcome<unknown>>
+  holds(): boolean
   decided(folder: Folder, missed: boolean): void
 }
 
@@ -64,12 +66,22 @@ export class FolderCheck {
     this.host = host
   }
 
+  // Whether storage holds a mark, as far as its answers told
+  get marked(): boolean {
+    return this.lastMark !== null && this.lastMark !== 'null'
+  }
+
   // The mark as storage kept it, once read
   take(kept: unknown): void {
     this.known = true
     this.mark = markOf(kept)
     this.lastMark = JSON.stringify(this.mark)
     if (this.mark !== null) this.check()
+  }
+
+  // What waits or the reasons were taken out of storage. The mark is checked once it is read, so only with none are they
+  taken(): void {
+    if (this.mark === null) this.check()
   }
 
   // Unsure from the start until the subscription is answered
@@ -127,14 +139,15 @@ export class FolderCheck {
     this.inFlight = answer.then(made => {
       if (made?.ok !== true) return
       if (this.mark === null && made.value.commit !== null) this.landed = paths
-      this.findIn(paths, made.value.commit, resyncs)
+      void this.findIn(paths, made.value.commit, resyncs)
     })
   }
 
   // Looks for the mark in a commit just answered, or in the log of these notes with null. Once a resync came either may
-  // be of another folder than what is held here, so it counts only when none came since resyncs was taken
-  findIn(paths: readonly string[], commit: string | null, resyncs: number): void {
-    if (this.mark !== null || !this.known || this.finding) return
+  // be of another folder than what is held here, so it counts only when none came since resyncs was taken. Done once the
+  // search is, one already under way too
+  findIn(paths: readonly string[], commit: string | null, resyncs: number): Promise<void> {
+    if (this.mark !== null || !this.known || this.finding) return this.found
     this.finding = true
     const { drops } = this
     this.found = findMark(this.ctx, paths, commit).then(mark => {
@@ -142,6 +155,7 @@ export class FolderCheck {
       this.mark = mark
       this.host.save()
     }).catch(threw).finally(() => { this.finding = false })
+    return this.found
   }
 
   async write(): Promise<void> {
@@ -187,10 +201,11 @@ export class FolderCheck {
     this.host.decided(folder, missed)
   }
 
-  // With no mark and nothing unheard there is nothing to check. By the mark, read first when it wasn't yet, and with none by the notes kept. A mark history no longer finds is asked
-  // for once more, as one failed git run answers the same. null when it stops first
+  // By the mark, read first when it wasn't yet, and with none by the notes kept. With none and nothing unheard only what
+  // storage held can be of another folder, so without that there is nothing to check. A mark history no longer finds is
+  // asked for once more, as one failed git run answers the same. null when it stops first
   private async judge(): Promise<Folder | null> {
-    if (this.mark === null && !this.missed) return 'same'
+    if (this.mark === null && !this.missed && !(this.known && this.host.holds())) return 'same'
     if (!this.known && await this.asked(() => this.host.readMark()) === STOPPED) return null
     if (this.mark === null) {
       await this.inFlight
