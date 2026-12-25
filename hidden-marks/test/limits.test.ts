@@ -3,12 +3,12 @@ import { EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
 import { hiddenMarks, markdownSupport, type Mark } from '../src/marks.ts'
 
-// The most a crafted note may take to parse and mark. Far over what each takes, under 1 s, and under what the parser took
+// The most a crafted note may take to parse and mark. Far over what each takes, up to 2 s here, and under what the parser took
 // before the limits, so a slow runner passes and a limit taken out fails
-const CRAFTED_MS = 5000
-const LENGTH = 100_000
+const CRAFTED_MS = 10_000
+const LENGTH = 200_000
 // Long enough that a limit taken out fails on the time it took and not on vitest's own
-const CASE_MS = 60_000
+const CASE_MS = 300_000
 
 const filled = (unit: string) => unit.repeat(LENGTH / unit.length)
 
