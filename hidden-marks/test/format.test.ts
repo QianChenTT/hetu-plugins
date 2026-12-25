@@ -113,6 +113,25 @@ describe('a format key beside block markers, code and other runs', () => {
   })
 })
 
+describe('a format key over much text', () => {
+  it('keeps the selection on the same text over 600 runs', () => {
+    const text = `x **aaaa** ${'**a** '.repeat(600)}**bbbb** y`
+    const state = EditorState.create({ doc: text, extensions: [markdownSupport()], selection: { anchor: 6, head: text.length - 6 } })
+    const after = state.update({ changes: toggle(state, 'bold', { anchor: 6, head: text.length - 6 })!.changes }).state
+    const { from, to } = after.selection.main
+    expect(after.sliceDoc(from, to)).toBe(`aa ${'a '.repeat(600)}bb`)
+  })
+
+  it('changes nothing after a letter whose joiners reach past where the word is looked for', () => {
+    expect(pressed(`ab${'\u200c'.repeat(1500)}cd`, 'bold', 1503)).toBeNull()
+  })
+
+  it('wraps a word of 900 letters and changes nothing in one of 3000', () => {
+    expect(pressed(`a ${'b'.repeat(900)} c`, 'bold', 400)).toBe(`a **${'b'.repeat(900)}** c`)
+    expect(pressed(`a ${'b'.repeat(3000)} c`, 'bold', 1500)).toBeNull()
+  })
+})
+
 describe("a format key in a wikilink's name or its embed's", () => {
   const keys = Object.keys(formatKeys) as Format[]
   const NAMES = ['[[plan]]', '![[plan]]', '[[plan|goal]]', '![[plan|goal]]', '[[plan|]]', '![[plan|]]']

@@ -1,7 +1,7 @@
 import { syntaxTreeAvailable } from '@codemirror/language'
 import { ChangeSet, EditorState } from '@codemirror/state'
 import { definePlugin, type PluginContext, type UiNode } from '@hetu/sdk'
-import { emptied, type Format, formatKeys, toggle } from './format.ts'
+import { emptied, type Format, formatKeys, mapper, toggle } from './format.ts'
 import { elementKinds, hiddenMarks, keepNearest, kindLabels, markdownSupport, type Named } from './marks.ts'
 
 // Hidden marks as a worker behind the editor bridge. It keeps a copy of each open note's text from editor.read, in
@@ -82,10 +82,11 @@ export default definePlugin({
       } catch {
         return null
       }
-      const moved = <T extends Range>(one: T): T => ({ ...one, from: set.mapPos(one.from, 1), to: set.mapPos(one.to, -1) })
+      const mapPos = mapper(set)
+      const moved = <T extends Range>(one: T): T => ({ ...one, from: mapPos(one.from, 1), to: mapPos(one.to, -1) })
       note.groups = note.groups.map(moved)
-      note.waiting = note.waiting.map(one => ({ ...moved(one), end: set.mapPos(one.end, -1) }))
-      note.changed = note.changed.map(one => ({ ...one, at: set.mapPos(one.at, -1) }))
+      note.waiting = note.waiting.map(one => ({ ...moved(one), end: mapPos(one.end, -1) }))
+      note.changed = note.changed.map(one => ({ ...one, at: mapPos(one.at, -1) }))
       const ends: { at: number, put: boolean }[] = []
       set.iterChangedRanges((fromA, toA, _fromB, toB) => void ends.push({ at: toB, put: fromA === toA }))
       if (ends.length === 1) note.changed.push(ends[0]!)
