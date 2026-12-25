@@ -799,6 +799,24 @@ describe('a line typed under text or alone', () => {
     expect(lineStyles(note)).toEqual(['quote@0', 'quote@4', 'quote@6'])
   })
 
+  // EP-19.39
+  it("a saved line of only a heading's opener is shown when the note opens and takes what is typed on it", async () => {
+    const note = await opened('abc\n\n## \n\ndef')
+    expect(note.visible).toBe('abc\n\n## \n\ndef')
+    await note.click(8)
+    await note.keys('x')
+    expect([note.text, note.head, note.visible]).toEqual(['abc\n\n## x\n\ndef', 9, 'abc\n\nx\n\ndef'])
+  })
+
+  it("a line of only a heading's opener stays shown once the caret leaves it", async () => {
+    const note = await opened('abc\n\n')
+    await note.click(5)
+    await note.keys('## ')
+    await note.click(0)
+    await note.keys('z')
+    expect([note.text, note.visible]).toEqual(['zabc\n\n## ', 'zabc\n\n## '])
+  })
+
   it('a lone > not typed on stays hidden while another line is typed', async () => {
     const note = await opened('> a\n>\n> b')
     expect(note.visible).toBe('a\n\nb')
