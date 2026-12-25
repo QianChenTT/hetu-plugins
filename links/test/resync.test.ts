@@ -1,7 +1,7 @@
 import path from 'node:path'
 import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { pick, switched } from '../../test/switched.ts'
+import { switched } from '../../test/switched.ts'
 import { Pane } from '../src/frame/pane.ts'
 import links from '../src/worker.ts'
 
@@ -54,7 +54,7 @@ async function onWork() {
 describe('links after a resync', () => {
   it('draws no link read before it from a note whose new read is refused, for good or for a while', async () => {
     const { fake, test, lines, shows } = await onWork()
-    pick(fake, WORK)
+    await test.pick(fake, WORK)
     test.bend = read => (read === 'spoke.md' ? 'unavailable' : 'failed')
     test.resync()
     await until(() => shows('Linked from (0)', 'Links (0)'))
@@ -65,7 +65,7 @@ describe('links after a resync', () => {
 
   it('draws no link read before it while the new read never comes and the listing is cut short', async () => {
     const { fake, test, shows } = await onWork()
-    pick(fake, WORK)
+    await test.pick(fake, WORK)
     test.bend = () => 'never'
     test.cut = 1
     test.resync()
@@ -86,7 +86,7 @@ describe('links after a resync', () => {
     test.bend = () => 'late'
     const made = await open(WORK, 'hub.md', test)
     await until(() => test.held() === 3)
-    pick(made.fake, WORK)
+    await test.pick(made.fake, WORK)
     test.bend = () => 'failed'
     test.resync()
     test.release()
@@ -101,7 +101,7 @@ describe('links after a resync', () => {
     test.bend = () => 'late'
     test.resync()
     await until(() => test.held() === 3)
-    pick(fake, WORK)
+    await test.pick(fake, WORK)
     test.bend = () => 'failed'
     test.resync()
     test.release()
@@ -112,7 +112,7 @@ describe('links after a resync', () => {
 
   it('lists again and reads each note once, one made meanwhile too', async () => {
     const { fake, test, shows } = await onWork()
-    pick(fake, { ...WORK, 'made.md': '[[hub]]' })
+    await test.pick(fake, { ...WORK, 'made.md': '[[hub]]' })
     test.reads.length = 0
     test.resync()
     await until(() => shows('Linked from (3)', 'made'))
@@ -122,7 +122,7 @@ describe('links after a resync', () => {
 
   it('asks again for a listing that was cut short', async () => {
     const { fake, test, shows } = await onWork()
-    pick(fake, { ...WORK, 'made.md': '[[hub]]' })
+    await test.pick(fake, { ...WORK, 'made.md': '[[hub]]' })
     test.cut = 1
     test.resync()
     await until(() => shows('Linked from (3)', 'made'), 8000)
@@ -134,10 +134,46 @@ describe('links after a resync', () => {
     const grants = [{ type: 'luoshu.read' as const, paths: ['**'] }, { type: 'luoshu.write' as const, paths: ['**'] }]
     await fake.call('luoshu.move', { from: 'n.md', to: 'm.md' }, { as: 'mover', grants })
     await until(() => lines().some(line => line.startsWith('Old name')))
-    pick(fake, { 'm.md': '![[pic.png]]', 'other.md': '[[n]]' })
+    await test.pick(fake, { 'm.md': '![[pic.png]]', 'other.md': '[[n]]' })
     test.cut = 100
     test.resync()
     await until(() => shows('pic.png (no note)'))
     expect(lines().filter(line => line.startsWith('Old name'))).toEqual([])
   })
+
+  it('draws no file of a listing sent before it that answers after it', async () => {
+    const test = switched(links)
+    test.lateListings = 1
+    const made = await open({ 'n.md': '![[pic.png]]', 'pic.png': 'x' }, 'n.md', test)
+    await until(() => test.heldListings() === 1)
+    await test.pick(made.fake, { 'n.md': '![[pic.png]]', 'zed.md': 'z' })
+    test.cut = 100
+    test.resync()
+    test.releaseListings()
+    await until(() => made.shows('pic.png (no note)') && !made.shows('Reading the notes'))
+    await tick(100)
+    expect(made.lines()).not.toContain('pic.png (file)')
+  })
+
+  it('keeps a moved note\'s old names when its first read is refused for a while', async () => {
+    const { fake, test, lines, shows } = await open({ 'n.md': 'x', 'other.md': '[[n]]' }, 'n.md')
+    await until(() => shows('Linked from (1)') && !shows('Reading the notes'))
+    let refused = false
+    test.bend = read => {
+      if (read !== 'm.md' || refused) return null
+      refused = true
+      return 'unavailable'
+    }
+    const grants = [{ type: 'luoshu.read' as const, paths: ['**'] }, { type: 'luoshu.write' as const, paths: ['**'] }]
+    await fake.call('luoshu.move', { from: 'n.md', to: 'm.md' }, { as: 'mover', grants })
+    await until(() => test.reads.filter(read => read === 'm.md').length === 2, 4000)
+    await until(() => lines().some(line => line.startsWith('Old name')))
+  }, 10_000)
+
+  it('asks again for the listing at start when it is refused', async () => {
+    const test = switched(links)
+    test.cut = 1
+    const made = await open(WORK, 'hub.md', test)
+    await until(() => made.shows('Linked from (2)', 'Links (1)'), 6000)
+  }, 10_000)
 })

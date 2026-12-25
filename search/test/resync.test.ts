@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { pick, switched } from '../../test/switched.ts'
+import { switched } from '../../test/switched.ts'
 import search from '../src/worker.ts'
-import { close, core, finds, query, tick, until } from './helpers.ts'
+import { close, core, finds, query, tick, until, wrapped } from './helpers.ts'
 
 afterEach(close)
 
@@ -20,7 +20,7 @@ async function onWork() {
 describe('search after a resync', () => {
   it('finds no word read before it in a note whose new read is refused, for good or for a while', async () => {
     const { fake, test } = await onWork()
-    pick(fake, { 'a.md': 'one', 'b.md': 'two' })
+    await test.pick(fake, { 'a.md': 'one', 'b.md': 'two' })
     test.bend = path => (path === 'a.md' ? 'failed' : 'unavailable')
     test.resync()
     await tick(100)
@@ -30,7 +30,7 @@ describe('search after a resync', () => {
 
   it('finds no word read before it while the new read never comes and the listing is cut short', async () => {
     const { fake, test } = await onWork()
-    pick(fake, { 'a.md': 'one', 'b.md': 'two' })
+    await test.pick(fake, { 'a.md': 'one', 'b.md': 'two' })
     test.bend = () => 'never'
     test.cut = 1
     test.resync()
@@ -55,7 +55,7 @@ describe('search after a resync', () => {
     test.bend = () => 'late'
     await fake.start(test.plugin)
     await until(() => test.held() === 1)
-    pick(fake, { 'a.md': 'one' })
+    await test.pick(fake, { 'a.md': 'one' })
     test.bend = () => 'failed'
     test.resync()
     test.release()
@@ -65,11 +65,11 @@ describe('search after a resync', () => {
 
   it('ignores the reads of one resync that answer after a second one', async () => {
     const { fake, test } = await onWork()
-    pick(fake, { 'a.md': 'middle', 'b.md': 'middle' })
+    await test.pick(fake, { 'a.md': 'middle', 'b.md': 'middle' })
     test.bend = () => 'late'
     test.resync()
     await until(() => test.held() === 2)
-    pick(fake, { 'a.md': 'last', 'b.md': 'last' })
+    await test.pick(fake, { 'a.md': 'last', 'b.md': 'last' })
     test.bend = () => 'failed'
     test.resync()
     test.release()
@@ -80,7 +80,7 @@ describe('search after a resync', () => {
 
   it('lists again and reads each note once, one made meanwhile too', async () => {
     const { fake, test } = await onWork()
-    pick(fake, { ...WORK, 'c.md': 'charlie' })
+    await test.pick(fake, { ...WORK, 'c.md': 'charlie' })
     test.reads.length = 0
     test.resync()
     await finds(fake, 'charlie', ['c.md'])
@@ -91,7 +91,7 @@ describe('search after a resync', () => {
 
   it('asks again for a listing that was cut short', async () => {
     const { fake, test } = await onWork()
-    pick(fake, { ...WORK, 'c.md': 'charlie' })
+    await test.pick(fake, { ...WORK, 'c.md': 'charlie' })
     test.cut = 1
     test.resync()
     await finds(fake, 'charlie', ['c.md'], 6000)
@@ -109,4 +109,40 @@ describe('search after a resync', () => {
     test.resync()
     await until(() => fake.stored('cache', 'index') === undefined)
   })
+
+  it('answers no hit found before it when the caller\'s read is judged after it', async () => {
+    let judged!: () => void
+    const judging = new Promise<void>(resolve => { judged = resolve })
+    let asked = 0
+    const test = switched(wrapped(ctx => ({
+      filterReadable: async (call, paths) => {
+        asked++
+        await judging
+        return ctx.filterReadable(call, paths)
+      },
+    })))
+    const { fake } = core({ notes: { 'a.md': 'alpha' } })
+    await fake.start(test.plugin)
+    await until(() => test.reads.length === 1)
+    await tick(50)
+    const answer = query(fake, 'alpha')
+    await until(() => asked === 1)
+    await test.pick(fake, { 'a.md': 'one' })
+    test.resync()
+    judged()
+    expect(await answer).toEqual([])
+  })
+
+  it('asks again after a listing still in flight across it answers', async () => {
+    const test = switched(search)
+    const { fake } = core({ notes: WORK })
+    test.lateListings = 1
+    await fake.start(test.plugin)
+    await until(() => test.heldListings() === 1)
+    await test.pick(fake, { ...WORK, 'c.md': 'charlie' })
+    test.resync()
+    test.cut = 1
+    test.releaseListings()
+    await finds(fake, 'charlie', ['c.md'], 6000)
+  }, 10_000)
 })

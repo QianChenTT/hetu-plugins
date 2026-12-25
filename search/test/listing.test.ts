@@ -1,6 +1,6 @@
 import { definePlugin, Refused } from '@hetu/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
-import { listAll, RETRY_MS, WAIT_MS } from '../src/listing.ts'
+import { listAll, RETRY_MS, WAIT_MS } from '../../shared/listing.ts'
 import search from '../src/worker.ts'
 import { close, core, finds, query, until, wrapped } from './helpers.ts'
 
@@ -89,6 +89,13 @@ describe('the listing at start', () => {
     expect(fake.stored('cache', 'index')).toEqual({ v: 1, notes: { 'notes/a.md': ['new', 'words'] } })
   })
 
+  it('is asked again when it is refused', async () => {
+    const { fake } = core({ notes: { 'notes/a.md': 'fox' } })
+    fake.luoshu.refuseNext('unavailable')
+    await fake.start(search)
+    await finds(fake, 'fox', ['notes/a.md'], 4000)
+  }, 10_000)
+
   it('reads the listed notes a batch at a time', async () => {
     const notes: Record<string, string> = {}
     for (let i = 0; i < 100; i++) notes[`notes/${i}.md`] = `fox ${i}`
@@ -132,6 +139,27 @@ describe('the listing at start in a vault of 469 notes search never saw', () => 
 })
 
 describe('reads that fail for a while at start', () => {
+  // A path of another kind is in no read of the listing unless search heard of it
+  it('loses no file of another kind past the notes it keeps to read again', async () => {
+    const notes: Record<string, string> = {}
+    for (let i = 0; i < 1024; i++) notes[`notes/${String(i).padStart(4, '0')}.md`] = 'fox'
+    const { fake } = core({ notes })
+    let refusing = true
+    const asked: string[] = []
+    const busy = wrapped(ctx => ({
+      luoshu: { ...ctx.luoshu, read: args => {
+        asked.push(args.path)
+        return refusing ? Promise.reject(new Refused('unavailable', 'luoshu.read')) : ctx.luoshu.read(args)
+      } },
+    }))
+    await fake.start(busy)
+    await until(() => asked.length >= 1024, 8000)
+    await fake.luoshu.write('list.txt', 'heron')
+    await until(() => asked.includes('list.txt'))
+    refusing = false
+    await finds(fake, 'heron', ['list.txt'], 8000)
+  }, 25_000)
+
   // More notes than search keeps to read again, every read refused while the luoshu is busy
   it('loses no note past the notes it keeps to read again', async () => {
     const notes: Record<string, string> = {}
