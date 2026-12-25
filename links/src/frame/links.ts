@@ -30,9 +30,17 @@ function start(view: FrameView): void {
 
   const drags = followNotes(view, list, path => pane.activate(path))
 
+  function retry(text: string): HTMLButtonElement {
+    const node = made('button', 'blind', text)
+    node.type = 'button'
+    node.addEventListener('click', () => pane.retry())
+    return node
+  }
+
   function draw(): void {
     const next = new Map<string, HTMLElement>()
     const children = pane.lines.map(line => {
+      if (line.kind === 'blind') return retry(line.text)
       if (line.kind !== 'note') return made('div', line.kind, line.text)
       const key = `${line.list} ${line.path}`
       const node = next.get(key) ?? rows.get(key) ?? row(line)

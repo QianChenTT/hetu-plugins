@@ -10,15 +10,20 @@ import { linesOf, MAX_TEXT } from './view.ts'
 export class Viewer {
   private readonly ctx: PluginContext
   private readonly search: (text: string) => string[]
+  // Whether search hears of no change to the notes and what is told of words typed
+  private readonly blind: () => boolean
+  private readonly asked: () => void
   private readonly frames: FrameLines<Line>
   private typed = ''
   private ask: string | null = null
   private drawing = false
   private drawAgain = false
 
-  constructor(ctx: PluginContext, search: (text: string) => string[]) {
+  constructor(ctx: PluginContext, search: (text: string) => string[], blind: () => boolean, asked: () => void) {
     this.ctx = ctx
     this.search = search
+    this.blind = blind
+    this.asked = asked
     this.frames = new FrameLines(ctx, data => this.queried(data), threw)
   }
 
@@ -41,6 +46,7 @@ export class Viewer {
     if (query === null) return
     this.typed = query.text.slice(0, MAX_TEXT)
     this.ask = query.ask
+    this.asked()
     this.draw()
   }
 
@@ -54,7 +60,7 @@ export class Viewer {
     try {
       do {
         this.drawAgain = false
-        await this.frames.show(linesOf(this.typed, this.ask, this.search(this.typed)))
+        await this.frames.show(linesOf(this.typed, this.ask, this.search(this.typed), this.blind()))
       } while (this.drawAgain)
     } finally {
       this.drawing = false

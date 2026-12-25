@@ -1,5 +1,6 @@
 import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { FrameLines } from '../../shared/frame-lines.ts'
+import { Hearing } from '../../shared/hearing.ts'
 import { listAll } from '../../shared/listing.ts'
 import { Refresher } from '../../shared/refresh.ts'
 import { Reread } from '../../shared/reread.ts'
@@ -16,8 +17,10 @@ function threw(err: unknown): void {
 
 async function start(ctx: PluginContext): Promise<void> {
   const index = new LinkIndex()
-  // The frame says nothing the worker acts on
-  const frames = new FrameLines<Line>(ctx, () => {}, threw)
+  // Past ready, the frame says only that the human asks for the notes' changes to be heard again
+  const frames = new FrameLines<Line>(ctx, data => {
+    if ((data as { type?: unknown } | null)?.type === 'listen' && hearing.blind) void hearing.again().catch(threw)
+  }, threw)
   let listing = true
 
   let drawing = false
@@ -39,6 +42,7 @@ async function start(ctx: PluginContext): Promise<void> {
           backlinks: note === null ? [] : index.backlinks(note),
           outgoing: note === null ? [] : index.outgoing(note),
           status: listing ? 'Reading the notes' : null,
+          blind: hearing.blind,
         }))
       } while (drawAgain)
     } finally {
@@ -83,6 +87,7 @@ async function start(ctx: PluginContext): Promise<void> {
   const atStart = new Promise<void>(resolve => { listed = resolve })
   let first = true
   async function listFiles(): Promise<void> {
+    if (hearing.blind) return
     const sent = notes.generation
     const { paths, refused } = await listAll(args => ctx.luoshu.list(args))
     if (!notes.listed(sent, refused)) return
@@ -105,9 +110,8 @@ async function start(ctx: PluginContext): Promise<void> {
   marks.start()
   current.start()
 
-  // A path-less event names no note, so it waits for the resync that follows. A refused subscribe leaves the index as
-  // the listing at start made it
-  await ctx.try(ctx.events.on(['luoshu.changed', 'luoshu.outside'], async event => {
+  // A path-less event names no note, so it waits for the resync that follows
+  const hearing = new Hearing(ctx, (resync, ended) => ctx.events.on(['luoshu.changed', 'luoshu.outside'], async event => {
     if (event.path === undefined) return
     if (!isNote(event.path)) return files.request()
     // Only a move by hetu names where the note was. A file that was no note before is no moved note
@@ -116,15 +120,20 @@ async function start(ctx: PluginContext): Promise<void> {
     await notes.refresh(event.path)
     if (from !== null) index.moved(from, event.path)
     changed()
-  }, {
-    onResync: () => {
-      const held = index.paths()
-      index.clear()
-      frames.resync()
-      changed()
-      notes.resync(held)
-    },
-  }))
+  }, { onResync: resync, onEnded: ended }), () => {
+    const held = index.paths()
+    index.clear()
+    frames.resync()
+    changed()
+    notes.resync(held)
+  }, () => {
+    // Another notes folder would go unheard, so nothing read is kept
+    notes.forget()
+    index.clear()
+    changed()
+  })
+  // A subscribe refused is one that ended
+  if (!(await ctx.try(hearing.start())).ok) hearing.ended()
 
   // After the subscribe, so a change made while it lists is heard
   void (async () => {
