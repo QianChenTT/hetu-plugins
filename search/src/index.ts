@@ -29,6 +29,11 @@ export class Index {
     }
   }
 
+  clear(): void {
+    this.notes.clear()
+    this.byWord.clear()
+  }
+
   paths(): string[] {
     return [...this.notes.keys()].sort()
   }

@@ -180,6 +180,14 @@ export class LinkIndex {
     this.fileOf = resolver(listed.filter(path => !fold(path).endsWith(NOTE)))
   }
 
+  // Forgets all that was read and listed, the old names among it
+  clear(): void {
+    this.notes.clear()
+    this.olds = []
+    this.fileOf = resolver([])
+    this.built = null
+  }
+
   has(path: string): boolean {
     return this.notes.has(keyOf(path))
   }
