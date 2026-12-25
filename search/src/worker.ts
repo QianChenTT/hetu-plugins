@@ -6,7 +6,8 @@ import { Index } from './index.ts'
 import { threw } from './threw.ts'
 import { Viewer } from './viewer.ts'
 
-const CACHE_KEY = 'index'
+// Where an older version saved the index in the cache
+const OLD_INDEX_KEY = 'index'
 // What the listing at start reads. A path of any other kind is read when an event names it
 const NOTE = '.md'
 // What gate.filterReadable takes in one call
@@ -21,8 +22,10 @@ function textOf(args: unknown): string | null {
 }
 
 async function start(ctx: PluginContext): Promise<void> {
-  const saved = await ctx.try(ctx.cache.get({ key: CACHE_KEY }))
-  const index = Index.from(saved.ok ? saved.value : null)
+  // No index is saved, since each start reads every note again. One an older version left is deleted unread: its words
+  // may be of another notes folder, picked while search wasn't running
+  await ctx.try(ctx.cache.delete({ key: OLD_INDEX_KEY }))
+  const index = new Index()
   const viewer = new Viewer(ctx, text => index.search(text))
 
   // Paths of other kinds an event named, which a listing reads again too, so one whose read found retries full isn't lost
@@ -47,23 +50,14 @@ async function start(ctx: PluginContext): Promise<void> {
   })
   const lists = new Refresher(() => listing().catch(threw))
 
-  // Each start reads every listed note again, so one changed while search wasn't running is read too. A path the index
-  // holds that the listing no longer names is read again as well and leaves once its read answers not-found, which keeps
-  // a note made after its page was listed. A refused listing leaves the rest of the index as it is. After a resync the
-  // index holds only what was read since, so nothing it holds is read twice
+  // Reads each listed note the index doesn't hold, at start all of them
   async function listing(): Promise<void> {
     const sent = notes.generation
     const listed = await listAll(args => ctx.luoshu.list(args))
     notes.listed(sent, listed.refused)
+    const have = new Set(index.paths())
     const named = listed.paths.filter(path => path.endsWith(NOTE) || others.has(path))
-    if (notes.generation > 0) {
-      const have = new Set(index.paths())
-      void notes.read(named.filter(path => !have.has(path) && !notes.retrying(path))).catch(threw)
-      return
-    }
-    const all = new Set(listed.paths)
-    const unlisted = listed.refused === null ? index.paths().filter(path => !all.has(path)) : []
-    void notes.read([...named, ...unlisted]).catch(threw)
+    void notes.read(named.filter(path => !have.has(path) && !notes.retrying(path))).catch(threw)
   }
 
   // Answers only the notes the caller may read too
@@ -88,19 +82,14 @@ async function start(ctx: PluginContext): Promise<void> {
     onResync: () => {
       const held = index.paths()
       index.clear()
-      // The saved index holds words read before too, and a run that ends with no stop would load it
-      void ctx.try(ctx.cache.delete({ key: CACHE_KEY })).catch(threw)
       viewer.draw()
       notes.resync(held)
     },
   }))
-  // After the subscribe, so a change made while it lists is heard. The cache answers queries meanwhile
+  // After the subscribe, so a change made while it lists is heard. A query meanwhile finds what was read so far
   lists.request()
 
-  ctx.onStop(async () => {
-    notes.stop()
-    await ctx.try(ctx.cache.set({ key: CACHE_KEY, value: index.toJSON() }))
-  })
+  ctx.onStop(() => notes.stop())
 }
 
 export default definePlugin({ start })
