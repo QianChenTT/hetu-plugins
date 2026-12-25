@@ -112,6 +112,23 @@ describe('the block of definitions ending a note', () => {
     expect(definitionsBlock(text)).toEqual({ from: 4, to: text.length })
   })
 
+  // EP-19.29
+  it.each([
+    ['one blank line', 'Body\n\n[^1]: one', 'Body'],
+    ['no blank line', 'Body\n[^1]: one', 'Body'],
+    ['a line emptied above the blank line', 'Body\n\n\n\n[^1]: one', 'Body\n\n'],
+    ['several blank lines, only the last hidden', 'Body\n\n\n[^1]: one', 'Body\n'],
+    ['a line of spaces as the blank line', 'Body\n  \n[^1]: one', 'Body'],
+    ['a line of spaces above the blank line', 'Body\n  \n\n[^1]: one', 'Body\n  '],
+  ])('leaves every line above the blank line before the definitions to be seen: %s', (_case, text, seen) => {
+    expect(definitionsBlock(text)).toEqual({ from: seen.length, to: text.length })
+  })
+
+  it('is none for a note holding nothing but blank lines and definitions', () => {
+    expect(definitionsBlock('\n[^1]: one')).toBeNull()
+    expect(definitionsBlock('\n\n\n[^1]: one')).toBeNull()
+  })
+
   it('is none for a note ending in text, a definition above it left visible', () => {
     expect(definitionsBlock('[^1]: one\n\nBody')).toBeNull()
     expect(definitionsBlock('Body\n\n')).toBeNull()
