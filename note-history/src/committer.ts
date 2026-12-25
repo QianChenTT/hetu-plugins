@@ -1,9 +1,9 @@
 import { actionPathProblem, type BusEvent, type PluginContext } from '@hetu/sdk'
 import {
-  baseline, byPolicy, type Cause, type Commit, changed, dropped, due, halves, type Held, MAX_COMMIT_PATHS, none, notesOf, outside, passing,
-  type Pending, permanent, QUIET_MS, restored, resumed, sample, sentAgain, type Step, stop, wake,
+  baseline, byPolicy, type Cause, type Clock, type Commit, changed, dropped, due, halves, type Held, MAX_COMMIT_PATHS, none, notesOf, outside,
+  passing, type Pending, permanent, QUIET_MS, restored, resumed, sample, sentAgain, type Step, stop, TRIES, wake,
 } from './schedule.ts'
-import { askFor, findMark, type Mark, markOf } from './mark.ts'
+import { FolderCheck, MARK } from './folderCheck.ts'
 import { threw } from './threw.ts'
 
 // The keys the notes that wait and the reasons history left notes out are kept under in the plugin's storage
@@ -11,8 +11,6 @@ const PENDING = 'pending'
 const PARKED = 'parked'
 // The notes kept as they were on disk in this folder's history, so a start commits only the others
 const BASELINED = 'baselined'
-// The commit that tells which notes folder the kept lists are of
-const MARK = 'mark'
 // A throttled page of the listing is asked for again after a second, for a minute in all
 const RETRY_MS = 1000
 const WAIT_MS = 60_000
@@ -30,10 +28,6 @@ export const MESSAGES: Record<Cause, string> = {
 // Changes from outside hetu heard within this long of the first share a commit, so a pull or a sync that rewrites many
 // notes makes few. Real time, as it gathers events that arrive together, not a wait a test moves
 export const OUTSIDE_MS = 50
-
-// A commit refused this many times in a row for a reason that may pass is split as a permanent refusal is, so one note
-// that keeps failing never holds back the rest of its batch
-export const TRIES = 3
 
 // Why history refused a note, as the note history view shows it (D-659)
 export function why(refused: { readonly code: string, readonly reason?: string }): string {
@@ -57,8 +51,7 @@ export function parkedOf(kept: unknown): Map<string, string> {
   return new Map(pairs)
 }
 
-// The time now and a callback once ms pass, which a test moves by hand. after gives back a function that cancels it
-export type Clock = { now(): number, after(ms: number, fn: () => void): () => void }
+export type { Clock } from './schedule.ts'
 
 const realClock: Clock = {
   now: () => Date.now(),
@@ -97,25 +90,12 @@ export class Committer {
   private readonly outsideSoon = new Set<string>()
   // Paths whose failed commit waits to be tried again, each with the cause it keeps until the human edits
   private readonly causeAgain = new Map<string, Cause>()
-  // The commit that tells the notes folder everything here is of from another, null until one is found
-  private mark: Mark | null = null
-  private finding = false
-  private found: Promise<void> = Promise.resolve()
-  // The commit in flight, done once it is answered and the mark is looked for in it
-  private sent: Promise<void> = Promise.resolve()
-  // Set while it isn't known whether the notes folder is still the one all this is of. No commit is sent meanwhile and
-  // the answer to one in flight waits
-  private unsure = false
-  private checking: Promise<void> = Promise.resolve()
-  private wakeCheck: (() => void) | null = null
-  // The changes heard while unsure, which are of the folder as it is now whatever the check says
+  // Whether the notes folder is still the one all this is of
+  private readonly folder: FolderCheck
+  // The changes heard while that isn't known, which are of the folder as it is now whatever the check says
   private readonly later = new Map<string, BusEvent>()
-  // The resyncs heard, and whether one came since the last check was done
-  private resyncs = 0
-  private missed = false
-  // The times all this was dropped for another notes folder
-  private round = 0
-  // Set from then until the lists storage holds of the folder before are emptied. Nothing else is written before that
+  // Set from a drop of all this for another notes folder until the lists storage holds of the one before are emptied.
+  // Nothing else is written before that
   private emptying = false
   private listening = false
   private outsideTimer: ReturnType<typeof setTimeout> | null = null
@@ -125,11 +105,8 @@ export class Committer {
   // The list and the reasons storage holds, null until the first save
   private lastSaved: string | null = null
   private lastParked: string | null = null
-  private lastMark: string | null = null
   // Whether each kept list was read. One whose read was refused is never written, so a refusal at start can't write []
   // over what the last run kept. Each save reads it again first, and so does a retry QUIET_MS later while it stays unread
-  // The mark is read before the other two are taken, as it says which folder they are of
-  private readMark = false
   private readPending = false
   private readParked = false
   private retry: (() => void) | null = null
@@ -163,6 +140,7 @@ export class Committer {
     this.ctx = ctx
     this.clock = options.clock ?? realClock
     this.held = options.held ?? (() => false)
+    this.folder = new FolderCheck(ctx, this.clock, { save: () => this.save(), decided: (same, missed) => this.decided(same, missed) })
   }
 
   // The notes that wait, in name order
@@ -192,7 +170,7 @@ export class Committer {
     this.ctx.onStop(() => this.stop())
     await this.readKept()
     if (this.stopping) return
-    if (!this.readMark || !this.readPending) this.save()
+    if (!this.folder.known || !this.readPending) this.save()
     await this.ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => this.heard(event), {
       onResync: () => this.resync(),
     })
@@ -203,48 +181,22 @@ export class Committer {
   // Each kept value not read yet. The lists are taken only once the mark is. One read before everything was dropped for
   // another folder is of the folder before
   private async readKept(): Promise<void> {
-    const { round } = this
+    const { drops } = this.folder
     const read = (key: string, done: boolean) => (done ? null : this.ctx.try(this.ctx.storage.get({ key })).catch(() => null))
-    const [mark, kept, parked] = await Promise.all([read(MARK, this.readMark), read(PENDING, this.readPending), read(PARKED, this.readParked)])
-    if (round !== this.round || (this.stopping && !this.started)) return
+    const [mark, kept, parked] = await Promise.all([read(MARK, this.folder.known), read(PENDING, this.readPending), read(PARKED, this.readParked)])
+    if (drops !== this.folder.drops || (this.stopping && !this.started)) return
     this.started = true
-    if (mark?.ok === true) this.takeMark(mark.value)
-    else if (mark?.refused.code === 'tampered') this.takeMark(null)
-    if (!this.readMark) return
+    if (mark?.ok === true) this.folder.take(mark.value)
+    else if (mark?.refused.code === 'tampered') this.folder.take(null)
+    if (!this.folder.known) return
     if (parked?.ok === true) this.takeParked(parked.value)
     if (kept?.ok === true) this.takePending(kept.value)
   }
 
-  private takeMark(kept: unknown): void {
-    this.readMark = true
-    this.mark = markOf(kept)
-    this.lastMark = JSON.stringify(this.mark)
-    if (this.mark !== null) this.check()
-  }
-
-  // Finds out whether the notes folder is still the one all this is of. A check under way asks again at once
-  private check(): void {
-    this.wakeCheck?.()
-    if (this.unsure) return
-    this.unsure = true
-    this.checking = this.decide().catch(threw)
-  }
-
   // In the same folder everything goes on and a resync commits what may have gone unheard. In another, or where history
   // can't show it is the same, everything is dropped and the notes on disk get their first version as at a first start.
-  // So no edit is claimed that wasn't made there and no text is lost, only the word that a text was edited. Stays unsure
-  // when it stops before history could say, which leaves the lists and the mark to the next start
-  private async decide(): Promise<void> {
-    let same: boolean | null
-    let asked: number
-    do {
-      asked = this.resyncs
-      same = await this.sameFolder()
-    } while (same !== null && asked !== this.resyncs)
-    if (same === null) return
-    this.unsure = false
-    const { missed } = this
-    this.missed = false
+  // So no edit is claimed that wasn't made there and no text is lost, only the word that a text was edited
+  private decided(same: boolean, missed: boolean): void {
     if (!same) this.dropAll()
     else if (missed) this.commitMissed()
     const later = [...this.later.values()]
@@ -254,56 +206,10 @@ export class Committer {
     else if (this.listening) void this.startBaseline().catch(threw)
   }
 
-  // With no mark yet the commit in flight may still give one. A refusal that says hetu is busy or not up is asked past
-  // however long it lasts, a timeout or an error TRIES times. null when it stops first
-  private async sameFolder(): Promise<boolean | null> {
-    if (this.mark === null) {
-      await this.sent
-      await this.found
-    }
-    const { mark } = this
-    if (mark === null) return false
-    for (let tries = 0; ;) {
-      const answer = await askFor(this.ctx, mark)
-      if (answer === 'held') return true
-      if (answer === 'gone') return false
-      if (answer === null || !sentAgain(answer)) tries++
-      if (tries >= TRIES) return false
-      if (!this.stopping) await this.untilAsked()
-      if (this.stopping) return null
-    }
-  }
-
-  // QUIET_MS, or less when a resync or a stop comes
-  private untilAsked(): Promise<void> {
-    return new Promise(resolve => {
-      const cancel = this.clock.after(QUIET_MS, () => this.wakeCheck?.())
-      this.wakeCheck = () => {
-        this.wakeCheck = null
-        cancel()
-        resolve()
-      }
-    })
-  }
-
-  // Looks for the mark in a commit just answered, or in the log of these notes with null. What the log says after a
-  // resync may be of another folder than what is held here, so it counts only when none came since
-  private findIn(paths: readonly string[], commit: string | null, resyncs: number): void {
-    if (this.mark !== null || !this.readMark || this.finding) return
-    this.finding = true
-    const { round } = this
-    this.found = findMark(this.ctx, paths, commit).then(mark => {
-      if (mark === null || round !== this.round || (commit === null && resyncs !== this.resyncs)) return
-      this.mark = mark
-      this.save()
-    }).catch(threw).finally(() => { this.finding = false })
-  }
-
   // Everything heard, kept, queued or in flight is of another notes folder. What storage holds goes with it, read or not
   private dropAll(): void {
-    this.round++
-    this.mark = null
-    this.readMark = this.readPending = this.readParked = true
+    this.folder.forget()
+    this.readPending = this.readParked = true
     this.emptying = true
     this.pending = none
     this.parts = []
@@ -330,25 +236,25 @@ export class Committer {
   // reads as none. After everything was dropped for another folder the kept list is none too, and a run of this from
   // before then ends
   private async startBaseline(): Promise<void> {
-    const { round, resyncs } = this
+    const { drops, resyncs } = this.folder
     let value: unknown = null
-    if (round === 0) {
+    if (drops === 0) {
       let read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
       while (!read.ok && passing(read.refused)) {
-        if (round !== this.round) return
+        if (drops !== this.folder.drops) return
         await this.pause(QUIET_MS)
         read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
       }
       if (!read.ok && read.refused.code !== 'tampered') return
       if (read.ok) value = read.value
     }
-    const { notes, whole } = await this.listNotes(round)
+    const { notes, whole } = await this.listNotes(drops)
     const onDisk = new Set(notes)
     const kept = [...restored(value, 0).keys()]
     const still = kept.filter(path => onDisk.has(path))
     const same = await this.committed(sample(still))
-    if (this.stopping || round !== this.round) return
-    if (same && still.length > 0) this.findIn(still, null, resyncs)
+    if (this.stopping || drops !== this.folder.drops) return
+    if (same && still.length > 0) this.folder.findIn(still, null, resyncs)
     // A kept note gone from disk starts over when it comes back, but for one a listing cut short did not reach
     if (same) for (const path of whole ? still : kept) this.baselined.add(path)
     for (const path of notes) if (!this.baselined.has(path) && !this.heardOf.has(path)) this.todo.add(path)
@@ -361,12 +267,12 @@ export class Committer {
   // Every page of the listing, a throttled one asked for again. A page throttled past its minute is asked for again every
   // QUIET_MS. Any other refusal that may pass starts the listing over as often, as the notes folder may have come up
   // meanwhile. A refusal that lasts ends it with what was listed
-  private async listNotes(round: number): Promise<{ notes: string[], whole: boolean }> {
+  private async listNotes(drops: number): Promise<{ notes: string[], whole: boolean }> {
     let paths: string[] = []
     let after: string | undefined
     for (let waited = 0; !this.stopping;) {
       const page = await this.ctx.try(this.ctx.luoshu.list(after === undefined ? {} : { after }))
-      if (round !== this.round) break
+      if (drops !== this.folder.drops) break
       if (page.ok) {
         paths.push(...page.value.paths)
         if (page.value.next === null) return { notes: notesOf(paths), whole: true }
@@ -408,7 +314,7 @@ export class Committer {
   // The open notes lead it. While halves of a refused batch wait, those not among the halves go alone, so no note of the
   // refused batch goes in with others again
   private nextBatch(): void {
-    if (this.stopping || this.unsure || !this.readPending || this.baselineWait !== null || this.outstanding.size > 0 || this.outsideSoon.size > 0) return
+    if (this.stopping || this.folder.unsure || !this.readPending || this.baselineWait !== null || this.outstanding.size > 0 || this.outsideSoon.size > 0) return
     const cut = new Set(this.parts.flatMap(part => part.paths))
     const open = this.open.filter(path => !cut.has(path))
     let all = this.parts.length === 0
@@ -480,14 +386,12 @@ export class Committer {
   // The notes folder may be another one now, or changes of this one went unheard. The changes heard since an earlier
   // resync still being checked are of a folder not known either, so they are held with the rest
   private resync(): void {
-    this.resyncs++
-    this.missed = true
     for (const { path } of this.later.values()) {
       this.heardOf.add(path!)
       this.pending = changed(this.pending, path!, this.clock.now())
     }
     this.later.clear()
-    this.check()
+    this.folder.resync()
   }
 
   // Every note it knows of is committed but one a dropped commit not yet sent will read, and nothing when none is left
@@ -501,7 +405,7 @@ export class Committer {
   private heard(event: BusEvent): void {
     const { path } = event
     if (path === undefined) return
-    if (this.unsure) {
+    if (this.folder.unsure) {
       this.later.set(`${event.topic} ${path}`, event)
       this.save()
       return
@@ -581,17 +485,14 @@ export class Committer {
   // baseline and a note it gives up is left to the next start. One queued or in flight when everything was dropped for
   // another folder is dropped too, whatever its answer
   private async commit(commit: Commit): Promise<void> {
-    if (this.unsure) await this.checking
-    if (this.unsure || !this.outstanding.has(commit)) return
+    if (this.folder.unsure) await this.folder.checking
+    if (this.folder.unsure || !this.outstanding.has(commit)) return
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
-    const { resyncs } = this
     const answer = this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
-    this.sent = answer.then(made => {
-      if (made?.ok === true) this.findIn(commit.paths, made.value.commit, resyncs)
-    })
+    this.folder.sending(commit.paths, answer)
     const made = await answer
-    if (this.unsure) await this.checking
-    if (this.unsure || !this.outstanding.delete(commit)) return
+    if (this.folder.unsure) await this.folder.checking
+    if (this.folder.unsure || !this.outstanding.delete(commit)) return
     if (made?.ok === true) {
       for (const path of commit.paths) {
         this.parkedFor.delete(path)
@@ -663,14 +564,14 @@ export class Committer {
   private async write(): Promise<void> {
     await this.readAgain()
     if (this.emptying && !await this.emptyKept()) return
-    await this.writeMark()
+    await this.folder.write()
     if (this.readPending) await this.writePending()
     if (this.readParked) await this.writeParked()
     if (this.lastBaselined !== null) await this.writeBaselined()
   }
 
   private async readAgain(): Promise<void> {
-    const all = () => this.readMark && this.readPending && this.readParked
+    const all = () => this.folder.known && this.readPending && this.readParked
     if (all()) return
     await this.readKept()
     if (all() || this.retry !== null || this.stopping) return
@@ -683,23 +584,15 @@ export class Committer {
   // The lists of the folder before go first and its mark last. So at no moment does storage hold them under no mark or
   // another folder's, and a start after a crash in between finds lists its mark speaks for. False when storage refused
   private async emptyKept(): Promise<boolean> {
-    const { round } = this
-    for (const key of [PENDING, PARKED, BASELINED, MARK]) {
-      const set = await this.ctx.try(this.ctx.storage.set({ key, value: key === MARK ? null : [] })).catch(() => null)
+    const { drops } = this.folder
+    for (const key of [PENDING, PARKED, BASELINED]) {
+      const set = await this.ctx.try(this.ctx.storage.set({ key, value: [] })).catch(() => null)
       if (set?.ok !== true) return false
     }
+    if (!await this.folder.clear()) return false
     this.lastSaved = this.lastParked = this.lastBaselined = '[]'
-    this.lastMark = 'null'
-    if (round === this.round) this.emptying = false
+    if (drops === this.folder.drops) this.emptying = false
     return !this.emptying
-  }
-
-  private async writeMark(): Promise<void> {
-    const { mark } = this
-    const text = JSON.stringify(mark)
-    if (!this.readMark || text === this.lastMark) return
-    const set = await this.ctx.try(this.ctx.storage.set({ key: MARK, value: mark })).catch(() => null)
-    if (set?.ok === true) this.lastMark = text
   }
 
   private async writePending(): Promise<void> {
@@ -746,9 +639,9 @@ export class Committer {
     this.retry?.()
     this.retry = null
     this.baselineWait?.()
-    this.wakeCheck?.()
+    this.folder.stop()
     if (!this.started) return
-    await this.checking
+    await this.folder.checking
     this.outsideNow()
     this.apply(stop(this.pending, this.clock.now(), this.held))
     let last: Promise<void>

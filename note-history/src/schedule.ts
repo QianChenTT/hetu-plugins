@@ -7,6 +7,11 @@ import { actionPathProblem } from '@hetu/sdk'
 
 // A note is committed this long after its last change, so a burst of saves makes one commit
 export const QUIET_MS = 30_000
+// The time now and a callback once ms pass, which a test moves by hand. after gives back a function that cancels it
+export type Clock = { now(): number, after(ms: number, fn: () => void): () => void }
+// A commit refused this many times in a row for a reason that may pass is split as a permanent refusal is, so one note
+// that keeps failing never holds back the rest of its batch
+export const TRIES = 3
 // Paths one history.commit takes (core/api/exec.ts). A test holds it to hetu's
 export const MAX_COMMIT_PATHS = 64
 
