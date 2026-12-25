@@ -48,7 +48,7 @@ export async function mount(drawer: FakeDrawer, ready = true): Promise<Mounted> 
   const instance = drawer.instances().at(-1)!.instance
   const frame = drawer.mountFrame(instance)
   const opened: (string | null)[] = []
-  const pane = new Pane({ post: data => void frame.post(data), open: path => void opened.push(frame.open(path)) }, { mac: false })
+  const pane = new Pane({ post: data => void frame.post(data), open: path => void opened.push(frame.open(path)), dropTokens: () => {} }, { mac: false })
   let fed = 0
   pumps.push(setInterval(() => {
     while (fed < frame.received.length) pane.receive(frame.received[fed++])
@@ -64,6 +64,9 @@ export async function started(notes: Record<string, string>, made = core({ notes
   await until(() => shown(mounted))
   return { ...made, ...mounted }
 }
+
+// The run the last tree the frame got was listed in, which it asks under
+export const runOf = (frame: FakeFrame) => (frame.received.findLast(data => (data as { type?: string }).type === 'tree') as { run: string }).run
 
 // Whether the frame took a whole tree and every message after it
 export const shown = (mounted: Mounted) => mounted.fed() && mounted.frame.received.some(data => (data as { type?: string, last?: boolean }).type === 'tree' && (data as { last: boolean }).last)

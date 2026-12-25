@@ -13,12 +13,13 @@ const question = (path: string) => deleteWords(path, false).question
 function pane(mac = false) {
   const posted: ToWorker[] = []
   const opened: string[] = []
-  const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path) }, { mac })
+  const drops = { count: 0 }
+  const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path), dropTokens: () => drops.count++ }, { mac })
   let seq = 0
   const feed = (paths: string[], open: string[] = []) => {
     for (const piece of piecesOf(treeOf([paths]), new Set(open), 'r1', ++seq)) made.receive(piece)
   }
-  return { pane: made, posted, opened, feed }
+  return { pane: made, posted, opened, drops, feed }
 }
 
 const text = (row: Row) => (row.kind === 'folder' ? `${row.open ? '▾' : '▸'} ${labelOf(row)}` : labelOf(row))
@@ -351,7 +352,7 @@ describe('deleting a note', () => {
     made.confirm()
     made.confirm()
     made.confirm()
-    expect(posted.slice(before)).toEqual([{ type: 'delete', ask: expect.any(Number) as number, path: 'a.md' }])
+    expect(posted.slice(before)).toEqual([{ type: 'delete', ask: expect.any(Number) as number, question: 2, path: 'a.md' }])
     expect(made.mode).toEqual({ kind: 'none' })
   })
 
@@ -502,7 +503,7 @@ describe('what can go astray between the worker and the frame', () => {
     expect(posted.length).toBe(before)
     for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'new', 1)) made.receive(piece)
     made.submit()
-    expect(posted.slice(before)).toEqual([{ type: 'ready' }, { type: 'create', ask: expect.any(Number) as number, path: 'n' }])
+    expect(posted.slice(before)).toEqual([{ type: 'ready' }, { type: 'create', ask: expect.any(Number) as number, run: 'new', path: 'n' }])
   })
 
   it('sends one ask for Enter pressed twice in the name box while the first is out', () => {
@@ -577,6 +578,62 @@ describe('what can go astray between the worker and the frame', () => {
     made.typed('x\ufffdy/new')
     made.submit()
     expect(posted.at(-1)).toMatchObject({ type: 'create', path: `x${RLO}y/new` })
+  })
+})
+
+describe('a resync', () => {
+  const resync = (made: Pane) => made.receive({ type: 'resync' })
+
+  it('drops the drag tokens, the selection and the folds asked, the keyboard kept on its row', () => {
+    const { pane: made, posted, drops, feed } = pane()
+    feed(['a/1.md', 'b.md'])
+    made.activate(at(made, '▸ a'))
+    made.select(at(made, 'b'))
+    resync(made)
+    expect([drops.count, made.selected, made.resting]).toEqual([1, null, at(made, 'b')])
+    made.activate(at(made, '▸ a'))
+    expect(posted.at(-1)).toEqual({ type: 'fold', path: 'a', open: true })
+  })
+
+  // A create the core took just before a pick made its note in the folder before
+  it('selects and opens no note of a create asked before it, and says it was saved', () => {
+    const { pane: made, posted, opened, feed } = pane()
+    feed(['a.md'])
+    made.creating()
+    made.typed('n')
+    made.pressed()
+    made.submit()
+    const { ask } = posted.at(-1) as { ask: number }
+    resync(made)
+    made.receive({ type: 'answer', ask, ok: true, path: 'n.md' })
+    expect([opened, made.selected, made.status]).toEqual([[], null, 'n.md was saved before the notes were read again'])
+  })
+
+  it('keeps the line of a box it closed when a delete asked before it answers', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['a.md', 'b.md'])
+    made.select(at(made, 'a'))
+    made.asking()
+    made.confirm()
+    const { ask } = posted.at(-1) as { ask: number }
+    made.select(at(made, 'b'))
+    made.renaming()
+    made.typed('long name')
+    resync(made)
+    made.receive({ type: 'answer', ask, ok: true, path: null })
+    expect(made.status).toBe('The notes were read again, so the rename of b.md closed. You typed long name')
+  })
+
+  // A worker started again after a pick made while it was down sends no resync, only trees of a new run
+  it('is read from a new run\'s first tree too, which closes a question', () => {
+    const { pane: made, posted, drops } = pane()
+    for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'old', 1)) made.receive(piece)
+    made.select(at(made, 'a'))
+    made.asking()
+    for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'new', 1)) made.receive(piece)
+    const before = posted.length
+    made.confirm()
+    expect([made.mode, posted.length, drops.count]).toEqual([{ kind: 'none' }, before, 1])
   })
 })
 

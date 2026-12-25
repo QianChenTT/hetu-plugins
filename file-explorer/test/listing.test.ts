@@ -117,7 +117,7 @@ describe('refreshing', () => {
     expect(made.count()).toBe(2)
   })
 
-  it('subscribes to the luoshu\'s changes and lists again on each, on what it was told it missed too', async () => {
+  it('subscribes to the luoshu\'s changes and lists again on each, told apart when it missed some', async () => {
     let topics: unknown
     let handler: (() => void) | undefined
     let resync: ((topics: string[]) => void) | undefined
@@ -132,11 +132,13 @@ describe('refreshing', () => {
       },
     }
     let asked = 0
-    await subscribe(ctx as never, () => { asked++ })
+    let resyncs = 0
+    await subscribe(ctx as never, () => { asked++ }, () => { resyncs++ })
     expect(topics).toEqual(['luoshu.changed', 'luoshu.outside'])
     handler!()
+    expect([asked, resyncs]).toEqual([1, 0])
     resync!(['luoshu.changed'])
-    expect(asked).toBe(2)
+    expect([asked, resyncs]).toEqual([1, 1])
   })
 })
 

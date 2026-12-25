@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { OPEN_GRACE_MS } from '../../hetu/core/api/ui-limits.ts'
 import { Explorer } from '../src/explorer.ts'
 import { deleteWords, keyOf } from '../src/frame/pane.ts'
-import { click, close, core, manifest, type Mounted, QUICK_MS, row, rows, same, started, tick, until } from './helpers.ts'
+import { click, close, core, manifest, type Mounted, QUICK_MS, row, rows, runOf, same, started, tick, until } from './helpers.ts'
 
 afterEach(close)
 
@@ -256,7 +256,7 @@ describe('deleting a note', () => {
 })
 
 describe('what the explorer reads', () => {
-  it('reads a note once for each delete, just before removing it and never to list, select, create or rename', async () => {
+  it('reads a note once for each delete, as it asks, twice for a rename, as the box opens and right before the move, and never to list, select or create', async () => {
     const { plugin, calls } = counted()
     const made = await started({ 'a.md': 'x', 'b.md': 'y' }, core({ notes: { 'a.md': 'x', 'b.md': 'y' } }), plugin)
     select(made, 'a')
@@ -267,7 +267,8 @@ describe('what the explorer reads', () => {
     made.pane.renaming()
     name(made, 'm.md')
     await until(() => rows(made.pane).includes('m'))
-    expect(calls.filter(call => call.startsWith('read'))).toEqual([])
+    expect(calls.filter(call => /^(read|move)/.test(call))).toEqual(['read {"path":"n.md"}', 'read {"path":"n.md"}', 'move {"from":"n.md","to":"m.md"}'])
+    calls.length = 0
     for (const label of ['a', 'm']) {
       ask(made, label)
       made.pane.confirm()
@@ -286,7 +287,8 @@ describe('what the explorer reads', () => {
     const { plugin, calls } = counted()
     const made = await started({ 'a.md': 'x', 'b.md': 'y' }, core({ notes: { 'a.md': 'x', 'b.md': 'y' }, latencyMs: 20 }), plugin)
     const before = calls.length
-    for (let ask = 1; ask <= 3; ask++) made.frame.post({ type: 'delete', ask, path: 'a.md' })
+    made.frame.post({ type: 'question', question: 1, run: runOf(made.frame), path: 'a.md' })
+    for (let ask = 1; ask <= 3; ask++) made.frame.post({ type: 'delete', ask, question: 1, path: 'a.md' })
     await until(() => made.fake.luoshu.read('a.md') === undefined && same(rows(made.pane), ['b']))
     await tick(100)
     expect(calls.slice(before).filter(call => !call.startsWith('list'))).toEqual([
@@ -301,10 +303,10 @@ describe('paths the frame names', () => {
   // The frame is the plugin's own, but nothing it names goes further than the listing the worker made
   it('deletes or moves only a note its listing holds, never another file the grant reaches or a note gone', async () => {
     const made = await started({ 'a.md': 'x', 'img/p.png': 'png' })
-    made.frame.post({ type: 'delete', ask: 1, path: 'img/p.png' })
-    made.frame.post({ type: 'rename', ask: 2, from: 'img/p.png', to: 'q' })
-    made.frame.post({ type: 'delete', ask: 3, path: 'gone.md' })
-    made.frame.post({ type: 'rename', ask: 4, from: 'gone.md', to: 'q' })
+    made.frame.post({ type: 'delete', ask: 1, question: 1, path: 'img/p.png' })
+    made.frame.post({ type: 'rename', ask: 2, question: 1, from: 'img/p.png', to: 'q' })
+    made.frame.post({ type: 'delete', ask: 3, question: 1, path: 'gone.md' })
+    made.frame.post({ type: 'rename', ask: 4, question: 1, from: 'gone.md', to: 'q' })
     const answers = () => made.frame.received.filter(data => (data as { type: string }).type === 'answer')
     await until(() => answers().length === 4)
     expect([...answers()].sort((x, y) => (x as { ask: number }).ask - (y as { ask: number }).ask)).toEqual([
