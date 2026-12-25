@@ -27,6 +27,10 @@ export class Viewer {
     this.ctx.ui.on('view.opened', () => this.draw())
   }
 
+  resync(): void {
+    this.frames.resync()
+  }
+
   // Sends every frame what the index holds now
   draw(): void {
     void this.paint().catch(threw)

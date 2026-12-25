@@ -18,7 +18,7 @@ export const notePathOf = (event: Event) => ((event.target as Element | null)?.c
 
 // The note rows of list opened on a click or Enter and dragged out. hetu counts Enter with no modifier, once as it goes
 // down, as the human's press, so a held one or one with a modifier opens nothing
-export function followNotes(view: FrameView, list: HTMLElement, open: (path: string) => void): { again(): void } {
+export function followNotes(view: FrameView, list: HTMLElement, open: (path: string) => void): { again(): void, drop(): void } {
   list.addEventListener('click', event => {
     const path = notePathOf(event)
     if (path !== undefined) open(path)

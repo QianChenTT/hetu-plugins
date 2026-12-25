@@ -1,5 +1,5 @@
 // What the worker and its frame send each other over the view's port, plain data each way. The worker sends the view's
-// lines in pieces (shared/lines.ts)
+// lines in pieces and tells it of a resync (shared/lines.ts)
 
 // The words typed in a frame and the number it gave them, no two queries of any frame with the same one
 export type Query = { readonly text: string, readonly ask: string }

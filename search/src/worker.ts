@@ -82,6 +82,7 @@ async function start(ctx: PluginContext): Promise<void> {
     onResync: () => {
       const held = index.paths()
       index.clear()
+      viewer.resync()
       viewer.draw()
       notes.resync(held)
     },

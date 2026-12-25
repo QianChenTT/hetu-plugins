@@ -120,6 +120,7 @@ async function start(ctx: PluginContext): Promise<void> {
     onResync: () => {
       const held = index.paths()
       index.clear()
+      frames.resync()
       changed()
       notes.resync(held)
     },

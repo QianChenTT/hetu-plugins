@@ -1,11 +1,11 @@
-import { Joiner } from '../../../shared/lines.ts'
+import { isResync, Joiner } from '../../../shared/lines.ts'
 import { neighbour } from '../../../shared/page.ts'
 import { runName }from '../../../shared/run.ts'
 import { lineOf, type ToWorker } from '../protocol.ts'
 
 // What the pane does outside itself: a message to the worker, answering whether it was sent, and a note opened in front
-// as the human's
-export type Out = { post(data: ToWorker): boolean, open(path: string): void }
+// as the human's, and the drag tokens dropped
+export type Out = { post(data: ToWorker): boolean, open(path: string): void, dropTokens(): void }
 
 // Where the keyboard is: on the result of that path, or in the box with null
 export type Place = string | null
@@ -37,6 +37,10 @@ export class Pane {
   // Whether there is something new to draw. Lines of a worker that was sent no words are those of one started again when
   // this frame has some, so it is sent them and the lines shown stay until it answers
   receive(data: unknown): boolean {
+    if (isResync(data)) {
+      this.out.dropTokens()
+      return false
+    }
     const lines = this.joiner.take(data)
     if (lines === null) return false
     if (this.ask !== null && lines.some(line => line.kind === 'typed' && line.ask === null)) return !this.send(this.ask)
