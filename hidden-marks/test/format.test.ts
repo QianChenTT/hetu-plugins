@@ -140,6 +140,11 @@ describe("a format key in a wikilink's name or its embed's", () => {
     }
   })
 
+  it('changes nothing in the name of an embed with a footnote or brackets right after it', () => {
+    for (const after of ['[^1]', '[1]', '[b]', '(x)']) none(`![[plan]]${after}`, [[3, 3], [5, 5], [3, 7], [0, 5]])
+    expect(pressed('![[plan|goal]][^1]', 'bold', 8, 12)).toBe('![[plan|**goal**]][^1]')
+  })
+
   it('takes no run off a part of the name and no stars out of it', () => {
     none('**see [[plan]] now**', [[8, 12], [10, 10], [2, 10]])
     none('![[**plan**]]', [[5, 9], [7, 7]])
