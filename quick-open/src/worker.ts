@@ -30,10 +30,10 @@ export class QuickOpen {
   // The listings asked for, and how many of them a finished one covers. One is owed while they differ
   private wanted = 0
   private covered = 0
-  // When the last listing ended, and whether Enter was pressed in the box since one was asked for. A view left on
-  // screen by an Enter or a click is told nothing at the next Ctrl+P, so what is typed there asks for a listing
+  // When the last listing ended, and whether an Enter in the box or a click on a row came since one was asked for.
+  // Either leaves the view on screen, which is told nothing at the next Ctrl+P, so what is typed there asks for a listing
   private listedAt = 0
-  private submitted = false
+  private relistOnInput = false
   // The ranked rows, kept while the text and the listing are the ones they were ranked for
   private ranked: { paths: readonly string[], typed: string, rows: string[] } | null = null
   // How many times the box was emptied, each with a new list, which is at its top
@@ -73,15 +73,15 @@ export class QuickOpen {
       void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.event', event => {
-      if (!this.instances.has(event.instance) || event.node !== 'filter') return
-      // Enter in the box sends submit with the text too, which is no typing
-      if (event.type === 'submit') this.submitted = true
-      if (event.type !== 'input' || typeof event.value !== 'string') return
+      if (!this.instances.has(event.instance)) return
+      // A click is a row's. Enter in the box sends submit with the text too, which is no typing
+      if (event.type === 'click' || event.type === 'submit') this.relistOnInput = true
+      if (event.node !== 'filter' || event.type !== 'input' || typeof event.value !== 'string') return
       this.typed = event.value.slice(0, MAX_TEXT)
       this.marked = null
       // Asked for after the text is taken, so every draw from here is for it. A listing owed or running is not asked for
       // again for its age
-      if (this.submitted || (this.wanted === this.covered && Date.now() - this.listedAt > STALE_MS)) this.request()
+      if (this.relistOnInput || (this.wanted === this.covered && Date.now() - this.listedAt > STALE_MS)) this.request()
       void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.command', event => {
@@ -92,7 +92,7 @@ export class QuickOpen {
   }
 
   private request(): void {
-    this.submitted = false
+    this.relistOnInput = false
     this.wanted++
     this.refresher.request()
   }

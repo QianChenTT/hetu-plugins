@@ -26,6 +26,8 @@ const FOCUS = { outline: '2px solid var(--hetu-color-accent)', 'outline-offset':
 // opens instead. A resting pointer leaves it that background
 const SELECTED = { 'background-color': 'var(--hetu-color-selection)' }
 const MARKED = { ...ROW, ...SELECTED }
+// Grey is too faint on that background
+const MARKED_FOLDER = { ...FOLDER, color: 'var(--hetu-color-fg)' }
 // No row's id, so Enter opens nothing
 const NO_ROW = 'none'
 const STATUS = { padding: '4px 8px', color: 'var(--hetu-color-muted)', 'font-size': '12px' }
@@ -68,15 +70,15 @@ export type Look = {
 
 // The box and the button each carry the note, so a press anywhere on the row, or Enter or Space on the name, is the human
 // opening it, which the drawer does. The box takes no focus, and a press on the button stops there, so one press opens
-// once. The tip tells the whole path, so two rows whose folder a long name pushes out can be told apart
+// once. Both tell the plugin of the click. The tip tells the whole path, so two rows whose folder a long name pushes out can be told apart
 function rowOf(path: string, id: string, marked: boolean): UiNode {
   const { name, folder } = partsOf(path)
   const drag = { type: 'note' as const, value: path }
   const children: UiNode[] = [{ id: `${id}-name`, kind: 'button', text: shown(name), drag, style: { ...NAME } }]
-  if (folder !== '') children.push({ id: `${id}-folder`, kind: 'text', text: shown(folder), style: { ...FOLDER } })
+  if (folder !== '') children.push({ id: `${id}-folder`, kind: 'text', text: shown(folder), style: { ...(marked ? MARKED_FOLDER : FOLDER) } })
   // A cut through a character of two units leaves no half of it
   const tip = shown(path).slice(0, MAX_TIP).toWellFormed()
-  return { id, kind: 'box', tip, drag, style: { ...(marked ? MARKED : ROW) }, hover: { ...(marked ? SELECTED : HOVER) }, focus: { ...FOCUS }, children }
+  return { id, kind: 'box', tip, drag, click: true, style: { ...(marked ? MARKED : ROW) }, hover: { ...(marked ? SELECTED : HOVER) }, focus: { ...FOCUS }, children }
 }
 
 export function viewOf(look: Look): UiNode {
