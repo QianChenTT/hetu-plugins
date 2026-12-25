@@ -113,6 +113,21 @@ describe('a format key beside block markers, code and other runs', () => {
   })
 })
 
+describe('a format key over very many runs', () => {
+  it('leaves the text that a key over few leaves, over several lines too', () => {
+    const line = (runs: number) => `x ${'**a** '.repeat(runs)}**b\nc** y`
+    for (const runs of [3, 2000]) {
+      const text = line(runs)
+      expect(pressed(text, 'bold', 0, text.indexOf('\n'))).toBe(`**x ${'a '.repeat(runs)}b\nc** y`)
+    }
+  })
+
+  it('wraps a word of 900 letters and changes nothing in one of 3000', () => {
+    expect(pressed(`a ${'b'.repeat(900)} c`, 'bold', 400)).toBe(`a **${'b'.repeat(900)}** c`)
+    expect(pressed(`a ${'b'.repeat(3000)} c`, 'bold', 1500)).toBeNull()
+  })
+})
+
 describe("a format key in a wikilink's name or its embed's", () => {
   const keys = Object.keys(formatKeys) as Format[]
   const NAMES = ['[[plan]]', '![[plan]]', '[[plan|goal]]', '![[plan|goal]]', '[[plan|]]', '![[plan|]]']

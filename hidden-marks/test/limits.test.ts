@@ -8,7 +8,7 @@ import { hiddenMarks, markdownSupport, type Mark } from '../src/marks.ts'
 // before the limits, so a slow runner passes and a limit taken out fails
 const CRAFTED_MS = 10_000
 const LENGTH = 200_000
-// The most a format key may take over one line of LENGTH, far over what it takes and under the 20 s and more it took
+// The most a format key and its edit may take over one line, far over what they take and under what they took, or it threw
 const KEY_MS = 5_000
 // Long enough that a limit taken out fails on the time it took and not on vitest's own
 const CASE_MS = 300_000
@@ -40,16 +40,29 @@ describe('the limits on what a note may cost', () => {
   }, CASE_MS)
 
   it.each([
-    ['one alias of code runs', `[[b|${filled('`a')}]]`],
-    ['more code runs than one call takes', '`a` '.repeat(250_000)],
-    ['code runs in nested images', `${'!['.repeat(1000)}${filled('`a` ')}${'](b)'.repeat(1000)}`],
-  ])('leave a format key over a crafted line of %s quick', (_name, text) => {
+    ['one alias of code runs', `[[b|${filled('`a')}]]`, 'code'],
+    ['more code runs than one call takes', '`a` '.repeat(250_000), 'code'],
+    ['code runs in nested images', `${'!['.repeat(1000)}${filled('`a` ')}${'](b)'.repeat(1000)}`, 'code'],
+    ['runs nested in runs of one format', filled('*a *b** '), 'italic'],
+  ] as const)('leave a format key over a crafted line of %s quick', (_name, text, format) => {
     const state = EditorState.create({ doc: text, extensions: [markdownSupport()] })
     expect(ensureSyntaxTree(state, text.length, CRAFTED_MS)?.length).toBe(text.length)
     const start = performance.now()
-    const made = toggle(state, 'code', { anchor: 0, head: text.length })
-    // The key's own edit comes back as a change to look for emptied runs in
-    expect(emptied(state, made!.changes)).toBeNull()
+    const made = toggle(state, format, { anchor: 0, head: text.length })!
+    // The key's own edit comes back as a change to the copy, looked through for emptied runs
+    const after = state.update({ changes: made.changes }).state
+    expect(emptied(state, made.changes)).toBeNull()
+    expect(performance.now() - start).toBeLessThan(KEY_MS)
+    const marker = format === 'code' ? '`' : '*'
+    expect(after.doc.toString().startsWith(marker)).toBe(true)
+    expect(after.doc.toString().trimEnd().endsWith(marker)).toBe(true)
+  }, CASE_MS)
+
+  it('leave a format key in a word of very many marks on one letter quick', () => {
+    const text = `ab${'\u0301'.repeat(60_000)}cd`
+    const state = EditorState.create({ doc: text, extensions: [markdownSupport()] })
+    const start = performance.now()
+    for (const at of [1, text.length - 1]) expect(toggle(state, 'bold', { anchor: at, head: at })).toBeNull()
     expect(performance.now() - start).toBeLessThan(KEY_MS)
   }, CASE_MS)
 

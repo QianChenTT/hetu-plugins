@@ -1,6 +1,6 @@
-import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
-import { ChangeSet, type EditorState, type Line } from '@codemirror/state'
-import type { SyntaxNode } from '@lezer/common'
+import { ensureSyntaxTree, syntaxTree, syntaxTreeAvailable } from '@codemirror/language'
+import { ChangeSet, EditorState, type Line } from '@codemirror/state'
+import type { SyntaxNode, Tree } from '@lezer/common'
 import { formatKeys as additionKeys, formats as additionFormats } from './additions/highlight.ts'
 import { namesIn } from './marks.ts'
 import { BLOCK, codeNodes, formatKeys as standardKeys, formats as standardFormats } from './standard/formats.ts'
@@ -17,6 +17,10 @@ export const formatKeys: Readonly<Record<Format, string>> = Object.freeze({ ...s
 const runNodes = new Set(Object.values(formats).map(format => format.node))
 
 const PARSE_MS = 50
+// How far each way a cursor's word is looked for, as finding where a letter with many marks starts takes the square of them
+const WORD = 1000
+// The most markers a key takes out one by one. A long line takes a change of very many ranges in the square of them
+const MAX_MARKERS = 1000
 
 type Run = { from: number, to: number, open: Range, close: Range }
 
@@ -71,8 +75,8 @@ function inCode(state: EditorState, pos: number): boolean {
 }
 
 // Tells whether a place lies in a link's name, where no marker goes. A key asks it of every run of a selection, so a
-// line's names are found once, in order and apart
-function linkNames(state: EditorState): (pos: number) => boolean {
+// line's names are found once, in order and apart. Those of a line not parsed yet are found again the next time
+function inLinkNames(state: EditorState): (pos: number) => boolean {
   const known = new Map<number, Range[]>()
   const namesOn = (line: Line): Range[] => {
     const all: Range[] = []
@@ -94,10 +98,26 @@ function linkNames(state: EditorState): (pos: number) => boolean {
   return pos => {
     const line = state.doc.lineAt(pos)
     let names = known.get(line.from)
-    if (names === undefined) known.set(line.from, names = namesOn(line))
+    if (names === undefined) {
+      names = namesOn(line)
+      if (syntaxTreeAvailable(state, line.to)) known.set(line.from, names)
+    }
     const name = names[firstFrom(names, one => one.to >= pos)]
     return name !== undefined && name.from <= pos
   }
+}
+
+// The word around a place, null when it is longer than is looked for
+function wordAt(state: EditorState, pos: number): Range | null {
+  const line = state.doc.lineAt(pos)
+  const from = Math.max(line.from, pos - WORD)
+  const to = Math.min(line.to, pos + WORD)
+  const near = state.sliceDoc(from, to)
+  const word = EditorState.create({ doc: near }).wordAt(pos - from)
+  if (word === null) return null
+  // At either end one character may be cut in two, at the start a letter from its marks too
+  if ((from > line.from && /^.?\p{M}*$/su.test(near.slice(0, word.from))) || (to < line.to && word.to >= near.length - 1)) return null
+  return { from: from + word.from, to: from + word.to }
 }
 
 // The changes a format key makes at a selection on one line: the run around it taken off, or the part of the run it
@@ -119,7 +139,7 @@ export function toggle(state: EditorState, format: Format, range: Cursor): { cha
   while (from < to && /\s/.test(text(from))) from++
   while (to > from && /\s/.test(text(to - 1))) to--
   if (from === to && range.anchor !== range.head) return null
-  const inLinkName = linkNames(state)
+  const inLinkName = inLinkNames(state)
   if (inLinkName(from) || inLinkName(to)) return null
   const runs = runsAt(state, inLinkName, name => name === node, from, to)
   const off = (run: Run, at: number, end: number) => ({
@@ -140,7 +160,7 @@ export function toggle(state: EditorState, format: Format, range: Cursor): { cha
   }
   if (inCode(state, from) || inCode(state, to)) return null
   if (from === to) {
-    const word = state.wordAt(from)
+    const word = wordAt(state, from)
     if (word === null || word.from === from || word.to === from) return null
     ;[from, to] = [word.from, word.to]
   }
@@ -157,12 +177,24 @@ export function toggle(state: EditorState, format: Format, range: Cursor): { cha
   // Folded, as a long line's runs are more than one call takes
   const start = joined.reduce((least, run) => Math.min(least, run.from), from)
   const end = joined.reduce((most, run) => Math.max(most, run.to), to)
-  return { changes: ChangeSet.of([{ from: start, insert: marker }, ...joined.flatMap(run => [run.open, run.close]), { from: end, insert: marker }], state.doc.length) }
+  // In order, as a change set composes a step back as a set of its own
+  const markers = joined.flatMap(run => [run.open, run.close]).sort((a, b) => a.from - b.from)
+  if (markers.length <= MAX_MARKERS) {
+    return { changes: ChangeSet.of([{ from: start, insert: marker }, ...markers, { from: end, insert: marker }], state.doc.length) }
+  }
+  const old = state.sliceDoc(start, end)
+  let insert = marker
+  let at = start
+  for (const { from, to } of markers) {
+    insert += old.slice(at - start, from - start)
+    at = to
+  }
+  return { changes: ChangeSet.of({ from: start, to: end, insert: insert + old.slice(at - start) + marker }, state.doc.length) }
 }
 
 // Where a place ends up after the changes, as ChangeSet.mapPos says it. That walks every change for one place and this
 // finds the ones there, as a change with many ranges is asked about many runs
-function mapper(changes: ChangeSet): (pos: number, side: -1 | 1) => number {
+export function mapper(changes: ChangeSet): (pos: number, side: -1 | 1) => number {
   const all: { fromA: number, toA: number, fromB: number, toB: number }[] = []
   changes.iterChanges((fromA, toA, fromB, toB) => void all.push({ fromA, toA, fromB, toB }), true)
   return (pos, side) => {
@@ -181,18 +213,15 @@ function mapper(changes: ChangeSet): (pos: number, side: -1 | 1) => number {
 export function emptied(before: EditorState, changes: ChangeSet): ChangeSet | null {
   const changed: Range[] = []
   changes.iterChangedRanges((from, to) => void changed.push({ from, to }))
-  const last = changed.at(-1)
-  if (last === undefined) return null
   const runs: Run[] = []
   const frontmatter = frontmatterEnd(before.doc)
   const touched = (node: Range) => {
     const range = changed[firstFrom(changed, one => one.to >= node.from)]
     return range !== undefined && range.from <= node.to
   }
-  // One walk over all that changed, into the nodes a changed range touches alone
-  treeOf(before, last.to).iterate({
-    from: changed[0]!.from,
-    to: last.to,
+  const walk = (tree: Tree, from: number, to: number) => tree.iterate({
+    from,
+    to,
     enter: ref => {
       if (!touched(ref)) return false
       const run = runOf(ref.node)
@@ -200,6 +229,18 @@ export function emptied(before: EditorState, changes: ChangeSet): ChangeSet | nu
       return undefined
     },
   })
+  // One walk over all the ranges one tree holds, into the nodes a range touches alone. A later range not parsed yet
+  // comes with a tree of its own and takes nothing from those before it
+  let held: { tree: Tree, from: number, to: number } | null = null
+  for (const { from, to } of changed) {
+    const tree = treeOf(before, to)
+    if (held !== null && held.tree === tree) held.to = to
+    else {
+      if (held !== null) walk(held.tree, held.from, held.to)
+      held = { tree, from, to }
+    }
+  }
+  if (held !== null) walk(held.tree, held.from, held.to)
   const markers: Range[] = []
   // Where each run already gone starts, to where it ends
   const gone = new Map<number, number>()
@@ -209,6 +250,8 @@ export function emptied(before: EditorState, changes: ChangeSet): ChangeSet | nu
     const open = mapped(run.open)
     const close = mapped(run.close)
     if (open.to - open.from !== run.open.to - run.open.from || close.to - close.from !== run.close.to - run.close.from) continue
+    // One two walks came to
+    if (gone.get(open.from) === close.to) continue
     // Nothing left between them but runs already gone
     let at = open.to
     for (let end = gone.get(at); end !== undefined; end = gone.get(at)) at = end
