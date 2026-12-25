@@ -125,9 +125,9 @@ describe('the note history view', () => {
     expect(newest!.author).toBe('han')
     expect(newest!.committer).toBe('writer')
     expect(oldest!.author).toBe('writer')
-    const time = (entry: HistoryCommit) => entry.date.slice(0, 16).replace('T', ' ')
+    const time = (entry: HistoryCommit) => entry.date.slice(0, 19).replace('T', ' ')
     expect(rows(drawer)).toEqual([
-      `${time(newest!)} · Recorded for han by writer`,
+      `${time(newest!)} · Recorded by writer for han`,
       `${time(oldest!)} · Recorded by writer`,
     ])
   })
@@ -384,10 +384,10 @@ describe('the commit list', () => {
     const row = list.rows[0]!
     expect(row.style).toMatchObject({ 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' })
     expect(styleProblem(row.style!)).toBeNull()
-    expect(textOf(row)).toBe('2026-11-23 10:00 · Kept by history')
+    expect(textOf(row)).toBe('2026-11-23 10:00:00 · Kept by history')
   })
 
-  const words = (over: Partial<HistoryCommit>) => rowText({ ...entry, ...over }).replace('2026-11-23 10:00 · ', '')
+  const words = (over: Partial<HistoryCommit>) => rowText({ ...entry, ...over }).replace('2026-11-23 10:00:00 · ', '')
 
   it('says by the message of its own commits whether the note was edited in hetu or changed outside it', () => {
     const rows: Record<keyof typeof MESSAGES, string> = {
@@ -411,8 +411,8 @@ describe('the commit list', () => {
   // A message and an author are the committer's own words, so neither alone says whose a commit is
   it('claims no more than the names of a commit another plugin made', () => {
     expect(words({ committer: 'sync', author: 'sync', message: MESSAGES.quiet })).toBe('Recorded by sync')
-    expect(words({ committer: 'sync', author: 'note-history', message: MESSAGES.outside })).toBe('Recorded for note-history by sync')
-    expect(words({ author: 'claude-code#1', message: MESSAGES.quiet })).toBe('Recorded for claude-code#1 by note-history')
+    expect(words({ committer: 'sync', author: 'note-history', message: MESSAGES.outside })).toBe('Recorded by sync for note-history')
+    expect(words({ author: 'claude-code#1', message: MESSAGES.quiet })).toBe('Recorded by note-history for claude-code#1')
   })
 })
 

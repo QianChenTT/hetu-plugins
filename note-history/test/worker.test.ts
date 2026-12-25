@@ -203,6 +203,68 @@ describe('the note history worker', () => {
     expect((await log(fake, 'n/b.md'))[0]!.message).toBe(MESSAGES.quiet)
   })
 
+  // Either may hold a change from outside hetu, so a retry under the quiet message would claim an edit in hetu
+  it('keeps the start message on a failed start commit tried again and drops it once the human edits', async () => {
+    const fake = core()
+    const first = plugin({
+      clock: new TestClock(),
+      commit: () => async () => { throw new Refused('timeout', 'history.commit') },
+    })
+    await fake.start(first.spec)
+    await fake.luoshu.write('n/a.md', 'one')
+    await fake.luoshu.write('n/b.md', 'two')
+    await heard(first.made, 'n/b.md')
+    await fake.stop()
+    const clock = new TestClock()
+    let refusals = 1
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        if (refusals > 0) {
+          refusals--
+          throw new Refused('starting', 'history.commit')
+        }
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    await until(() => refusals === 0 && made.committer!.waiting().length === 2)
+    await fake.luoshu.write('n/b.md', 'typed')
+    await heard(made, 'n/b.md')
+    clock.advance(QUIET_MS)
+    await until(async () => (await log(fake, 'n/a.md')).length === 1 && (await log(fake, 'n/b.md')).length === 1)
+    expect((await log(fake, 'n/a.md'))[0]!.message).toBe(MESSAGES.start)
+    expect((await log(fake, 'n/b.md'))[0]!.message).toBe(MESSAGES.quiet)
+  })
+
+  it('keeps the missed events message on a failed dropped commit tried again', async () => {
+    const fake = core()
+    const clock = new TestClock()
+    let refusals = 1
+    const { spec, made } = plugin({
+      clock,
+      commit: real => async (args, options) => {
+        if (args.message === MESSAGES.dropped && refusals > 0) {
+          refusals--
+          throw new Refused('unavailable', 'history.commit')
+        }
+        return real(args, options)
+      },
+    })
+    await fake.start(spec)
+    const notes = ['n/a.md', 'n/b.md', 'n/c.md']
+    for (const note of notes) {
+      await fake.luoshu.write(note, 'one', { outside: true })
+      await until(async () => (await log(fake, note)).length === 1)
+    }
+    fake.limits.eventCredits = 1
+    await Promise.all(notes.map(note => fake.luoshu.write(note, 'two')))
+    await until(() => refusals === 0 && made.committer!.waiting().length === 3)
+    clock.advance(QUIET_MS)
+    await until(async () => (await Promise.all(notes.map(note => log(fake, note)))).every(commits => commits.length === 2))
+    for (const note of notes) expect((await log(fake, note))[0]!.message, note).toBe(MESSAGES.dropped)
+  })
+
   it('commits a change from outside hetu at once and names the plugin as the committer', async () => {
     const fake = core()
     const clock = new TestClock()
