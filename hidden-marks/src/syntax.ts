@@ -41,6 +41,8 @@ export type Syntax = {
   readonly kinds?: Readonly<Record<string, string>>
   // Whether the node is text though the parser reads an element in it
   plain?(node: SyntaxNode, page: Page): boolean
+  // Whether pos lies inside a node that holds a name and in a part of it where no format's marker goes
+  named?(node: SyntaxNode, doc: Text, pos: number): boolean
   // Whether the node's markers stay shown and its line styles wait while the human types it
   waits?(node: SyntaxNode): boolean
   // The elements whose opening markers start a line of their text. A line those markers alone would hide whole keeps
