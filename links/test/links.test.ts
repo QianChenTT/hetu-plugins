@@ -153,6 +153,12 @@ describe('Markdown links', () => {
     expect(markdownLinks('**[a](a.md)** *x [b](b.md)* ] ]] [c](c.md)]\n\n> - > 1. [d](d.md)')).toEqual(['a.md', 'b.md', 'c.md', 'd.md'])
   })
 
+  it('reads the link after what looks like many addresses, marks or comments, none of which it reads', () => {
+    for (const text of ['{"u":"https://a.example/b"},'.repeat(20_000), 'MY_VAR = v\n'.repeat(20_000), `x ${'<!-- c -->\n'.repeat(1500)}`]) {
+      expect(markdownLinks(`${text} [a](a.md)`)).toEqual(['a.md'])
+    }
+  })
+
   // Each took Lezer alone from 0.6 s to over 12 s, as its time grows with the square of the brackets, markers or depth
   const hostile: Record<string, string> = {
     'emphasis and ]': '*]'.repeat(100_000), 'mixed emphasis': '*_'.repeat(100_000), 'emphasis in brackets': '[*]'.repeat(66_000),
@@ -161,6 +167,8 @@ describe('Markdown links', () => {
     'unclosed links': '[a]('.repeat(50_000), 'unclosed images': '![a]('.repeat(40_000), 'unclosed titles': '[a](b ('.repeat(28_000),
     'escapes and ]': '\\*]'.repeat(66_000), 'entities and ]': '&amp;]'.repeat(33_000), 'code and ]': '`a`]'.repeat(50_000),
     'wikilinks and ]': '[[a]]]'.repeat(33_000), 'links in a row': '[a](b) '.repeat(28_000), 'paragraphs of links': `${'[a]('.repeat(1000)}\n\n`.repeat(40),
+    'spaces': `a${' '.repeat(100_000)}`, 'comments never closed, in paragraphs': `a ${'<!--'.repeat(5000)}\n\n`.repeat(20),
+    'addresses run together, in paragraphs': `${'https://a,'.repeat(4000)}\n\n`.repeat(5), 'a title never closed': `[a]: b "${'a\n'.repeat(50_000)}`,
   }
   for (const [name, text] of Object.entries(hostile)) {
     // Under 0.5 s on a PC of 2026, with room for a slow runner
