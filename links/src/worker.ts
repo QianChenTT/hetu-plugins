@@ -105,7 +105,7 @@ async function start(ctx: PluginContext): Promise<void> {
   const isNote = (path: string) => path.toLowerCase().endsWith(NOTE)
   // Dropped events may have told of a note made, which only a listing begun after them is sure to hold. Owed until such a
   // listing comes whole
-  let missed = false
+  let listingOwed = false
 
   // The files that are no note are known by name alone, so a change to one lists again and reads none. One listing runs
   // at a time, the one at start among them. A later one cut short leaves the files as they were, the one at start keeps
@@ -114,11 +114,11 @@ async function start(ctx: PluginContext): Promise<void> {
   const atStart = new Promise<string[]>(resolve => { listed = resolve })
   let first = true
   async function listFiles(): Promise<void> {
-    const owed = missed
-    missed = false
+    const owed = listingOwed
+    listingOwed = false
     const { paths, whole } = await listAll()
     if (owed) {
-      if (!whole) missed = true
+      if (!whole) listingOwed = true
       reread(() => paths.filter(path => isNote(path) && !index.has(path)))
     }
     if (!whole && !first) return
@@ -151,7 +151,7 @@ async function start(ctx: PluginContext): Promise<void> {
     changed()
   }, {
     onResync: () => {
-      missed = true
+      listingOwed = true
       files.request()
       reread(() => index.paths())
     },
