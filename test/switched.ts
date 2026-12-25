@@ -1,24 +1,26 @@
-import { definePlugin, type Plugin, type PluginContext, Refused } from '@hetu/sdk'
+import { definePlugin, type EventOptions, type Plugin, type PluginContext, Refused } from '@hetu/sdk'
 import type { FakeCore } from '@hetu/sdk/testing'
 
 type Read = PluginContext['luoshu']['read']
 type List = PluginContext['luoshu']['list']
 
 // A plugin whose luoshu a test bends and whose resync it calls, as hetu drops events at a pick of another notes folder
-// or after a gate outage. The resync is called directly, not through the SDK's queue of events: the fake core has no way
-// to drop a subscription's events or to take its gate down while a plugin runs, and overflowing the credits delivers an
-// event first
+// or after a gate outage, and whose subscription it ends, as hetu does when the human switches that item off. Both are
+// called directly, not through the SDK's queue of events: the fake core has no way to drop or end a subscription's
+// events or to take its gate down while a plugin runs, and overflowing the credits delivers an event first
 export function switched(made: Plugin) {
-  const resyncs: (() => void)[] = []
+  const subscribed = new Set<EventOptions>()
   const held: (() => void)[] = []
   const heldListings: (() => void)[] = []
   let picking = false
+  let ended = false
+  const topics = ['luoshu.changed', 'luoshu.outside']
   const test = {
     // Every path the plugin asked to read
     reads: [] as string[],
     listings: 0,
-    // What a read of a path does instead of answering at once: refused with a code, never answered, or answered with
-    // what the folder held when it was sent once release() is called
+    // What a read of a path does instead of answering at once: refused with a code, or as a note over hetu's size for a
+    // read, never answered, or answered with what the folder held when it was sent once release() is called
     bend: (_path: string): string | 'never' | 'late' | null => null,
     // The listing answers one name, its next page refused, as many times as this says
     cut: 0,
@@ -38,7 +40,16 @@ export function switched(made: Plugin) {
       await new Promise(resolve => setTimeout(resolve, 20))
       picking = false
     },
-    resync: () => { for (const each of resyncs) each() },
+    resync: () => { for (const each of [...subscribed]) each.onResync!(topics) },
+    // The subscription ended and refused again, and each one the plugin makes after refused with this code until it is null
+    refuseOn: null as string | null,
+    ends: (code = 'switched-off') => {
+      ended = true
+      test.refuseOn = code
+      for (const each of [...subscribed]) each.onEnded?.(new Refused(code as never, 'events.subscribe'), topics)
+    },
+    // How often the plugin subscribed
+    subscribes: 0,
     plugin: definePlugin({
       start: ctx => {
         let cutting = false
@@ -51,6 +62,7 @@ export function switched(made: Plugin) {
             await new Promise<void>(resolve => held.push(resolve))
             return answer
           }
+          if (bent === 'too-large') throw new Refused('failed', 'luoshu.read', { reason: 'too-large' })
           if (bent !== null) throw new Refused(bent as never, 'luoshu.read')
           return ctx.luoshu.read(args)
         }
@@ -71,10 +83,20 @@ export function switched(made: Plugin) {
           cutting = true
           return { paths: page.paths.slice(0, 1), next: page.paths[0]! }
         }
-        const on: PluginContext['events']['on'] = (topics, handler, options) => {
-          if (options?.onResync === undefined) return ctx.events.on(topics, handler, options)
-          resyncs.push(() => options.onResync!(['luoshu.changed', 'luoshu.outside']))
-          return ctx.events.on(topics, event => (picking ? undefined : handler(event)), options)
+        const on: PluginContext['events']['on'] = async (named, handler, options) => {
+          if (options?.onResync === undefined) return ctx.events.on(named, handler, options)
+          test.subscribes++
+          if (test.refuseOn !== null) throw new Refused(test.refuseOn as never, 'events.subscribe')
+          const made = await ctx.events.on(named, event => (picking || ended ? undefined : handler(event)), options)
+          ended = false
+          subscribed.add(options)
+          return {
+            ...made,
+            off: async () => {
+              subscribed.delete(options)
+              await made.off()
+            },
+          }
         }
         return made.spec.start({ ...ctx, luoshu: { ...ctx.luoshu, read, list }, events: { ...ctx.events, on } })
       },

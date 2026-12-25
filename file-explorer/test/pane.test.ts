@@ -13,12 +13,13 @@ const question = (path: string) => deleteWords(path, false).question
 function pane(mac = false) {
   const posted: ToWorker[] = []
   const opened: string[] = []
-  const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path) }, { mac })
+  const drops = { count: 0 }
+  const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path), dropTokens: () => drops.count++ }, { mac })
   let seq = 0
   const feed = (paths: string[], open: string[] = []) => {
     for (const piece of piecesOf(treeOf([paths]), new Set(open), 'r1', ++seq)) made.receive(piece)
   }
-  return { pane: made, posted, opened, feed }
+  return { pane: made, posted, opened, drops, feed }
 }
 
 const text = (row: Row) => (row.kind === 'folder' ? `${row.open ? '▾' : '▸'} ${labelOf(row)}` : labelOf(row))
@@ -351,7 +352,7 @@ describe('deleting a note', () => {
     made.confirm()
     made.confirm()
     made.confirm()
-    expect(posted.slice(before)).toEqual([{ type: 'delete', ask: expect.any(Number) as number, path: 'a.md' }])
+    expect(posted.slice(before)).toEqual([{ type: 'delete', ask: expect.any(Number) as number, question: 2, path: 'a.md' }])
     expect(made.mode).toEqual({ kind: 'none' })
   })
 
@@ -502,7 +503,7 @@ describe('what can go astray between the worker and the frame', () => {
     expect(posted.length).toBe(before)
     for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'new', 1)) made.receive(piece)
     made.submit()
-    expect(posted.slice(before)).toEqual([{ type: 'ready' }, { type: 'create', ask: expect.any(Number) as number, path: 'n' }])
+    expect(posted.slice(before)).toEqual([{ type: 'ready' }, { type: 'create', ask: expect.any(Number) as number, run: 'new', path: 'n' }])
   })
 
   it('sends one ask for Enter pressed twice in the name box while the first is out', () => {
@@ -577,6 +578,171 @@ describe('what can go astray between the worker and the frame', () => {
     made.typed('x\ufffdy/new')
     made.submit()
     expect(posted.at(-1)).toMatchObject({ type: 'create', path: `x${RLO}y/new` })
+  })
+})
+
+describe('a resync', () => {
+  const RELOADED = 'Your notes were reloaded or the folder changed'
+  const READING = 'The notes are being read again, try in a moment'
+  const resync = (made: Pane) => made.receive({ type: 'resync' })
+
+  it('drops the drag tokens, the selection and the folds asked, the keyboard kept on its row', () => {
+    const { pane: made, posted, drops, feed } = pane()
+    feed(['a/1.md', 'b.md'])
+    made.activate(at(made, '▸ a'))
+    made.select(at(made, 'b'))
+    resync(made)
+    expect([drops.count, made.selected, made.resting]).toEqual([1, null, at(made, 'b')])
+    made.activate(at(made, '▸ a'))
+    expect(posted.at(-1)).toEqual({ type: 'fold', path: 'a', open: true })
+  })
+
+  // A create the core took just before a pick made its note in the folder before
+  it('selects and opens no note of a create asked before it, and says it was saved', () => {
+    const { pane: made, posted, opened, feed } = pane()
+    feed(['a.md'])
+    made.creating()
+    made.typed('n')
+    made.pressed()
+    made.submit()
+    const { ask } = posted.at(-1) as { ask: number }
+    resync(made)
+    made.receive({ type: 'answer', ask, ok: true, path: 'n.md' })
+    expect([opened, made.selected, made.status]).toEqual([[], null, 'n.md was made'])
+  })
+
+  it('keeps the line of a box it closed when a delete asked before it answers', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['a.md', 'b.md'])
+    made.select(at(made, 'a'))
+    made.asking()
+    made.confirm()
+    const { ask } = posted.at(-1) as { ask: number }
+    made.select(at(made, 'b'))
+    made.renaming()
+    made.typed('long name')
+    resync(made)
+    made.receive({ type: 'answer', ask, ok: true, path: null })
+    expect(made.status).toBe(`${RELOADED}, so the rename of b.md closed. You typed long name`)
+  })
+
+  // A worker started again after a pick made while it was down sends no resync, only trees of a new run
+  it('is read from a new run\'s first tree too, which closes a question', () => {
+    const { pane: made, posted, drops } = pane()
+    for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'old', 1)) made.receive(piece)
+    made.select(at(made, 'a'))
+    made.asking()
+    for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'new', 1)) made.receive(piece)
+    const before = posted.length
+    made.confirm()
+    expect([made.mode, posted.length, drops.count]).toEqual([{ kind: 'none' }, before, 1])
+  })
+
+  // A tree over hetu's cap for one message comes in pieces, and the rows of the folder before show until the last
+  const BIG = ['todo.md', ...Array.from({ length: 5000 }, (_, i) => `big/${String(i).padStart(5, '0')}.md`)]
+  const bigTree = (run: string, seq = 1) => piecesOf(treeOf([BIG]), new Set(['big']), run, seq)
+
+  it.each(['after a resync', 'of a new run with no resync heard'])('asks nothing about an old row between the pieces of the tree %s', how => {
+    const { pane: made, posted, feed } = pane()
+    feed(['todo.md'])
+    if (how === 'after a resync') resync(made)
+    const pieces = bigTree('r2')
+    expect(pieces.length).toBeGreaterThan(2)
+    for (const piece of pieces.slice(0, -1)) {
+      made.receive(piece)
+      expect(rows(made)).toEqual(['todo'])
+      made.select(at(made, 'todo'))
+      for (const key of ['Delete', 'F2']) made.key(key)
+      made.creating()
+      expect([made.mode, made.status]).toEqual([{ kind: 'none' }, READING])
+    }
+    expect(posted.filter(({ type }) => type !== 'ready')).toEqual([])
+    made.receive(pieces.at(-1))
+    expect([rows(made).length, made.selected, made.resting, made.status]).toEqual([BIG.length + 1, null, 'note:todo.md', null])
+    made.select(at(made, 'todo'))
+    made.key('Delete')
+    expect(posted.at(-1)).toMatchObject({ type: 'question', run: 'r2', path: 'todo.md' })
+  })
+
+  it('goes on asking nothing when a piece of the new tree is lost, until a whole one comes', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['todo.md'])
+    resync(made)
+    for (const piece of bigTree('r2').filter((_, index) => index !== 1)) made.receive(piece)
+    made.select(at(made, 'todo'))
+    made.key('Delete')
+    expect([made.mode, posted.some(({ type }) => type === 'question')]).toEqual([{ kind: 'none' }, false])
+    for (const piece of bigTree('r2', 2)) made.receive(piece)
+    made.select(at(made, 'todo'))
+    made.key('Delete')
+    expect(made.mode).toEqual({ kind: 'confirm', path: 'todo.md' })
+  })
+
+  it('asks for the tree again on a press while it waits for it, once a second at most', () => {
+    vi.useFakeTimers()
+    try {
+      const { pane: made, posted, feed } = pane()
+      feed(['a.md'])
+      resync(made)
+      made.select(at(made, 'a'))
+      for (let i = 0; i < 5; i++) made.key('Delete')
+      expect(posted).toEqual([{ type: 'ready' }])
+      vi.advanceTimersByTime(1000)
+      made.key('Delete')
+      expect(posted).toEqual([{ type: 'ready' }, { type: 'ready' }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the name typed in a rename it closed until a box or a question opens', () => {
+    const { pane: made, feed } = pane()
+    feed(['a.md'])
+    made.select(at(made, 'a'))
+    made.renaming()
+    made.typed('long name')
+    resync(made)
+    const closed = `${RELOADED}, so the rename of a.md closed. You typed long name`
+    expect(made.status).toBe(closed)
+    made.creating()
+    expect(made.status).toBe(`${closed}. ${READING}`)
+    made.receive({ type: 'status', text: 'Listing refused: unavailable' })
+    made.creating()
+    expect(made.status).toBe(`${closed}. Listing refused: unavailable`)
+    made.receive({ type: 'status', text: null })
+    for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'r2', 1)) made.receive(piece)
+    expect(made.status).toBe(closed)
+    made.creating()
+    expect(made.status).toBeNull()
+  })
+
+  it('says of a question it closed only that its own note was not deleted, though a Yes before it did delete', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['a.md', 'b.md'])
+    made.select(at(made, 'a'))
+    made.asking()
+    made.confirm()
+    const { ask } = posted.at(-1) as { ask: number }
+    made.select(at(made, 'b'))
+    made.asking()
+    resync(made)
+    made.receive({ type: 'answer', ask, ok: true, path: null })
+    expect(made.status).toBe(`${RELOADED}, so b.md was not deleted`)
+  })
+
+  it('says of a rename asked before it that the note was moved, and nothing when the name was the same', () => {
+    for (const [typed, path, line] of [['done', 'done.md', '. You typed done. todo.md was moved to done.md'], ['todo', 'todo.md', '']] as const) {
+      const { pane: made, posted, feed } = pane()
+      feed(['todo.md'])
+      made.select(at(made, 'todo'))
+      made.renaming()
+      made.typed(typed)
+      made.submit()
+      const { ask } = posted.at(-1) as { ask: number }
+      resync(made)
+      made.receive({ type: 'answer', ask, ok: true, path })
+      expect(made.status).toBe(`${RELOADED}, so the rename of todo.md closed${line}`)
+    }
   })
 })
 

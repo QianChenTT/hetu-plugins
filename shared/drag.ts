@@ -7,16 +7,23 @@ const REST_MS = 100
 const TOKEN_MS = 25 * 60 * 1000
 
 // Drags on list of the notes pathOf finds under an event. again() asks anew for the notes given no token, as when the
-// rows changed, since what the plugin reads may have changed too
-export function dragNotes(view: FrameView, list: HTMLElement, pathOf: (event: Event) => string | undefined): { again(): void } {
+// rows changed, since what the plugin reads may have changed too. drop() forgets every token, as at a resync, since
+// hetu ends them all when another notes folder is picked, and asks anew for the row the pointer is on
+export function dragNotes(view: FrameView, list: HTMLElement, pathOf: (event: Event) => string | undefined): { again(): void, drop(): void } {
   // null is a note hetu gave none for, outside the plugin's read
   const tokens = new Map<string, { token: string | null, at: number }>()
   const asking = new Set<string>()
+  // How often the tokens were dropped, so one asked for before is not kept when it comes after
+  let drops = 0
+  // The note row the pointer is on
+  let under: string | undefined
   const token = (path: string) => {
     const held = tokens.get(path)
     if ((held !== undefined && (held.token === null || Date.now() - held.at < TOKEN_MS)) || asking.has(path)) return
     asking.add(path)
+    const asked = drops
     void view.dragToken(path).then(given => {
+      if (asked !== drops) return
       asking.delete(path)
       tokens.set(path, { token: given, at: Date.now() })
     })
@@ -27,8 +34,10 @@ export function dragNotes(view: FrameView, list: HTMLElement, pathOf: (event: Ev
   list.addEventListener('pointerover', event => {
     clearTimeout(resting)
     const path = pathOf(event)
+    under = path
     if (path !== undefined) resting = setTimeout(() => token(path), REST_MS)
   })
+  list.addEventListener('pointerleave', () => { under = undefined })
   list.addEventListener('pointerdown', event => {
     const path = pathOf(event)
     if (path !== undefined) token(path)
@@ -54,6 +63,12 @@ export function dragNotes(view: FrameView, list: HTMLElement, pathOf: (event: Ev
   return {
     again() {
       for (const [path, held] of tokens) if (held.token === null) tokens.delete(path)
+    },
+    drop() {
+      drops++
+      tokens.clear()
+      asking.clear()
+      if (under !== undefined) token(under)
     },
   }
 }
