@@ -357,7 +357,7 @@ describe('the arrows', () => {
 
 describe('the marked row', () => {
   it('has a background of its own and not the ring of a focused row, hovered too', async () => {
-    const { listOf, rows } = await started({ 'a.md': '', 'b.md': '' })
+    const { listOf, rows } = await started({ 'x/a.md': '', 'x/b.md': '' })
     await until(() => rows().length === 2)
     const [first, second] = listOf()!.rows as [UiNode, UiNode]
     const selected = { 'background-color': 'var(--hetu-color-selection)' }
@@ -366,6 +366,8 @@ describe('the marked row', () => {
     expect(first.hover).toEqual(selected)
     expect(second.style?.['background-color']).toBeUndefined()
     expect(second.hover).not.toEqual(selected)
+    const folderColor = (row: UiNode) => (row as { children: UiNode[] }).children[1]!.style?.color
+    expect([folderColor(first), folderColor(second)]).toEqual(['var(--hetu-color-fg)', 'var(--hetu-color-muted)'])
     expect([first.focus?.outline, second.focus?.outline]).toEqual([expect.any(String), expect.any(String)])
   })
 
@@ -451,6 +453,41 @@ describe('typing in a view left on screen', { timeout: 20_000 }, () => {
     await until(() => status() === null && rows().map(row => row.name).join() === 'new')
     await idle()
     expect(made.calls).toBe(3)
+  })
+
+  // The fake drawer's press opens the note and tells no click, which hetu does tell
+  it.each(['the name', 'the rest of the row'])('lists the notes again at the first input after a click on %s, once', async part => {
+    const { made, listing } = listings([])
+    const { fake, drawer, instance, listOf, rows, status, into } = await started({ 'a.md': '' }, listing)
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    // hetu tells a button's click always, a box's only when it asks
+    expect((listOf()!.rows[0] as { click?: boolean }).click).toBe(true)
+    drawer.emit({ topic: 'view.event', instance: instance(), node: part === 'the name' ? rows()[0]!.id : rows()[0]!.box, type: 'click' })
+    await fake.luoshu.write('new.md', '')
+    await idle()
+    expect(made.calls).toBe(1)
+    into('new')
+    await until(() => status() === null && rows().map(row => row.name).join() === 'new')
+    await idle()
+    into('ne')
+    await idle()
+    expect(made.calls).toBe(2)
+  })
+
+  it('counts STALE_MS from the end of a listing, however long it took', async () => {
+    const pass = clock()
+    const hold = held()
+    const { made, listing } = listings([hold.until])
+    const { rows, status, into } = await started({ 'a.md': '' }, listing)
+    await until(() => made.calls === 1)
+    pass(STALE_MS + 1)
+    hold.release()
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    into('a')
+    await idle()
+    expect(made.calls).toBe(1)
   })
 
   it('lists again at an input once the last listing ended more than STALE_MS ago', async () => {
