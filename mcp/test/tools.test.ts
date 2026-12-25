@@ -340,7 +340,7 @@ describe('request_access', () => {
 
   it('says granted when the agent holds it all already', async () => {
     expect(await tool(agentClient({}, { asked: 'granted' }), 'request_access', ask(['read']))).toEqual({
-      data: { access: 'granted', lasts: 'until hetu quits' },
+      data: { access: 'granted', lasts: 'until hetu quits or another notes folder is picked' },
     })
   })
 
