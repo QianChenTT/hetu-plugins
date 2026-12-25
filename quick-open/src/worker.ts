@@ -11,6 +11,9 @@ import { Ids, MAX_ROWS, MAX_TEXT, statusOf, viewOf } from './view.ts'
 // The arrows in the view, each moving the marked row by one
 const MOVES: Readonly<Record<string, { key: string, by: number }>> = { down: { key: 'ArrowDown', by: 1 }, up: { key: 'ArrowUp', by: -1 } }
 
+// How old the last listing may be before what is typed asks for a new one
+export const STALE_MS = 30_000
+
 // A throw that is no refusal is a bug here. It is logged, so no task left running ends unhandled
 function threw(err: unknown): void {
   console.error('quick-open: a task threw', err)
@@ -27,6 +30,14 @@ export class QuickOpen {
   // The listings asked for, and how many of them a finished one covers. One is owed while they differ
   private wanted = 0
   private covered = 0
+  // When the last listing ended, and whether Enter was pressed in the box since one was asked for. A view left on
+  // screen by an Enter or a click is told nothing at the next Ctrl+P, so what is typed there asks for a listing
+  private listedAt = 0
+  private submitted = false
+  // The ranked rows, kept while the text and the listing are the ones they were ranked for
+  private ranked: { paths: readonly string[], typed: string, rows: string[] } | null = null
+  // How many times the box was emptied, each with a new list, which is at its top
+  private emptied = 0
   // One listing at a time, however many ask while it runs
   private readonly refresher = new Refresher(() => this.list().catch(threw))
   // Views off screen again, told by view.hidden, and views the layout opened that were never on screen, which hetu
@@ -62,10 +73,15 @@ export class QuickOpen {
       void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.event', event => {
+      if (!this.instances.has(event.instance) || event.node !== 'filter') return
       // Enter in the box sends submit with the text too, which is no typing
-      if (!this.instances.has(event.instance) || event.node !== 'filter' || event.type !== 'input' || typeof event.value !== 'string') return
+      if (event.type === 'submit') this.submitted = true
+      if (event.type !== 'input' || typeof event.value !== 'string') return
       this.typed = event.value.slice(0, MAX_TEXT)
       this.marked = null
+      // Asked for after the text is taken, so every draw from here is for it. A listing owed or running is not asked for
+      // again for its age
+      if (this.submitted || (this.wanted === this.covered && Date.now() - this.listedAt > STALE_MS)) this.request()
       void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.command', event => {
@@ -76,6 +92,7 @@ export class QuickOpen {
   }
 
   private request(): void {
+    this.submitted = false
     this.wanted++
     this.refresher.request()
   }
@@ -103,6 +120,7 @@ export class QuickOpen {
   // The box and what was typed emptied, the mark back on the first row
   private empty(): void {
     const held = this.typed
+    this.emptied++
     this.typed = ''
     this.marked = null
     // hetu puts an input's text back only when the value drawn changes, so what it holds is drawn first
@@ -111,7 +129,11 @@ export class QuickOpen {
   }
 
   private matches(): string[] {
-    return rankPaths(this.listed.paths, this.typed, MAX_ROWS)
+    const { paths } = this.listed
+    if (this.ranked?.paths !== paths || this.ranked.typed !== this.typed) {
+      this.ranked = { paths, typed: this.typed, rows: rankPaths(paths, this.typed, MAX_ROWS) }
+    }
+    return this.ranked.rows
   }
 
   // The notes listed again while a view is open. The rows of the listing before stay until the new one is whole, and
@@ -135,15 +157,16 @@ export class QuickOpen {
     } finally {
       // Drawn after a throw too, so no view is left saying it is listing
       this.covered = upTo
+      this.listedAt = Date.now()
       await this.draw()
     }
   }
 
-  // box is the text the input is drawn with
-  private async draw(box = ''): Promise<void> {
+  // inputText is what the input is drawn with
+  private async draw(inputText = ''): Promise<void> {
     const matches = this.matches()
     const status = statusOf(this.typed, matches.length, this.listed.refused, this.wanted > this.covered)
-    const tree = viewOf({ matches, ids: this.ids, status, typed: this.typed, marked: this.marked, box })
+    const tree = viewOf({ matches, ids: this.ids, status, typed: this.typed, marked: this.marked, inputText, listId: `rows${this.emptied}` })
     for (const instance of this.instances) await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
   }
 }

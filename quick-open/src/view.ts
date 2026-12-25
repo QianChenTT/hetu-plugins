@@ -22,8 +22,10 @@ const NAME = { ...CUT, flex: '0 1 auto', border: '0', padding: '1px 2px', 'backg
 const FOLDER = { ...CUT, flex: '1 1 0', color: 'var(--hetu-color-muted)', 'font-size': '12px' }
 const HOVER = { 'background-color': 'var(--hetu-color-surface)' }
 const FOCUS = { outline: '2px solid var(--hetu-color-accent)', 'outline-offset': '-2px' }
-// The row Enter in the box opens wears the ring a focused row wears
-const MARKED = { ...ROW, ...FOCUS }
+// The row Enter in the box opens has the background of a chosen row, apart from the ring of a focused one, which Enter
+// opens instead. A resting pointer leaves it that background
+const SELECTED = { 'background-color': 'var(--hetu-color-selection)' }
+const MARKED = { ...ROW, ...SELECTED }
 // No row's id, so Enter opens nothing
 const NO_ROW = 'none'
 const STATUS = { padding: '4px 8px', color: 'var(--hetu-color-muted)', 'font-size': '12px' }
@@ -59,7 +61,9 @@ export type Look = {
   // The path the arrows marked, null for the first row, which one no longer drawn falls back to
   readonly marked: string | null
   // What the input is drawn with
-  readonly box: string
+  readonly inputText: string
+  // The list's node id, a new one when the list is to be at its top again
+  readonly listId: string
 }
 
 // The box and the button each carry the note, so a press anywhere on the row, or Enter or Space on the name, is the human
@@ -72,7 +76,7 @@ function rowOf(path: string, id: string, marked: boolean): UiNode {
   if (folder !== '') children.push({ id: `${id}-folder`, kind: 'text', text: shown(folder), style: { ...FOLDER } })
   // A cut through a character of two units leaves no half of it
   const tip = shown(path).slice(0, MAX_TIP).toWellFormed()
-  return { id, kind: 'box', tip, drag, style: { ...(marked ? MARKED : ROW) }, hover: { ...HOVER }, focus: { ...FOCUS }, children }
+  return { id, kind: 'box', tip, drag, style: { ...(marked ? MARKED : ROW) }, hover: { ...(marked ? SELECTED : HOVER) }, focus: { ...FOCUS }, children }
 }
 
 export function viewOf(look: Look): UiNode {
@@ -89,9 +93,9 @@ export function viewOf(look: Look): UiNode {
     children: [
       // Drawn with what was typed only to empty it afterwards, since hetu changes an input's text when the value drawn
       // changes. A draw answering a keystroke never is, so an older one can't put the input back
-      { id: 'filter', kind: 'input', value: look.box, placeholder: 'Note name', enter, style: { ...INPUT } },
+      { id: 'filter', kind: 'input', value: look.inputText, placeholder: 'Note name', enter, style: { ...INPUT } },
       ...(look.status === null ? [] : [{ id: 'status', kind: 'text', text: shown(look.status), style: { ...STATUS } } as UiNode]),
-      { id: 'rows', kind: 'list', rowHeight: ROW_HEIGHT, rows, style: { ...LIST } },
+      { id: look.listId, kind: 'list', rowHeight: ROW_HEIGHT, rows, style: { ...LIST } },
     ],
   }
 }
