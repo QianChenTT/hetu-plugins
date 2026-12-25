@@ -3,7 +3,7 @@ import {
   baseline, byPolicy, type Cause, type Clock, type Commit, changed, dropped, due, halves, type Held, MAX_COMMIT_PATHS, none, notesOf, outside,
   passing, type Pending, permanent, QUIET_MS, restored, resumed, sample, sentAgain, type Step, stop, TRIES, wake,
 } from './schedule.ts'
-import { FolderCheck, MARK } from './folderCheck.ts'
+import { type Folder, FolderCheck, MARK, type Outcome } from './folderCheck.ts'
 import { threw } from './threw.ts'
 
 // The keys the notes that wait and the reasons history left notes out are kept under in the plugin's storage
@@ -15,14 +15,15 @@ const BASELINED = 'baselined'
 const RETRY_MS = 1000
 const WAIT_MS = 60_000
 
-// Each commit's message, by why it was made
-export const MESSAGES: Record<Cause, string> = {
+// Each commit's message, by why it was made. reopened is the baseline's once the notes folder changed or may have
+export const MESSAGES: Record<Cause | 'reopened', string> = {
   quiet: 'Edited in hetu',
   outside: 'Changed outside hetu',
   stop: 'Edited in hetu, committed at stop',
   start: 'Edited in hetu, committed at start',
   dropped: 'Edited in hetu, committed after missed events',
   baseline: 'Kept as it was on disk when history first started',
+  reopened: 'Kept as it was on disk when this folder was opened again',
 }
 
 // Changes from outside hetu heard within this long of the first share a commit, so a pull or a sync that rewrites many
@@ -97,6 +98,8 @@ export class Committer {
   // Set from a drop of all this for another notes folder until the lists storage holds of the one before are emptied.
   // Nothing else is written before that
   private emptying = false
+  // Set once a note kept as on disk may have history from before, so its commit doesn't claim to be the first
+  private reopened = false
   private listening = false
   private outsideTimer: ReturnType<typeof setTimeout> | null = null
   private readonly watchers: (() => void)[] = []
@@ -109,6 +112,8 @@ export class Committer {
   // over what the last run kept. Each save reads it again first, and so does a retry QUIET_MS later while it stays unread
   private readPending = false
   private readParked = false
+  // The last answer to a read of the mark
+  private markAnswer: Outcome<unknown> = null
   private retry: (() => void) | null = null
   private cancel: (() => void) | null = null
   // The notes a batch of the baseline kept, those of earlier runs among them once the check of the folder passed
@@ -132,6 +137,8 @@ export class Committer {
   // The notes the baseline gave up since a commit of it last landed
   private givenUp = 0
   private baselineWait: (() => void) | null = null
+  // The listings begun, so only the last one counts
+  private listing = 0
   private stopping = false
   // Set once start has read what was kept. A stop before then has nothing to commit and leaves storage as it is
   private started = false
@@ -140,7 +147,9 @@ export class Committer {
     this.ctx = ctx
     this.clock = options.clock ?? realClock
     this.held = options.held ?? (() => false)
-    this.folder = new FolderCheck(ctx, this.clock, { save: () => this.save(), decided: (same, missed) => this.decided(same, missed) })
+    this.folder = new FolderCheck(ctx, this.clock, {
+      save: () => this.save(), readMark: () => this.askMark(), kept: () => this.keptNotes(), decided: (found, missed) => this.decided(found, missed),
+    })
   }
 
   // The notes that wait, in name order
@@ -186,6 +195,7 @@ export class Committer {
     const [mark, kept, parked] = await Promise.all([read(MARK, this.folder.known), read(PENDING, this.readPending), read(PARKED, this.readParked)])
     if (drops !== this.folder.drops || (this.stopping && !this.started)) return
     this.started = true
+    if (!this.folder.known) this.markAnswer = mark
     if (mark?.ok === true) this.folder.take(mark.value)
     else if (mark?.refused.code === 'tampered') this.folder.take(null)
     if (!this.folder.known) return
@@ -193,16 +203,32 @@ export class Committer {
     if (kept?.ok === true) this.takePending(kept.value)
   }
 
-  // In the same folder everything goes on and a resync commits what may have gone unheard. In another, or where history
-  // can't show it is the same, everything is dropped and the notes on disk get their first version as at a first start.
-  // So no edit is claimed that wasn't made there and no text is lost, only the word that a text was edited
-  private decided(same: boolean, missed: boolean): void {
-    if (!same) this.dropAll()
+  // Reads the mark through a save, as saves go one after another and each reads what was not read yet
+  private async askMark(): Promise<Outcome<unknown>> {
+    this.save()
+    await this.saving
+    return this.folder.known ? { ok: true, value: null } : this.markAnswer
+  }
+
+  // The notes kept, from storage until this run took them over
+  private async keptNotes(): Promise<Outcome<unknown>> {
+    if (this.lastBaselined !== null || this.folder.drops > 0) return { ok: true, value: [...this.baselined] }
+    const read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED })).catch(() => null)
+    return read?.ok === false && read.refused.code === 'tampered' ? { ok: true, value: null } : read
+  }
+
+  // In the same folder everything goes on and a resync commits what may have gone unheard. Where only the notes kept say
+  // it is the same, the notes on disk are listed again too, so another folder's get a version. In another folder, or
+  // where history will never find the mark, everything is dropped and the notes on disk are committed as at a first
+  // start. No edit is claimed that wasn't made there and each text on disk is kept. Lost are the word that a text was
+  // edited and a removal that waited, as the listing names only notes that are there
+  private decided(found: Folder, missed: boolean): void {
+    if (found === 'another') this.dropAll()
     else if (missed) this.commitMissed()
     const later = [...this.later.values()]
     this.later.clear()
     for (const event of later) this.heard(event)
-    if (same) this.nextBatch()
+    if (found === 'same') this.nextBatch()
     else if (this.listening) void this.startBaseline().catch(threw)
   }
 
@@ -211,6 +237,7 @@ export class Committer {
     this.folder.forget()
     this.readPending = this.readParked = true
     this.emptying = true
+    this.reopened = true
     this.pending = none
     this.parts = []
     this.givenUp = 0
@@ -233,32 +260,38 @@ export class Committer {
   // Every note on disk not kept yet is committed as it is, so a text from before hetu's first save is kept. One heard of
   // is left to its own commit. Listed after the subscription, so a change made meanwhile is heard. A kept list whose read
   // was refused is read again while the refusal may pass, else left for the next start, unless its file is broken, which
-  // reads as none. After everything was dropped for another folder the kept list is none too, and a run of this from
-  // before then ends
+  // reads as none. Once this run took the list over it is taken from here. A run of this ends when a later one starts and
+  // concludes nothing while the notes folder may be another
   private async startBaseline(): Promise<void> {
-    const { drops, resyncs } = this.folder
-    let value: unknown = null
-    if (drops === 0) {
+    const run = ++this.listing
+    this.baselineWait?.()
+    this.baselineWait = null
+    const { resyncs } = this.folder
+    const taken = this.lastBaselined !== null || this.folder.drops > 0
+    let value: unknown = [...this.baselined]
+    if (!taken) {
       let read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
       while (!read.ok && passing(read.refused)) {
-        if (drops !== this.folder.drops) return
+        if (run !== this.listing) return
         await this.pause(QUIET_MS)
         read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
       }
+      if (run !== this.listing) return
       if (!read.ok && read.refused.code !== 'tampered') return
-      if (read.ok) value = read.value
+      value = read.ok ? read.value : null
     }
-    const { notes, whole } = await this.listNotes(drops)
+    const { notes, whole } = await this.listNotes(run)
     const onDisk = new Set(notes)
     const kept = [...restored(value, 0).keys()]
     const still = kept.filter(path => onDisk.has(path))
     const same = await this.committed(sample(still))
-    if (this.stopping || drops !== this.folder.drops) return
+    if (this.folder.unsure) await this.folder.checking
+    if (this.stopping || run !== this.listing) return
     if (same && still.length > 0) this.folder.findIn(still, null, resyncs)
     // A kept note gone from disk starts over when it comes back, but for one a listing cut short did not reach
     if (same) for (const path of whole ? still : kept) this.baselined.add(path)
     for (const path of notes) if (!this.baselined.has(path) && !this.heardOf.has(path)) this.todo.add(path)
-    this.lastBaselined = JSON.stringify(value ?? [])
+    if (!taken || this.lastBaselined === null) this.lastBaselined = JSON.stringify(value ?? [])
     this.baselinedChanged = true
     this.save()
     this.nextBatch()
@@ -267,12 +300,12 @@ export class Committer {
   // Every page of the listing, a throttled one asked for again. A page throttled past its minute is asked for again every
   // QUIET_MS. Any other refusal that may pass starts the listing over as often, as the notes folder may have come up
   // meanwhile. A refusal that lasts ends it with what was listed
-  private async listNotes(drops: number): Promise<{ notes: string[], whole: boolean }> {
+  private async listNotes(run: number): Promise<{ notes: string[], whole: boolean }> {
     let paths: string[] = []
     let after: string | undefined
     for (let waited = 0; !this.stopping;) {
       const page = await this.ctx.try(this.ctx.luoshu.list(after === undefined ? {} : { after }))
-      if (drops !== this.folder.drops) break
+      if (run !== this.listing) break
       if (page.ok) {
         paths.push(...page.value.paths)
         if (page.value.next === null) return { notes: notesOf(paths), whole: true }
@@ -383,13 +416,23 @@ export class Committer {
     this.save()
   }
 
-  // The notes folder may be another one now, or changes of this one went unheard. The changes heard since an earlier
-  // resync still being checked are of a folder not known either, so they are held with the rest
+  // The notes folder may be another one now, or changes of this one went unheard. A change heard before the first resync
+  // is of the folder the check began in. One heard since an earlier resync still being checked is of a folder that may
+  // be neither the one before nor the one now, so it never counts as an edit. Its note goes back to the baseline, which
+  // keeps the text as it is on disk
   private resync(): void {
     for (const { path } of this.later.values()) {
-      this.heardOf.add(path!)
-      this.pending = changed(this.pending, path!, this.clock.now())
+      if (this.folder.missed) {
+        this.todo.add(path!)
+        this.fresh.delete(path!)
+        this.baselined.delete(path!)
+        this.baselinedChanged = this.reopened = true
+      } else {
+        this.heardOf.add(path!)
+        this.pending = changed(this.pending, path!, this.clock.now())
+      }
     }
+    if (this.later.size > 0) this.save()
     this.later.clear()
     this.folder.resync()
   }
@@ -488,7 +531,8 @@ export class Committer {
     if (this.folder.unsure) await this.folder.checking
     if (this.folder.unsure || !this.outstanding.has(commit)) return
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
-    const answer = this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
+    const message = MESSAGES[commit.cause === 'baseline' && this.reopened ? 'reopened' : commit.cause]
+    const answer = this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message })).catch(() => null)
     this.folder.sending(commit.paths, answer)
     const made = await answer
     if (this.folder.unsure) await this.folder.checking

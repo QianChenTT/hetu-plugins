@@ -1,15 +1,29 @@
 import type { PluginContext } from '@hetu/sdk'
 import { askFor, findMark, type Mark, markOf } from './mark.ts'
-import { type Clock, QUIET_MS, sentAgain, TRIES } from './schedule.ts'
+import { type Clock, passing, permanent, QUIET_MS, restored, sample, TRIES } from './schedule.ts'
 import { threw } from './threw.ts'
 
 // The key of the commit that tells which notes folder the kept lists are of
 export const MARK = 'mark'
 
-type Ctx = Pick<PluginContext, 'history' | 'storage' | 'try'>
+// What the check found: the folder all this is of by its mark, the same as far as the notes kept tell, or another
+export type Folder = 'same' | 'likely' | 'another'
+export type Outcome<T> = { readonly ok: true, readonly value: T } | { readonly ok: false, readonly refused: { readonly code: string, readonly reason?: string } } | null
 
-// What the check tells the committer. decided says whether the notes folder is the same and whether a resync came
-type Host = { save(): void, decided(same: boolean, missed: boolean): void }
+// No answer will come, and the check ended by a stop before one did
+const UNSAID = Symbol('unsaid')
+const STOPPED = Symbol('stopped')
+
+type Ctx = Pick<PluginContext, 'history' | 'luoshu' | 'storage' | 'try'>
+
+// The committer as the check needs it. readMark reads the mark and calls take, kept gives the list of notes kept as they
+// were on disk and decided is told what the check found and whether a resync came
+type Host = {
+  save(): void
+  readMark(): Promise<Outcome<unknown>>
+  kept(): Promise<Outcome<unknown>>
+  decided(folder: Folder, missed: boolean): void
+}
 
 // Finds out at a resync and at start whether the notes folder is still the one all the committer holds is of, by a
 // commit of that folder's own history kept as the mark
@@ -33,9 +47,11 @@ export class FolderCheck {
   private found: Promise<void> = Promise.resolve()
   // The commit in flight, done once it is answered and the mark is looked for in it
   private inFlight: Promise<void> = Promise.resolve()
+  // The notes of the last commit that landed while no mark was known
+  private landed: readonly string[] = []
   private wake: (() => void) | null = null
   // Whether a resync came since the last check was done
-  private missed = false
+  missed = false
   private stopping = false
 
   constructor(ctx: Ctx, clock: Clock, host: Host) {
@@ -69,24 +85,27 @@ export class FolderCheck {
     this.drops++
     this.mark = null
     this.known = true
+    this.landed = []
   }
 
   // A commit sent, its mark looked for once it is answered
   sending(paths: readonly string[], answer: Promise<{ ok: true, value: { commit: string | null } } | { ok: false } | null>): void {
     const { resyncs } = this
     this.inFlight = answer.then(made => {
-      if (made?.ok === true) this.findIn(paths, made.value.commit, resyncs)
+      if (made?.ok !== true) return
+      if (this.mark === null && made.value.commit !== null) this.landed = paths
+      this.findIn(paths, made.value.commit, resyncs)
     })
   }
 
-  // Looks for the mark in a commit just answered, or in the log of these notes with null. What the log says after a
-  // resync may be of another folder than what is held here, so it counts only when none came since
+  // Looks for the mark in a commit just answered, or in the log of these notes with null. Once a resync came either may
+  // be of another folder than what is held here, so it counts only when none came since resyncs was taken
   findIn(paths: readonly string[], commit: string | null, resyncs: number): void {
     if (this.mark !== null || !this.known || this.finding) return
     this.finding = true
     const { drops } = this
     this.found = findMark(this.ctx, paths, commit).then(mark => {
-      if (mark === null || drops !== this.drops || (commit === null && resyncs !== this.resyncs)) return
+      if (mark === null || drops !== this.drops || resyncs !== this.resyncs) return
       this.mark = mark
       this.host.save()
     }).catch(threw).finally(() => { this.finding = false })
@@ -118,36 +137,96 @@ export class FolderCheck {
 
   // Stays unsure when it stops before history could say, which leaves the lists and the mark to the next start
   private async decide(): Promise<void> {
-    let same: boolean | null
+    let folder: Folder | null
     let asked: number
     do {
       asked = this.resyncs
-      same = await this.sameFolder()
-    } while (same !== null && asked !== this.resyncs)
-    if (same === null) return
+      folder = await this.judge()
+    } while (folder !== null && asked !== this.resyncs)
+    if (folder === null) return
     this.unsure = false
     const { missed } = this
     this.missed = false
-    this.host.decided(same, missed)
+    this.host.decided(folder, missed)
   }
 
-  // With no mark yet the commit in flight may still give one. A refusal that says hetu is busy or not up is asked past
-  // however long it lasts, a timeout or an error TRIES times. null when it stops first
-  private async sameFolder(): Promise<boolean | null> {
+  // By the mark, read first when it wasn't yet, and with none by the notes kept. A mark history no longer finds is asked
+  // for once more, as one failed git run answers the same. null when it stops first
+  private async judge(): Promise<Folder | null> {
+    if (!this.known && await this.asked(() => this.host.readMark()) === STOPPED) return null
     if (this.mark === null) {
       await this.inFlight
       await this.found
     }
     const { mark } = this
-    if (mark === null) return false
-    for (let tries = 0; ;) {
+    if (mark === null) return this.byNotes()
+    const ask = async (): Promise<Outcome<'held' | 'gone'>> => {
       const answer = await askFor(this.ctx, mark)
-      if (answer === 'held') return true
-      if (answer === 'gone') return false
-      if (answer === null || !sentAgain(answer)) tries++
-      if (tries >= TRIES) return false
+      if (answer === null) return null
+      return typeof answer === 'string' ? { ok: true, value: answer } : { ok: false, refused: answer }
+    }
+    let answer = await this.asked(ask)
+    if (answer === 'gone') answer = await this.asked(ask)
+    if (answer === STOPPED) return null
+    return answer === 'held' ? 'same' : 'another'
+  }
+
+  // With no mark, as an older version left the lists, by a sample of the notes kept: each has a commit in the folder it
+  // was kept in. Another folder lacks one for a note it holds, or for all of them. Where every one has a commit, or
+  // nothing was kept, the folder is taken as the same, since dropping the lists would lose what waits in one that is.
+  // So a folder that holds the same names and was kept before passes for it
+  // The notes of the last commit that landed go apart. It may have landed in the folder before a resync or the one after,
+  // so a commit of them says nothing and only their having none does
+  private async byNotes(): Promise<Folder | null> {
+    const { landed } = this
+    if (landed.length > 0) {
+      const lacking = await this.lacking(landed)
+      if (lacking === null) return null
+      if (lacking.length === landed.length) return 'another'
+    }
+    const stored = await this.asked(() => this.host.kept())
+    if (stored === STOPPED) return null
+    const kept = stored === UNSAID ? [] : [...restored(stored, 0).keys()]
+    const asked = sample(kept.filter(path => !landed.includes(path)))
+    const lacking = await this.lacking(asked)
+    if (lacking === null) return null
+    if (lacking.length > 0 && lacking.length === asked.length) return 'another'
+    for (const path of lacking) {
+      const there = await this.asked(async (): Promise<Outcome<boolean>> => {
+        const read = await this.ctx.try(this.ctx.luoshu.read({ path })).catch(() => null)
+        return read?.ok === true || read?.refused.code === 'not-found' ? { ok: true, value: read.ok } : read
+      })
+      if (there === STOPPED) return null
+      if (there === true) return 'another'
+    }
+    return 'likely'
+  }
+
+  // Those of the notes history has no commit of. An empty answer is asked for once more, as one failed git run gives it
+  // too, and a refusal says nothing of a note
+  private async lacking(paths: readonly string[]): Promise<string[] | null> {
+    const none: string[] = []
+    for (const path of paths) {
+      const ask = () => this.ctx.try(this.ctx.history.log({ path, limit: 1 })).catch(() => null)
+      let log = await this.asked(ask)
+      if (log !== STOPPED && log !== UNSAID && log.commits.length === 0) log = await this.asked(ask)
+      if (log === STOPPED) return null
+      if (log !== UNSAID && log.commits.length === 0) none.push(path)
+    }
+    return none
+  }
+
+  // The answer to a call. A refusal that says hetu is busy or not up is asked past however long it lasts, a timeout too,
+  // any other or an error TRIES times. UNSAID after that or at a refusal that lasts, STOPPED when it stops first
+  private async asked<T>(call: () => Promise<Outcome<T>>): Promise<T | typeof UNSAID | typeof STOPPED> {
+    for (let tries = 0; ;) {
+      const answer = await call()
+      if (answer?.ok === true) return answer.value
+      if (answer !== null && permanent(answer.refused)) return UNSAID
+      if (answer === null || !passing(answer.refused)) tries++
+      if (tries >= TRIES) return UNSAID
       if (!this.stopping) await this.untilAsked()
-      if (this.stopping) return null
+      if (this.stopping) return STOPPED
     }
   }
 
