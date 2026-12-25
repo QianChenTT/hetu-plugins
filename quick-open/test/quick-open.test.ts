@@ -161,7 +161,7 @@ describe('the view', () => {
   })
 
   it('filters the rows as the human types, keeping a row\'s node ids with its note', async () => {
-    const { drawer, instance, rows, type } = await started({ 'x/alpha.md': '', 'x/beta.md': '', 'x/gamma.md': '' })
+    const { drawer, instance, rows, type, status } = await started({ 'x/alpha.md': '', 'x/beta.md': '', 'x/gamma.md': '' })
     await until(() => rows().length === 3)
     // The input is never drawn with what was typed, so a late draw can't put it back
     const filter = () => nodes(drawer.tree(instance())).find(node => node.id === 'filter') as { value?: string }
@@ -172,8 +172,18 @@ describe('the view', () => {
     expect(rows()[0]).toEqual(before)
     expect(filter().value).toBe('')
     type('zz')
-    await until(() => rows().length === 0)
-    expect(nodes(drawer.tree(instance())).find(node => node.id === 'status')).toMatchObject({ text: 'No note name matches' })
+    await until(() => rows().length === 0 && status() === 'No note name matches')
+  })
+
+  // Another plugin's rows and a dark theme would show the browser's own font, white box and second ring
+  it('draws the box and the names in the page\'s font and colors, the ring on the row alone', async () => {
+    const { drawer, instance, rows, listOf } = await started({ 'a.md': '' })
+    await until(() => rows().length === 1)
+    const own = { 'font-family': 'var(--hetu-font-ui)', 'font-size': '13px', color: 'var(--hetu-color-fg)' }
+    expect(nodes(drawer.tree(instance())).find(node => node.id === 'filter')).toMatchObject({ style: { ...own, 'background-color': 'var(--hetu-color-bg)' } })
+    const row = listOf()!.rows[0] as { focus?: object, children: UiNode[] }
+    expect(row.children[0]).toMatchObject({ style: { ...own, outline: 'none' } })
+    expect(row.focus).toMatchObject({ outline: '2px solid var(--hetu-color-accent)' })
   })
 
   it('draws the marks that reorder a name or a folder as U+FFFD, the payload keeping the path', async () => {
@@ -440,7 +450,7 @@ describe('typing in a view left on screen', { timeout: 20_000 }, () => {
     await until(() => made.calls === 2 && status() === null)
     await idle()
     expect(enter()).not.toBeNull()
-    await fake.luoshu.write('new.md', '')
+    await fake.luoshu.write('anew.md', '')
     await idle()
     expect(made.calls).toBe(2)
     drawer.shortcut('Mod-p')
@@ -448,9 +458,10 @@ describe('typing in a view left on screen', { timeout: 20_000 }, () => {
     await until(() => made.calls === 3)
     // The old rows stay up meanwhile
     expect(rows().map(row => row.name)).toEqual(['a'])
-    into('new')
+    // Added to, not typed anew, which would ask once more
+    for (const text of ['an', 'ane']) into(text)
     hold.release()
-    await until(() => status() === null && rows().map(row => row.name).join() === 'new')
+    await until(() => status() === null && rows().map(row => row.name).join() === 'anew')
     await idle()
     expect(made.calls).toBe(3)
   })
@@ -473,6 +484,32 @@ describe('typing in a view left on screen', { timeout: 20_000 }, () => {
     into('ne')
     await idle()
     expect(made.calls).toBe(2)
+  })
+
+  // A search that opened nothing, a note made elsewhere, then Ctrl+P on the view still on screen
+  it.each([
+    ['one letter of it', 'old', 'o'], ['another letter', 'o', 'n'], ['another text', 'old', 'new'],
+  ])('lists the notes again when the text is typed anew as %s', async (_, before, now) => {
+    const { made, listing } = listings([])
+    const { rows, status, into } = await started({ 'a.md': '' }, listing)
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    into(before)
+    await idle()
+    expect(made.calls).toBe(1)
+    into(now)
+    await idle()
+    expect(made.calls).toBe(2)
+  })
+
+  it('lists nothing again for a character typed or deleted at the start, in the middle or at the end, or the text emptied', async () => {
+    const { made, listing } = listings([])
+    const { rows, status, into } = await started({ 'a.md': '' }, listing)
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    for (const text of ['m', 'me', 'met', 'meet', 'ameet', 'meet', 'met', 'me', 'm', '', 'n', '']) into(text)
+    await idle()
+    expect(made.calls).toBe(1)
   })
 
   it('counts STALE_MS from the end of a listing, however long it took', async () => {
@@ -763,6 +800,10 @@ describe('ranking', () => {
   it('leaves .md out of a note\'s name, keeping it in the path', () => {
     expect(found(['a.md', 'b/md.md', 'c.png'], 'md')).toEqual(['b/md.md', 'a.md'])
     expect(found(['x/plan.md', 'plan.mdx'], 'plan.md')).toEqual(['plan.mdx', 'x/plan.md'])
+  })
+
+  it('takes no letter of .md for one of a text whose letters are in order in the path', () => {
+    expect(found(['b/old.md', 'b/ol.md', 'bold/x.md'], 'bod')).toEqual(['bold/x.md', 'b/old.md'])
   })
 
   it('keeps name order for an empty query, at most max', () => {

@@ -13,12 +13,15 @@ const ROW_HEIGHT = 28
 const MAX_TIP = 200
 
 const ROOT = { display: 'flex', 'flex-direction': 'column', height: '100%', padding: '8px 4px', 'box-sizing': 'border-box' }
-const INPUT = { padding: '2px 6px', margin: '0 4px', border: '1px solid var(--hetu-color-border)', 'border-radius': 'var(--hetu-radius)' }
+// The page's own text, which a button and an input don't take from around them
+const TEXT = { 'font-family': 'var(--hetu-font-ui)', 'font-size': '13px', color: 'var(--hetu-color-fg)' }
+const INPUT = { ...TEXT, 'background-color': 'var(--hetu-color-bg)', padding: '2px 6px', margin: '0 4px', border: '1px solid var(--hetu-color-border)', 'border-radius': 'var(--hetu-radius)' }
 const LIST = { flex: '1 1 0', 'min-height': '0' }
 // A row is a box of the name and, in grey, the folder. The name takes its width first and the folder what is left
 const ROW = { display: 'flex', 'align-items': 'center', gap: '6px', padding: '0 4px', overflow: 'hidden', 'border-radius': 'var(--hetu-radius)', 'white-space': 'nowrap', cursor: 'pointer' }
 const CUT = { 'min-width': '0', overflow: 'hidden', 'text-overflow': 'ellipsis' }
-const NAME = { ...CUT, flex: '0 1 auto', border: '0', padding: '1px 2px', 'background-color': 'transparent', color: 'var(--hetu-color-fg)', cursor: 'pointer' }
+// The ring is the row's, so the name draws none
+const NAME = { ...CUT, ...TEXT, flex: '0 1 auto', border: '0', padding: '1px 2px', 'background-color': 'transparent', cursor: 'pointer', outline: 'none' }
 const FOLDER = { ...CUT, flex: '1 1 0', color: 'var(--hetu-color-muted)', 'font-size': '12px' }
 const HOVER = { 'background-color': 'var(--hetu-color-surface)' }
 const FOCUS = { outline: '2px solid var(--hetu-color-accent)', 'outline-offset': '-2px' }

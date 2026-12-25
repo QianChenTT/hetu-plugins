@@ -14,6 +14,14 @@ const MOVES: Readonly<Record<string, { key: string, by: number }>> = { down: { k
 // How old the last listing may be before what is typed asks for a new one
 export const STALE_MS = 30_000
 
+// Whether text was typed in place of the text before it, as after a Ctrl+P on a view still on screen: hetu selects the
+// text then and tells the view nothing. Read from the texts alone, more than one character gone at once or another first
+// character, so a word deleted counts too. A character typed or deleted anywhere does not
+function typedAnew(before: string, now: string): boolean {
+  if (now === '') return false
+  return before.length - now.length > 1 || (now[0] !== before[0] && !now.endsWith(before) && !before.endsWith(now))
+}
+
 // A throw that is no refusal is a bug here. It is logged, so no task left running ends unhandled
 function threw(err: unknown): void {
   console.error('quick-open: a task threw', err)
@@ -77,11 +85,12 @@ export class QuickOpen {
       // A click is a row's. Enter in the box sends submit with the text too, which is no typing
       if (event.type === 'click' || event.type === 'submit') this.relistOnInput = true
       if (event.node !== 'filter' || event.type !== 'input' || typeof event.value !== 'string') return
+      const before = this.typed
       this.typed = event.value.slice(0, MAX_TEXT)
       this.marked = null
       // Asked for after the text is taken, so every draw from here is for it. A listing owed or running is not asked for
       // again for its age
-      if (this.relistOnInput || (this.wanted === this.covered && Date.now() - this.listedAt > STALE_MS)) this.request()
+      if (this.relistOnInput || typedAnew(before, this.typed) || (this.wanted === this.covered && Date.now() - this.listedAt > STALE_MS)) this.request()
       void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.command', event => {

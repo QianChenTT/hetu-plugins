@@ -116,6 +116,7 @@ class Note {
       path: 'notes/a.md',
       versions,
       text: () => this.text,
+      composing: () => false,
       selection: () => this.state.selection.ranges.map(({ anchor, head }) => ({ anchor, head })),
       apply: (changes, _plugin, selection) => this.apply(this.state.update({
         changes, ...selection === undefined ? {} : { selection, effects: placeCaret.of(selection.head) },
