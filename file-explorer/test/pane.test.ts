@@ -644,6 +644,117 @@ describe('a note just made', () => {
   })
 })
 
+// A create's answer comes as late as its write takes, and the human works on in the rows meanwhile
+describe('a row chosen while a new note or a new name is written', () => {
+  function asked(kind: 'create' | 'rename' = 'create', typed = 'n') {
+    const of = pane()
+    of.feed(['a.md', 'b.md', 'p/x.md'])
+    of.pane.select(at(of.pane, 'a'))
+    if (kind === 'create') of.pane.creating()
+    else of.pane.renaming()
+    of.pane.typed(typed)
+    of.pane.pressed()
+    of.pane.submit()
+    const { ask } = of.posted.at(-1) as { ask: number }
+    const answer = (path = `${typed}.md`) => of.pane.receive({ type: 'answer', ask, ok: true, path })
+    return { ...of, answer }
+  }
+  const after = ['a.md', 'b.md', 'n.md', 'p/x.md']
+
+  it.each(['before', 'after'])('stays selected when the tree with the new note comes %s the answer', when => {
+    const { pane: made, feed, answer } = asked()
+    made.activate(at(made, 'b'))
+    if (when === 'before') feed(after)
+    answer()
+    expect(made.selected).toBe('note:b.md')
+    feed(after)
+    expect(made.selected).toBe('note:b.md')
+  })
+
+  it('stays selected when it is the row that was selected already', () => {
+    const { pane: made, feed, answer } = asked()
+    made.activate(at(made, 'a'))
+    answer()
+    feed(after)
+    expect(made.selected).toBe('note:a.md')
+  })
+
+  it('stays selected when chosen between the answer and the tree with the new note', () => {
+    const { pane: made, feed, answer } = asked()
+    answer()
+    made.activate(at(made, 'b'))
+    feed(after)
+    expect(made.selected).toBe('note:b.md')
+  })
+
+  it('opens no folder toward the new note', () => {
+    const { pane: made, posted, feed, answer } = asked('create', 'p/n')
+    made.activate(at(made, 'b'))
+    const before = posted.length
+    answer()
+    feed(['a.md', 'b.md', 'p/n.md', 'p/x.md'])
+    expect(posted.slice(before)).toEqual([])
+    expect(made.selected).toBe('note:b.md')
+  })
+
+  it('stays selected when the box was closed and a delete or a rename begun on the row already selected', () => {
+    for (const begin of [(of: Pane) => of.asking(), (of: Pane) => of.renaming()]) {
+      const { pane: made, feed, answer } = asked()
+      made.cancel()
+      begin(made)
+      answer()
+      feed(after)
+      expect(made.selected).toBe('note:a.md')
+    }
+  })
+
+  it('leaves no row selected when the chosen note was then deleted', () => {
+    const { pane: made, feed, answer } = asked()
+    made.cancel()
+    made.select(at(made, 'b'))
+    made.asking()
+    made.confirm()
+    answer()
+    feed(['a.md', 'n.md', 'p/x.md'])
+    expect(made.selected).toBeNull()
+  })
+
+  it('gives way to the new note chosen before the ask, or before Enter pressed again in the box', () => {
+    const first = pane()
+    first.feed(['a.md', 'b.md'])
+    first.pane.creating()
+    first.pane.typed('n')
+    first.pane.select(at(first.pane, 'b'))
+    first.pane.submit()
+    first.pane.receive({ type: 'answer', ask: (first.posted.at(-1) as { ask: number }).ask, ok: true, path: 'n.md' })
+    expect(first.pane.selected).toBe('note:n.md')
+    const again = asked()
+    again.pane.activate(at(again.pane, 'b'))
+    again.pane.pressed()
+    again.pane.submit()
+    again.answer()
+    expect(again.pane.selected).toBe('note:n.md')
+    expect(again.opened).toEqual(['b.md', 'n.md'])
+  })
+
+  it.each(['before', 'after'])('stays selected over a renamed note too, its tree %s the answer', when => {
+    const { pane: made, feed, answer } = asked('rename', 'z')
+    made.activate(at(made, 'b'))
+    if (when === 'before') feed(['b.md', 'p/x.md', 'z.md'])
+    answer()
+    feed(['b.md', 'p/x.md', 'z.md'])
+    expect(made.selected).toBe('note:b.md')
+  })
+
+  it('follows the renamed note to its new name when that note is the one chosen', () => {
+    const { pane: made, feed, answer } = asked('rename', 'z')
+    made.activate(at(made, 'a'))
+    feed(['b.md', 'p/x.md', 'z.md'])
+    answer()
+    expect(made.selected).toBe('note:z.md')
+  })
+})
+
 describe("the frame's page", () => {
   const page = readFileSync(path.join(import.meta.dirname, '..', 'src', 'frame', 'files.html'), 'utf8')
   const at = (id: string) => page.indexOf(`id="${id}"`)
