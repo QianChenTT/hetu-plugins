@@ -220,12 +220,16 @@ export function emptied(before: EditorState, changes: ChangeSet): ChangeSet | nu
     },
   })
   // One parse for all the ranges, as one for each starts the parser again at each. One walk over the ranges a tree
-  // holds, into the nodes a range touches alone. When the parse doesn't reach the last, those it reached are still read
+  // holds, into the nodes a range touches alone. When the parse doesn't reach the last, the first range not known to be
+  // reached asks once more, which takes up what was parsed meanwhile, and those reached are still read
   const last = changed.at(-1)?.to ?? 0
   const whole = ensureSyntaxTree(before, last, Math.min(PARSE_MS * changed.length, MAX_PARSE_MS))
+  let asked = false
   let held: { tree: Tree, from: number, to: number } | null = null
   for (const { from, to } of changed) {
-    const tree = whole ?? (syntaxTreeAvailable(before, to) ? treeOf(before, to) : syntaxTree(before))
+    const reached = syntaxTreeAvailable(before, to)
+    const tree = whole ?? (reached || !asked ? treeOf(before, to) : syntaxTree(before))
+    asked ||= !reached
     if (held !== null && held.tree === tree) held.to = to
     else {
       if (held !== null) walk(held.tree, held.from, held.to)
