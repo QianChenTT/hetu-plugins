@@ -76,7 +76,7 @@ function plugin() {
   const clock = new TestClock()
   const made = {
     committer: null as Committer | null, clock, bend: {} as Bend, sent: [] as { message: string, paths: string[] }[],
-    writes: [] as { key: string, value: unknown }[], refuseWrite: (_key: string) => false, resync: () => {},
+    writes: [] as { key: string, value: unknown }[], refuseWrite: (_key: string) => false, refuseRead: (_key: string): string | null => null, resync: () => {},
   }
   const spec = definePlugin({
     start: ctx => {
@@ -106,9 +106,14 @@ function plugin() {
         await ctx.storage.set(args)
         made.writes.push({ key: args.key, value: args.value })
       }
+      const get: PluginContext['storage']['get'] = async args => {
+        const code = made.refuseRead(args.key)
+        if (code !== null) throw new Refused(code as 'policy-down', 'storage.get')
+        return ctx.storage.get(args)
+      }
       const used = {
         ...ctx, history: { ...ctx.history, commit, read, log }, luoshu: { ...ctx.luoshu, list }, events: { ...ctx.events, on },
-        storage: { ...ctx.storage, set },
+        storage: { ...ctx.storage, get, set },
       }
       made.committer = new Committer(used as PluginContext, { clock })
       return made.committer.start()
@@ -143,6 +148,22 @@ async function onWork() {
   return { fake, pick, made }
 }
 
+// What a run before this one left in storage
+async function keep(fake: FakeCore, values: Record<string, unknown>): Promise<void> {
+  await fake.start(definePlugin({
+    start: async ctx => { for (const [key, value] of Object.entries(values)) await ctx.storage.set({ key, value: (value ?? null) as null }) },
+  }))
+  await fake.stop()
+}
+
+// A commit of each of these notes that no run of this test made
+async function committedBefore(fake: FakeCore, notes: readonly string[]): Promise<void> {
+  const reply = await fake.call('history.commit', { paths: [...notes], message: 'before' }, { grants: [{ type: 'history', access: 'commit', paths: ['**'] }] })
+  expect(reply.ok).toBe(true)
+}
+
+const refuse = (code: string) => async () => { throw new Refused(code as 'policy-down', 'history') }
+
 async function heard(made: { committer: Committer | null }, note: string): Promise<void> {
   await until(() => made.committer!.waiting().includes(note))
 }
@@ -161,9 +182,9 @@ describe('a resync in another notes folder', () => {
     pick('school', SCHOOL)
     made.resync()
     await until(async () => (await log(fake, 'todo.md')).length === 1)
-    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.baseline])
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.reopened])
     await settled(fake, Object.keys(SCHOOL))
-    expect(await messages(fake, 'b.md')).toEqual([MESSAGES.baseline])
+    expect(await messages(fake, 'b.md')).toEqual([MESSAGES.reopened])
     expect(made.sent.some(sent => sent.message === MESSAGES.dropped)).toBe(false)
   })
 
@@ -182,7 +203,7 @@ describe('a resync in another notes folder', () => {
     expect(made.committer!.parked('only-work.md')).toBeNull()
     made.clock.advance(QUIET_MS)
     await tick(50)
-    expect(await messages(fake, 'a.md')).toEqual([MESSAGES.baseline])
+    expect(await messages(fake, 'a.md')).toEqual([MESSAGES.reopened])
     expect(stored(fake, 'pending')).toEqual([])
     expect(stored(fake, 'parked')).toEqual([])
   })
@@ -209,7 +230,7 @@ describe('a resync in another notes folder', () => {
     expect(made.committer!.waiting()).toEqual([])
     made.clock.advance(QUIET_MS)
     await tick(50)
-    for (const note of ['a.md', 'todo.md']) expect(await messages(fake, note)).toEqual([MESSAGES.baseline])
+    for (const note of ['a.md', 'todo.md']) expect(await messages(fake, note)).toEqual([MESSAGES.reopened])
   })
 
   // Both folders hold the same names and each has a commit of every one, so only the folder's own commit tells them apart
@@ -223,7 +244,7 @@ describe('a resync in another notes folder', () => {
     made.resync()
     await until(async () => (await log(fake, 'todo.md')).length === 2)
     await tick(50)
-    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.baseline, MESSAGES.baseline])
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.reopened, MESSAGES.baseline])
     expect(await messages(fake, 'a.md')).toEqual([MESSAGES.baseline])
     expect(made.sent.some(sent => sent.message === MESSAGES.dropped)).toBe(false)
   })
@@ -245,7 +266,7 @@ describe('a resync in another notes folder', () => {
     made.bend = {}
     answer.open()
     await settled(fake, Object.keys(SCHOOL))
-    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.baseline])
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.reopened])
   })
 })
 
@@ -299,7 +320,7 @@ describe('an answer from the folder before', () => {
     made.resync()
     logged.open()
     await until(async () => (await log(fake, 'todo.md')).length === 2)
-    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.baseline, 'before'])
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.reopened, 'before'])
   })
 })
 
@@ -336,18 +357,30 @@ describe('a resync in the same notes folder', () => {
 
 describe('where history can\'t show the folder is the same', () => {
   // Nothing landed yet, so there is no commit to know the folder by
-  it('keeps the text as a first version and claims no edit when nothing was ever committed', async () => {
+  it('commits an edit that waited as an edit missed when nothing was ever committed', async () => {
     const { fake } = folders({})
     const { spec, made } = plugin()
     await fake.start(spec)
     await fake.luoshu.write('todo.md', 'typed')
     await heard(made, 'todo.md')
     made.resync()
-    await settled(fake, ['todo.md'])
-    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.baseline])
+    await until(async () => (await log(fake, 'todo.md')).length === 1)
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.dropped])
   })
 
-  it.each([['not-granted', 0], ['timeout', 2]] as const)('does the same when it is refused %s, after %d more tries', async (code, more) => {
+  it('gives another folder\'s notes a version when the one before was empty', async () => {
+    const { fake, pick } = folders({})
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await until(() => stored(fake, 'mark') === null || stored(fake, 'mark') === undefined)
+    await tick(50)
+    pick('school', SCHOOL)
+    made.resync()
+    await settled(fake, Object.keys(SCHOOL))
+    expect(made.sent.flatMap(sent => sent.paths)).toEqual(Object.keys(SCHOOL))
+  })
+
+  it.each([['not-granted', 0], ['failed', 2]] as const)('claims no edit when it is refused %s, after %d more tries', async (code, more) => {
     const { fake, made } = await onWork()
     await fake.luoshu.write('a.md', 'typed')
     await heard(made, 'a.md')
@@ -364,7 +397,180 @@ describe('where history can\'t show the folder is the same', () => {
       made.clock.advance(QUIET_MS)
     }
     await until(async () => (await log(fake, 'a.md')).length === 2)
-    expect((await messages(fake, 'a.md'))[0]).toBe(MESSAGES.baseline)
+    expect((await messages(fake, 'a.md'))[0]).toBe(MESSAGES.reopened)
+  })
+
+  it('asks again however often it times out, as a timeout says nothing of the folder', async () => {
+    const { fake, made } = await onWork()
+    await fake.luoshu.write('a.md', 'typed')
+    await heard(made, 'a.md')
+    made.bend.read = refuse('timeout')
+    made.resync()
+    for (let round = 0; round < 5; round++) {
+      await tick(20)
+      made.clock.advance(QUIET_MS)
+    }
+    await tick(50)
+    expect(await log(fake, 'a.md')).toHaveLength(1)
+    made.bend = {}
+    made.clock.advance(QUIET_MS)
+    await until(async () => (await log(fake, 'a.md')).length === 2)
+    // Its 30 s passed meanwhile
+    expect((await messages(fake, 'a.md'))[0]).toBe(MESSAGES.quiet)
+  })
+
+  it('asks once more when history does not find the folder\'s commit, as one failed git run answers the same', async () => {
+    const { fake, made } = await onWork()
+    await fake.luoshu.write('a.md', 'typed')
+    await heard(made, 'a.md')
+    let reads = 0
+    made.bend.read = async real => {
+      if (++reads === 1) throw new Refused('not-found', 'history.read')
+      return real()
+    }
+    made.resync()
+    await until(async () => (await log(fake, 'a.md')).length === 2)
+    expect((await messages(fake, 'a.md'))[0]).toBe(MESSAGES.dropped)
+  })
+})
+
+describe('lists with no mark, as a version before it left them', () => {
+  const NAMES = Object.keys(WORK)
+
+  // An edit of todo.md and a removal of gone.md wait, and every call but storage is refused as hetu refuses it with no gate
+  async function upgraded() {
+    const { fake, pick } = folders({ ...WORK, 'gone.md': 'work gone' })
+    await committedBefore(fake, [...NAMES, 'gone.md'])
+    await fake.luoshu.write('todo.md', 'typed')
+    await fake.luoshu.remove('gone.md')
+    await keep(fake, { baselined: [...NAMES, 'gone.md'], pending: ['gone.md', 'todo.md'] })
+    const { spec, made } = plugin()
+    made.bend = { commit: refuse('policy-down'), read: refuse('policy-down'), log: refuse('policy-down'), list: refuse('policy-down') }
+    await fake.start(spec)
+    await until(() => made.sent.length === 1 && made.committer!.waiting().length === 2)
+    return { fake, pick, made }
+  }
+
+  it('lose no edit or removal that waited to a gate down at start', async () => {
+    const { fake, made } = await upgraded()
+    made.resync()
+    await tick(30)
+    made.bend = {}
+    made.clock.advance(QUIET_MS)
+    await until(async () => (await log(fake, 'todo.md')).length === 2)
+    await until(async () => (await log(fake, 'gone.md')).length === 2)
+    for (const note of ['todo.md', 'gone.md']) expect((await messages(fake, note))[0]).toBe(MESSAGES.quiet)
+    // The folder is known by a mark from here on
+    await until(() => stored(fake, 'mark') != null)
+  })
+
+  it('lose none when history answers once that a note has no commit', async () => {
+    const { fake, made } = await upgraded()
+    let logs = 0
+    made.bend = { log: async real => (++logs === 1 ? { commits: [] } : real()) }
+    made.resync()
+    await until(async () => (await log(fake, 'gone.md')).length === 2)
+    expect((await messages(fake, 'todo.md'))[0]).toBe(MESSAGES.dropped)
+  })
+
+  it.each([
+    ['holds the same names with no commit of them', { 'a.md': 'school a', 'todo.md': 'school todo' }],
+    ['holds one of the names', SCHOOL],
+    ['holds none of the kept names', { 'b.md': 'school b' }],
+  ])('are dropped in another folder that %s', async (_what, notes) => {
+    const { fake, pick, made } = await upgraded()
+    pick('school', notes)
+    made.bend = {}
+    made.resync()
+    await settled(fake, Object.keys(notes))
+    for (const note of Object.keys(notes)) expect(await messages(fake, note)).toEqual([MESSAGES.reopened])
+    expect(made.committer!.waiting()).toEqual([])
+  })
+
+  // Nothing tells the two apart, and dropping the lists would lose the edits of a folder that is the same
+  it('are taken as the folder\'s own where another holds the same names and a commit of each, whose other notes get a version', async () => {
+    const { fake, pick, made } = await upgraded()
+    pick('school', { ...WORK, 'b.md': 'school b' })
+    await committedBefore(fake, NAMES)
+    await fake.luoshu.write('todo.md', 'changed since')
+    made.bend = {}
+    made.resync()
+    await until(async () => (await log(fake, 'todo.md')).length === 2)
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.dropped, 'before'])
+    await until(async () => (await log(fake, 'b.md')).length === 1)
+    expect(await messages(fake, 'b.md')).toEqual([MESSAGES.baseline])
+  })
+
+  it('are dropped in another folder that has a commit of one of the names and none of the other', async () => {
+    const { fake, pick, made } = await upgraded()
+    pick('school', { 'a.md': 'school a', 'todo.md': 'school todo' })
+    await committedBefore(fake, ['todo.md'])
+    await fake.luoshu.write('todo.md', 'changed since')
+    made.bend = {}
+    made.resync()
+    await until(async () => (await log(fake, 'todo.md')).length === 2)
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.reopened, 'before'])
+  })
+
+  // The listing of the start finds the kept notes have no commit in School and would leave none to know Work by
+  it('are still known for another folder\'s when the listing of the start ends while the check waits', async () => {
+    const { fake, pick } = folders(WORK)
+    await committedBefore(fake, NAMES)
+    await keep(fake, { baselined: NAMES })
+    const { spec, made } = plugin()
+    const listed = gate()
+    made.bend.list = async real => {
+      await listed.opened
+      return real()
+    }
+    await fake.start(spec)
+    await fake.luoshu.write('todo.md', 'typed')
+    await heard(made, 'todo.md')
+    pick('school', SCHOOL)
+    made.refuseRead = key => (key === 'baselined' ? 'unavailable' : null)
+    made.resync()
+    await tick(30)
+    listed.open()
+    await tick(80)
+    made.refuseRead = () => null
+    made.clock.advance(QUIET_MS)
+    await settled(fake, Object.keys(SCHOOL))
+    for (const note of Object.keys(SCHOOL)) expect(await messages(fake, note)).toEqual([MESSAGES.reopened])
+  })
+
+  it.each([
+    ['holds the same names', 'a.md', { 'a.md': 'school a', 'todo.md': 'school todo' }],
+    ['lacks the other kept note', 'new.md', { 'new.md': 'school new', 'todo.md': 'school todo' }],
+  ])('are not taken for those of another folder that %s by a commit that landed there between the pick and the resync', async (_what, edited, notes) => {
+    const { fake, pick } = folders(WORK)
+    await committedBefore(fake, NAMES)
+    await keep(fake, { baselined: NAMES })
+    const { spec, made } = plugin()
+    made.bend.log = refuse('unavailable')
+    await fake.start(spec)
+    await until(() => stored(fake, 'baselined') !== null)
+    await fake.luoshu.write(edited, 'typed in work')
+    await heard(made, edited)
+    await tick(50)
+    expect(stored(fake, 'mark') ?? null).toBeNull()
+    const answer = gate()
+    made.bend = {
+      commit: async real => {
+        const landed = await real()
+        await answer.opened
+        return landed
+      },
+    }
+    pick('school', notes)
+    await fake.luoshu.write('todo.md', 'typed in school', { outside: true })
+    await until(() => made.sent.length === 1)
+    await tick(20)
+    made.resync()
+    made.bend = {}
+    answer.open()
+    await until(async () => (await log(fake, edited)).length === 1)
+    expect(await messages(fake, edited)).toEqual([MESSAGES.reopened])
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.outside])
   })
 })
 
@@ -415,8 +621,30 @@ describe('while the check runs', () => {
     await settled(fake, ['a.md', 'b.md', 'todo.md'])
     made.clock.advance(QUIET_MS)
     await tick(50)
-    expect(made.sent.slice(late).map(sent => sent.message)).toEqual([MESSAGES.baseline])
-    expect(await messages(fake, 'a.md')).toEqual([MESSAGES.baseline])
+    expect(made.sent.slice(late).map(sent => sent.message)).toEqual([MESSAGES.reopened])
+    expect(await messages(fake, 'a.md')).toEqual([MESSAGES.reopened])
+  })
+
+  // Away and back before history answered, so what was heard in between is of the folder in the middle
+  it('claims no edit for a note heard of only between two resyncs, and keeps its text as it is on disk', async () => {
+    const { fake, pick, made } = await onWork()
+    const reads = held(made)
+    pick('school', SCHOOL)
+    made.resync()
+    await until(() => reads.length === 1)
+    await fake.luoshu.write('todo.md', 'typed in school')
+    await until(() => (stored(fake, 'pending') as string[] | null)?.includes('todo.md') === true)
+    pick('work', { 'todo.md': 'changed while away' })
+    made.resync()
+    // Off the notes kept at once, so a stop before history answers leaves it to the next start
+    await until(() => JSON.stringify(stored(fake, 'baselined')) === '["a.md"]')
+    made.bend = {}
+    for (const answer of reads) answer()
+    await until(async () => (await log(fake, 'todo.md')).length === 2)
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.reopened, MESSAGES.baseline])
+    await tick(50)
+    expect(stored(fake, 'pending')).toEqual([])
+    expect(stored(fake, 'baselined')).toContain('todo.md')
   })
 
   it('commits nothing at a stop before history could say and leaves it to the next start', async () => {
@@ -444,10 +672,7 @@ describe('the lists kept in storage', () => {
     const { fake, pick } = await onWork()
     const values = { baselined: stored(fake, 'baselined'), mark: stored(fake, 'mark'), pending: ['todo.md'] }
     await fake.stop()
-    await fake.start(definePlugin({
-      start: async ctx => { for (const [key, value] of Object.entries(values)) await ctx.storage.set({ key, value: value ?? null }) },
-    }))
-    await fake.stop()
+    await keep(fake, values)
     return { fake, pick }
   }
 
@@ -463,8 +688,8 @@ describe('the lists kept in storage', () => {
     await fake.start(spec)
     await until(async () => (await log(fake, 'todo.md')).length === 2)
     await tick(50)
-    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.baseline, 'before'])
-    expect(made.sent.map(sent => sent.message)).toEqual([MESSAGES.baseline])
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.reopened, 'before'])
+    expect(made.sent.map(sent => sent.message)).toEqual([MESSAGES.reopened])
   })
 
   it('are taken as they are at the next start in the same folder', async () => {
@@ -475,6 +700,57 @@ describe('the lists kept in storage', () => {
     await until(async () => (await log(fake, 'todo.md')).length === 2)
     await tick(50)
     expect(made.sent).toEqual([{ message: MESSAGES.start, paths: ['todo.md'] }])
+  })
+
+  it('commit an edit made while the gate was down at start as an edit', async () => {
+    const { fake } = await crashedOnWork()
+    const { spec, made } = plugin()
+    made.bend.read = refuse('policy-down')
+    await fake.start(spec)
+    await fake.luoshu.write('a.md', 'typed')
+    await until(() => (stored(fake, 'pending') as string[]).includes('a.md'))
+    made.bend = {}
+    made.resync()
+    await until(async () => (await log(fake, 'a.md')).length === 2)
+    expect((await messages(fake, 'a.md'))[0]).toBe(MESSAGES.dropped)
+  })
+
+  it('wait for the mark at a resync, which tells another folder with the same names and a commit of each', async () => {
+    const { fake, pick } = await crashedOnWork()
+    const { spec, made } = plugin()
+    made.refuseRead = key => (key === 'mark' ? 'unavailable' : null)
+    await fake.start(spec)
+    await fake.luoshu.write('todo.md', 'typed in work')
+    await heard(made, 'todo.md')
+    pick('school', { 'a.md': 'school a', 'todo.md': 'school todo' })
+    await committedBefore(fake, ['a.md', 'todo.md'])
+    pick('school', { 'todo.md': 'changed since' })
+    made.resync()
+    await tick(50)
+    made.refuseRead = () => null
+    made.clock.advance(QUIET_MS)
+    await until(async () => (await log(fake, 'todo.md')).length === 2)
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.reopened, 'before'])
+  })
+
+  it.each(['policy-down', 'timeout'])('lose nothing when a resync comes before the mark could be read, refused %s', async code => {
+    const { fake } = await crashedOnWork()
+    await fake.luoshu.write('todo.md', 'typed')
+    const { spec, made } = plugin()
+    made.refuseRead = () => code
+    await fake.start(spec)
+    made.resync()
+    for (let round = 0; round < 4; round++) {
+      await tick(20)
+      made.clock.advance(QUIET_MS)
+    }
+    await tick(20)
+    expect(made.sent).toEqual([])
+    made.refuseRead = () => null
+    made.clock.advance(QUIET_MS)
+    await until(async () => (await log(fake, 'todo.md')).length === 2)
+    expect(made.sent[0]).toEqual({ message: MESSAGES.start, paths: ['todo.md'] })
+    expect(await log(fake, 'a.md')).toHaveLength(1)
   })
 
   it.each([[[]], [{ path: 'a.md' }], [{ path: '../a.md', commit: 'a'.repeat(40) }], [{ path: 'a.md', commit: 'main' }]])('reads %j kept as the mark as none', async mark => {

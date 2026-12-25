@@ -430,9 +430,6 @@ describe('the note history worker', () => {
       },
     })
     await fake.start(spec)
-    // A commit that lands, by which the notes folder is known as the same after the events dropped
-    await fake.luoshu.write('n/known.md', 'one', { outside: true })
-    await until(async () => (await log(fake, 'n/known.md')).length === 1)
     await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
     await heard(made, 'n/big.md')
     clock.advance(QUIET_MS)
@@ -548,6 +545,7 @@ describe('the note history worker', () => {
       start: 'Edited in hetu, committed at start',
       dropped: 'Edited in hetu, committed after missed events',
       baseline: 'Kept as it was on disk when history first started',
+      reopened: 'Kept as it was on disk when this folder was opened again',
     })
   })
 
