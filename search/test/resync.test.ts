@@ -97,19 +97,6 @@ describe('search after a resync', () => {
     await finds(fake, 'charlie', ['c.md'], 6000)
   }, 10_000)
 
-  it('drops the index saved in its cache, so words read before it never come back from there', async () => {
-    const test = switched(search)
-    const { fake } = core({ notes: WORK })
-    await fake.start(test.plugin)
-    await finds(fake, 'alpha', ['a.md'])
-    await fake.stop()
-    expect(JSON.stringify(fake.stored('cache', 'index'))).toContain('alpha')
-    await fake.start(test.plugin)
-    test.bend = () => 'never'
-    test.resync()
-    await until(() => fake.stored('cache', 'index') === undefined)
-  })
-
   it('answers no hit found before it when the caller\'s read is judged after it', async () => {
     let judged!: () => void
     const judging = new Promise<void>(resolve => { judged = resolve })

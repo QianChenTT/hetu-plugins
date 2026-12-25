@@ -73,31 +73,33 @@ describe('search with the grants its manifest asks for', () => {
     await finds(fake, 'fox', [])
   })
 
-  it('keeps its index across a restart through the cache', async () => {
+  it('saves no index and finds its notes again after a restart by reading them', async () => {
     const fake = core()
     await fake.start(search)
     await fake.luoshu.write('notes/a.md', 'fox')
     await finds(fake, 'fox', ['notes/a.md'])
     await fake.stop()
+    expect(fake.stored('cache', 'index')).toBeUndefined()
     expect(await fake.start(search)).toEqual({ state: 'ready' })
-    expect(await query(fake, 'fox')).toEqual(['notes/a.md'])
+    await finds(fake, 'fox', ['notes/a.md'])
   })
 
-  it('drops the dot paths of an index saved before dot names were refused and saves it without them', async () => {
+  // Its words may be of another notes folder, or of dot paths a build from before dot names were refused could index
+  it('deletes the index an older version saved and never answers from it', async () => {
     const fake = core()
-    // The same plugin id leaving the cache as an older build could have
+    // The same plugin id leaving the cache as an older build did
     const older = definePlugin({ start: async ctx => {
-      await ctx.cache.set({ key: 'index', value: { v: 1, notes: { 'notes/a.md': ['fox'], '.env': ['fox', 'hunter2'], '.obsidian/plugins/x/data.json': ['apikey'] } } })
+      await ctx.cache.set({ key: 'index', value: { v: 1, notes: { 'notes/a.md': ['otter'], '.env': ['hunter2'] } } })
     } })
     expect(await fake.start(older)).toEqual({ state: 'ready' })
     await fake.stop()
-    // The note is still in the luoshu, so the listing at start keeps it
     await fake.luoshu.write('notes/a.md', 'fox')
-    expect(await fake.start(search)).toEqual({ state: 'ready' })
-    expect(await query(fake, 'fox')).toEqual(['notes/a.md'])
+    // No read answers, so anything found comes from the saved index
+    const unread = definePlugin({ start: ctx => search.spec.start({ ...ctx, luoshu: { ...ctx.luoshu, read: () => new Promise(() => {}) } }) })
+    expect(await fake.start(unread)).toEqual({ state: 'ready' })
+    expect(await query(fake, 'otter')).toEqual([])
     expect(await query(fake, 'hunter2')).toEqual([])
-    await fake.stop()
-    expect(fake.stored('cache', 'index')).toEqual({ v: 1, notes: { 'notes/a.md': ['fox'] } })
+    expect(fake.stored('cache', 'index')).toBeUndefined()
   })
 
   it('keeps a note through a read that fails for a while, then reads it again', async () => {
@@ -178,12 +180,12 @@ describe('search with no grant', () => {
 })
 
 describe('search while the gate is down', () => {
-  it('stays up while the gate is down and still saves its index at stop', async () => {
+  it('stays up while the gate is down and saves nothing at stop', async () => {
     const fake = core('gate-failed')
     expect(await fake.start(search)).toEqual({ state: 'ready' })
     expect(await query(fake, 'fox')).toBe('policy-down')
     await fake.stop()
-    expect(fake.stored('cache', 'index')).toEqual({ v: 1, notes: {} })
+    expect(fake.stored('cache', 'index')).toBeUndefined()
   })
 })
 
@@ -208,24 +210,5 @@ describe('the index', () => {
     expect(index.search('')).toEqual([])
     index.remove('a.md')
     expect(index.search('hello')).toEqual(['b.md'])
-  })
-
-  // A build from before dot names were refused could have indexed one with the gate off. Nothing reads it again
-  it('leaves out every path with a dot segment when it loads a saved index', () => {
-    const index = Index.from({ v: 1, notes: {
-      'notes/a.md': ['fox'], '.env': ['fox', 'hunter2'], '.obsidian/plugins/x/data.json': ['fox', 'apikey'],
-      'notes/.hidden.md': ['fox'], 'notes/deep/.config/x.md': ['fox'], '\u200c.obsidian/app.json': ['fox'], '.git/config': ['fox'],
-    } })
-    expect(index.paths()).toEqual(['notes/a.md'])
-    expect(index.search('fox')).toEqual(['notes/a.md'])
-    expect(index.search('hunter2')).toEqual([])
-    expect(index.toJSON()).toEqual({ v: 1, notes: { 'notes/a.md': ['fox'] } })
-  })
-
-  it('starts empty from a saved index it can\'t read', () => {
-    expect(Index.from(null).paths()).toEqual([])
-    expect(Index.from({ v: 2, notes: { 'a.md': ['x'] } }).paths()).toEqual([])
-    expect(Index.from({ v: 1, notes: { 'a.md': [1] } }).paths()).toEqual([])
-    expect(Index.from({ v: 1, notes: { 'a.md': ['x'] } }).search('x')).toEqual(['a.md'])
   })
 })

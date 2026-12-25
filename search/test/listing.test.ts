@@ -1,4 +1,4 @@
-import { definePlugin, Refused } from '@hetu/sdk'
+import { Refused } from '@hetu/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
 import { listAll, RETRY_MS, WAIT_MS } from '../../shared/listing.ts'
 import search from '../src/worker.ts'
@@ -56,11 +56,6 @@ describe('a listing', () => {
   })
 })
 
-// The index an older run left in the cache under the same plugin id
-const older = (notes: Record<string, string[]>) => definePlugin({ start: async ctx => {
-  await ctx.cache.set({ key: 'index', value: { v: 1, notes } })
-} })
-
 describe('the listing at start', () => {
   it('reads every note of a folder it never heard of and only notes', async () => {
     const { fake } = core({ notes: { 'a.md': 'fox', 'deep/er/b.md': 'otter fox', 'c.txt': 'heron' } })
@@ -78,15 +73,16 @@ describe('the listing at start', () => {
     await finds(fake, 'word1004', ['notes/1004.md'], 10_000)
   }, 15_000)
 
-  it('reads a note again that changed while search wasn\'t running and drops one no longer listed', async () => {
-    const { fake } = core({ notes: { 'notes/a.md': 'new words' } })
-    await fake.start(older({ 'notes/a.md': ['old'], 'notes/gone.md': ['old'] }))
+  it('reads a note again that changed while search wasn\'t running and finds none that is gone', async () => {
+    const { fake } = core({ notes: { 'notes/a.md': 'old', 'notes/gone.md': 'old' } })
+    await fake.start(search)
+    await finds(fake, 'old', ['notes/a.md', 'notes/gone.md'])
     await fake.stop()
+    await fake.luoshu.write('notes/a.md', 'new words')
+    await fake.luoshu.remove('notes/gone.md')
     await fake.start(search)
     await finds(fake, 'new', ['notes/a.md'])
     await finds(fake, 'old', [])
-    await fake.stop()
-    expect(fake.stored('cache', 'index')).toEqual({ v: 1, notes: { 'notes/a.md': ['new', 'words'] } })
   })
 
   it('is asked again when it is refused', async () => {
@@ -107,18 +103,15 @@ describe('the listing at start', () => {
     expect(peak).toBeLessThanOrEqual(17)
   }, 15_000)
 
-  it('keeps the index it has when the listing is refused', async () => {
+  it('keeps what it heard of when the listing is refused', async () => {
     const { fake } = core({ notes: { 'notes/a.md': 'fox' } })
-    await fake.start(older({ 'notes/cached.md': ['heron'] }))
-    await fake.stop()
     fake.luoshu.refuseNext('unavailable')
     await fake.start(search)
-    await finds(fake, 'heron', ['notes/cached.md'])
     await fake.luoshu.write('notes/b.md', 'otter')
     await finds(fake, 'otter', ['notes/b.md'])
-    expect(await query(fake, 'heron')).toEqual(['notes/cached.md'])
-    expect(await query(fake, 'fox')).toEqual([])
-  })
+    await finds(fake, 'fox', ['notes/a.md'], 4000)
+    expect(await query(fake, 'otter')).toEqual(['notes/b.md'])
+  }, 10_000)
 })
 
 // The shape of core/test/luoshu-joined.test.ts's vault, there read by 16 readers through the router with the log on.
