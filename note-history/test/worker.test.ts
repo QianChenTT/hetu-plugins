@@ -430,6 +430,9 @@ describe('the note history worker', () => {
       },
     })
     await fake.start(spec)
+    // A commit that lands, by which the notes folder is known as the same after the events dropped
+    await fake.luoshu.write('n/known.md', 'one', { outside: true })
+    await until(async () => (await log(fake, 'n/known.md')).length === 1)
     await fake.luoshu.write('n/big.md', 'x'.repeat(17 * MiB))
     await heard(made, 'n/big.md')
     clock.advance(QUIET_MS)
