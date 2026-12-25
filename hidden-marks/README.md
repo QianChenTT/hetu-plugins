@@ -16,7 +16,7 @@ A callout, a quote whose first line starts `> [!type]` as Obsidian writes it, ha
 
 Text in brackets alone, `[text]`, is drawn as text unless the note defines it somewhere, `[text]: target`. The places that may be a definition's are found in the note's text, kept for each piece of it a change leaves, and one counts where the parse reads a definition. The parse goes past the range drawn only to such a place, over some passes in a long note. At most 200 places are read in one pass. A link keeps its markdown shown while the caret is in it as it is typed or right after it, so the text typed next lands after it: hetu rests the caret before hidden text. One already hidden stays hidden while its text is changed. hetu tells of no caret that moves, so after each change, scroll or format key while one waits its caret is read with the note and one the caret left is hidden. A click elsewhere alone leaves it shown until then. No other element waits
 
-A wikilink, `[[target]]` or `[[target|alias]]` on one line, shows its alias, or its target with none written, as a link. Its brackets are hidden, with an alias the target and the `|` too. A footnote's `[^id]`, its definition's included, is drawn as it is written and as no link
+A wikilink, `[[target]]` or `[[target|alias]]` on one line, shows its alias, or its target as written with none, as a link. Its brackets are hidden, with an alias the target and the `|` too. A footnote's `[^id]`, its definition's included, is drawn as it is written and as no link
 
 The editor page keeps only the markdown language. A switches file from when hidden marks ran in the page and naming it in `off` is read with the id dropped
 

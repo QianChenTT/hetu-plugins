@@ -12,7 +12,8 @@ const WikiLink: MarkdownConfig = {
     {
       name: 'WikiLink',
       // The marks are the brackets, the first with the target before an alias. A table writes the | between them as \|,
-      // so its \ goes with the target. What shows is parsed, so a run in it is drawn and the format keys find it
+      // so its \ goes with the target. An alias is parsed, so a run in it is drawn and the format keys find it. A name is
+      // shown as written, a * or _ in it being a letter of the note's name
       parse(cx, next, pos) {
         if (next !== 91 || cx.char(pos + 1) !== 91) return -1
         const inner = WIKILINK.exec(cx.slice(pos, cx.end))?.[1]
@@ -24,7 +25,7 @@ const WikiLink: MarkdownConfig = {
         const from = pos + 2 + at
         const to = pos + 2 + inner.length
         return cx.addElement(cx.elt('WikiLink', pos, to + 2, [
-          cx.elt('WikiLinkMark', pos, from), ...cx.parser.parseInline(inner.slice(at), from), cx.elt('WikiLinkMark', to, to + 2),
+          cx.elt('WikiLinkMark', pos, from), ...(at === 0 ? [] : cx.parser.parseInline(inner.slice(at), from)), cx.elt('WikiLinkMark', to, to + 2),
         ]))
       },
       before: 'Link',
