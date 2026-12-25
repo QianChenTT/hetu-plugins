@@ -97,6 +97,16 @@ async function start(ctx: PluginContext): Promise<void> {
     }
   }
 
+  // What a resync reads goes one round after another, so two never fill the calls in flight together
+  let reading = Promise.resolve()
+  const reread = (paths: () => readonly string[]) => {
+    reading = reading.then(() => readAll(paths())).then(changed).catch(threw)
+  }
+  const isNote = (path: string) => path.toLowerCase().endsWith(NOTE)
+  // Dropped events may have told of a note made, which only a listing begun after them is sure to hold. Owed until such a
+  // listing comes whole
+  let missed = false
+
   // The files that are no note are known by name alone, so a change to one lists again and reads none. One listing runs
   // at a time, the one at start among them. A later one cut short leaves the files as they were, the one at start keeps
   // what it got
@@ -104,7 +114,13 @@ async function start(ctx: PluginContext): Promise<void> {
   const atStart = new Promise<string[]>(resolve => { listed = resolve })
   let first = true
   async function listFiles(): Promise<void> {
+    const owed = missed
+    missed = false
     const { paths, whole } = await listAll()
+    if (owed) {
+      if (!whole) missed = true
+      reread(() => paths.filter(path => isNote(path) && !index.has(path)))
+    }
     if (!whole && !first) return
     first = false
     index.setFiles(paths)
@@ -126,7 +142,7 @@ async function start(ctx: PluginContext): Promise<void> {
   // the listing at start made it
   await ctx.try(ctx.events.on(['luoshu.changed', 'luoshu.outside'], async event => {
     if (event.path === undefined) return
-    if (!event.path.toLowerCase().endsWith(NOTE)) return files.request()
+    if (!isNote(event.path)) return files.request()
     // Only a move by hetu names where the note was. A file that was no note before is no moved note
     const from = event.topic === 'luoshu.changed' && event.from?.toLowerCase().endsWith(NOTE) === true ? event.from : null
     if (from !== null) current.moved(from, event.path)
@@ -135,8 +151,9 @@ async function start(ctx: PluginContext): Promise<void> {
     changed()
   }, {
     onResync: () => {
+      missed = true
       files.request()
-      void readAll(index.paths()).then(changed).catch(threw)
+      reread(() => index.paths())
     },
   }))
 
@@ -144,7 +161,7 @@ async function start(ctx: PluginContext): Promise<void> {
   void (async () => {
     files.request()
     const paths = await atStart
-    await readAll(paths.filter(path => path.toLowerCase().endsWith(NOTE)))
+    await readAll(paths.filter(isNote))
     listing = false
     await current.refresh()
     changed()

@@ -155,6 +155,10 @@ export class LinkIndex {
     this.fileOf = resolver(listed.filter(path => !fold(path).endsWith(NOTE)))
   }
 
+  has(path: string): boolean {
+    return this.notes.has(keyOf(path))
+  }
+
   paths(): string[] {
     return [...this.notes.values()].map(note => note.path)
   }
