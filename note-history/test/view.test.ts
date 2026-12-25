@@ -5,7 +5,7 @@ import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
 import { MAX_LOG_PAGE } from '../../hetu/core/api/exec.ts'
-import { parseDrawerCall } from '../../hetu/core/api/ui.ts'
+import { parseDrawerCall, styleProblem } from '../../hetu/core/api/ui.ts'
 import { QUIET_MS } from '../src/schedule.ts'
 import { type Clock, Committer } from '../src/committer.ts'
 import { LOG_LIMIT, viewOf } from '../src/view.ts'
@@ -353,6 +353,20 @@ describe('a note with no history', () => {
     for (const other of [{ commits: [entry] }, { status: 'History refused: not-granted' }, { parked: 'too-large' }]) {
       expect(texts(viewOf({ ...look, ...other } as Parameters<typeof viewOf>[0]))).not.toContain(line)
     }
+  })
+})
+
+describe('the commit list', () => {
+  const entry: HistoryCommit = { commit: 'c1', date: '2026-11-23T10:00:00Z', author: 'note-history', committer: 'note-history', message: 's' }
+
+  // The drawer places each row at the height the list names, so a row that wraps is drawn under the next one
+  it('keeps each row to one line cut with an ellipsis, its words whole, in styles the drawer takes', () => {
+    const tree = viewOf({ notes: new Map([['e1', 'n/a.md']]), note: 'e1', commits: [entry], picked: null, parked: null, status: null })
+    const list = (tree as { children: UiNode[] }).children.find(node => node.id === 'log') as Extract<UiNode, { kind: 'list' }>
+    const row = list.rows[0]!
+    expect(row.style).toMatchObject({ 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' })
+    expect(styleProblem(row.style!)).toBeNull()
+    expect(textOf(row)).toBe('2026-11-23 10:00:00 · note-history · committed by note-history')
   })
 })
 
