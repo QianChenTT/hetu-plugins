@@ -1,8 +1,9 @@
 import { actionPathProblem, type BusEvent, type PluginContext } from '@hetu/sdk'
 import {
-  baseline, byPolicy, type Cause, type Commit, changed, dropped, due, halves, type Held, MAX_COMMIT_PATHS, none, notesOf, outside, passing,
-  type Pending, permanent, QUIET_MS, restored, resumed, sample, sentAgain, type Step, stop, wake,
+  baseline, byPolicy, type Cause, type Clock, type Commit, changed, dropped, due, halves, type Held, MAX_COMMIT_PATHS, none, notesOf, outside,
+  passing, type Pending, permanent, QUIET_MS, restored, resumed, sample, sentAgain, type Step, stop, TRIES, wake,
 } from './schedule.ts'
+import { type Folder, FolderCheck, MARK, type Outcome } from './folderCheck.ts'
 import { threw } from './threw.ts'
 
 // The keys the notes that wait and the reasons history left notes out are kept under in the plugin's storage
@@ -14,23 +15,20 @@ const BASELINED = 'baselined'
 const RETRY_MS = 1000
 const WAIT_MS = 60_000
 
-// Each commit's message, by why it was made
-export const MESSAGES: Record<Cause, string> = {
+// Each commit's message, by why it was made. reopened is the baseline's once the notes folder changed or may have
+export const MESSAGES: Record<Cause | 'reopened', string> = {
   quiet: 'Edited in hetu',
   outside: 'Changed outside hetu',
   stop: 'Edited in hetu, committed at stop',
   start: 'Edited in hetu, committed at start',
   dropped: 'Edited in hetu, committed after missed events',
   baseline: 'Kept as it was on disk when history first started',
+  reopened: 'Kept as it was on disk when hetu read this folder',
 }
 
 // Changes from outside hetu heard within this long of the first share a commit, so a pull or a sync that rewrites many
 // notes makes few. Real time, as it gathers events that arrive together, not a wait a test moves
 export const OUTSIDE_MS = 50
-
-// A commit refused this many times in a row for a reason that may pass is split as a permanent refusal is, so one note
-// that keeps failing never holds back the rest of its batch
-export const TRIES = 3
 
 // Why history refused a note, as the note history view shows it (D-659)
 export function why(refused: { readonly code: string, readonly reason?: string }): string {
@@ -54,8 +52,7 @@ export function parkedOf(kept: unknown): Map<string, string> {
   return new Map(pairs)
 }
 
-// The time now and a callback once ms pass, which a test moves by hand. after gives back a function that cancels it
-export type Clock = { now(): number, after(ms: number, fn: () => void): () => void }
+export type { Clock } from './schedule.ts'
 
 const realClock: Clock = {
   now: () => Date.now(),
@@ -94,6 +91,16 @@ export class Committer {
   private readonly outsideSoon = new Set<string>()
   // Paths whose failed commit waits to be tried again, each with the cause it keeps until the human edits
   private readonly causeAgain = new Map<string, Cause>()
+  // Whether the notes folder is still the one all this is of
+  private readonly folder: FolderCheck
+  // The changes heard while that isn't known, which are of the folder as it is now whatever the check says
+  private readonly later = new Map<string, BusEvent>()
+  // Set from a drop of all this for another notes folder until the lists storage holds of the one before are emptied.
+  // Nothing else is written before that
+  private emptying = false
+  // Set once a note kept as on disk may have history from before, so its commit doesn't claim to be the first
+  private reopened = false
+  private listening = false
   private outsideTimer: ReturnType<typeof setTimeout> | null = null
   private readonly watchers: (() => void)[] = []
   private committing: Promise<void> = Promise.resolve()
@@ -105,6 +112,8 @@ export class Committer {
   // over what the last run kept. Each save reads it again first, and so does a retry QUIET_MS later while it stays unread
   private readPending = false
   private readParked = false
+  // The last answer to a read of the mark
+  private markAnswer: Outcome<unknown> = null
   private retry: (() => void) | null = null
   private cancel: (() => void) | null = null
   // The notes a batch of the baseline kept, those of earlier runs among them once the check of the folder passed
@@ -128,6 +137,8 @@ export class Committer {
   // The notes the baseline gave up since a commit of it last landed
   private givenUp = 0
   private baselineWait: (() => void) | null = null
+  // The listings begun, so only the last one counts
+  private listing = 0
   private stopping = false
   // Set once start has read what was kept. A stop before then has nothing to commit and leaves storage as it is
   private started = false
@@ -136,6 +147,9 @@ export class Committer {
     this.ctx = ctx
     this.clock = options.clock ?? realClock
     this.held = options.held ?? (() => false)
+    this.folder = new FolderCheck(ctx, this.clock, {
+      save: () => this.save(), readMark: () => this.askMark(), kept: () => this.keptNotes(), decided: (found, missed) => this.decided(found, missed),
+    })
   }
 
   // The notes that wait, in name order
@@ -159,43 +173,125 @@ export class Committer {
     this.open = paths
   }
 
-  // What was kept goes first and the subscription after, so no change heard is lost to the start step's pending
+  // What was kept goes first and the subscription after, so no change heard is lost to the start step's pending. Its
+  // commits wait until history shows the notes folder is the one the lists were kept in
   async start(): Promise<void> {
     this.ctx.onStop(() => this.stop())
-    const [kept, parked] = await Promise.all([this.ctx.try(this.ctx.storage.get({ key: PENDING })), this.ctx.try(this.ctx.storage.get({ key: PARKED }))])
+    await this.readKept()
     if (this.stopping) return
-    this.started = true
-    if (parked.ok) this.takeParked(parked.value)
-    if (kept.ok) this.takePending(kept.value)
-    else this.save()
+    if (!this.folder.known || !this.readPending) this.save()
     await this.ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => this.heard(event), {
       onResync: () => this.resync(),
     })
+    this.listening = true
     void this.startBaseline().catch(threw)
+  }
+
+  // Each kept value not read yet. The lists are taken only once the mark is. One read before everything was dropped for
+  // another folder is of the folder before
+  private async readKept(): Promise<void> {
+    const { drops } = this.folder
+    const read = (key: string, done: boolean) => (done ? null : this.ctx.try(this.ctx.storage.get({ key })).catch(() => null))
+    const [mark, kept, parked] = await Promise.all([read(MARK, this.folder.known), read(PENDING, this.readPending), read(PARKED, this.readParked)])
+    if (drops !== this.folder.drops || (this.stopping && !this.started)) return
+    this.started = true
+    if (!this.folder.known) this.markAnswer = mark
+    if (mark?.ok === true) this.folder.take(mark.value)
+    else if (mark?.refused.code === 'tampered') this.folder.take(null)
+    if (!this.folder.known) return
+    if (parked?.ok === true) this.takeParked(parked.value)
+    if (kept?.ok === true) this.takePending(kept.value)
+  }
+
+  // Reads the mark through a save, as saves go one after another and each reads what was not read yet
+  private async askMark(): Promise<Outcome<unknown>> {
+    this.save()
+    await this.saving
+    return this.folder.known ? { ok: true, value: null } : this.markAnswer
+  }
+
+  // The notes kept, from storage until this run took them over
+  private async keptNotes(): Promise<Outcome<unknown>> {
+    if (this.lastBaselined !== null || this.folder.drops > 0) return { ok: true, value: [...this.baselined] }
+    const read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED })).catch(() => null)
+    return read?.ok === false && read.refused.code === 'tampered' ? { ok: true, value: null } : read
+  }
+
+  // In the same folder everything goes on and a resync commits what may have gone unheard. Where only the notes kept say
+  // it is the same, the notes on disk are listed again too, so another folder's get a version. In another folder, or
+  // where history will never find the mark, everything is dropped and the notes on disk are committed as at a first
+  // start. No edit is claimed that wasn't made there and each text on disk is kept. Lost are the word that a text was
+  // edited and a removal that waited, as the listing names only notes that are there
+  private decided(found: Folder, missed: boolean): void {
+    if (found === 'another') this.dropAll()
+    else if (missed) this.commitMissed()
+    const later = [...this.later.values()]
+    this.later.clear()
+    for (const event of later) this.heard(event)
+    if (found === 'same') this.nextBatch()
+    else if (this.listening) void this.startBaseline().catch(threw)
+  }
+
+  // Everything heard, kept, queued or in flight is of another notes folder. What storage holds goes with it, read or not
+  private dropAll(): void {
+    this.folder.forget()
+    this.readPending = this.readParked = true
+    this.emptying = true
+    this.reopened = true
+    this.pending = none
+    this.parts = []
+    this.givenUp = 0
+    this.baselinedTooLarge = false
+    this.baselinedChanged = true
+    const held = [
+      this.heardOf, this.outstanding, this.unsent, this.parkedFor, this.failures, this.outsideSoon, this.causeAgain, this.baselined,
+      this.fresh, this.touched, this.todo,
+    ]
+    for (const each of held) each.clear()
+    if (this.outsideTimer !== null) clearTimeout(this.outsideTimer)
+    this.outsideTimer = null
+    this.baselineWait?.()
+    this.baselineWait = null
+    this.arm()
+    this.save()
+    for (const watcher of this.watchers) watcher()
   }
 
   // Every note on disk not kept yet is committed as it is, so a text from before hetu's first save is kept. One heard of
   // is left to its own commit. Listed after the subscription, so a change made meanwhile is heard. A kept list whose read
   // was refused is read again while the refusal may pass, else left for the next start, unless its file is broken, which
-  // reads as none
+  // reads as none. Once this run took the list over it is taken from here. A run of this ends when a later one starts and
+  // concludes nothing while the notes folder may be another
   private async startBaseline(): Promise<void> {
-    let read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
-    while (!read.ok && passing(read.refused)) {
-      await this.pause(QUIET_MS)
-      read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
+    const run = ++this.listing
+    this.baselineWait?.()
+    this.baselineWait = null
+    const { resyncs } = this.folder
+    const taken = this.lastBaselined !== null || this.folder.drops > 0
+    let value: unknown = [...this.baselined]
+    if (!taken) {
+      let read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
+      while (!read.ok && passing(read.refused)) {
+        if (run !== this.listing) return
+        await this.pause(QUIET_MS)
+        read = await this.ctx.try(this.ctx.storage.get({ key: BASELINED }))
+      }
+      if (run !== this.listing) return
+      if (!read.ok && read.refused.code !== 'tampered') return
+      value = read.ok ? read.value : null
     }
-    if (!read.ok && read.refused.code !== 'tampered') return
-    const value = read.ok ? read.value : null
-    const { notes, whole } = await this.listNotes()
+    const { notes, whole } = await this.listNotes(run)
     const onDisk = new Set(notes)
     const kept = [...restored(value, 0).keys()]
     const still = kept.filter(path => onDisk.has(path))
     const same = await this.committed(sample(still))
-    if (this.stopping) return
+    if (this.folder.unsure) await this.folder.checking
+    if (this.stopping || run !== this.listing) return
+    if (same && still.length > 0) this.folder.findIn(still, null, resyncs)
     // A kept note gone from disk starts over when it comes back, but for one a listing cut short did not reach
     if (same) for (const path of whole ? still : kept) this.baselined.add(path)
     for (const path of notes) if (!this.baselined.has(path) && !this.heardOf.has(path)) this.todo.add(path)
-    this.lastBaselined = JSON.stringify(value ?? [])
+    if (!taken || this.lastBaselined === null) this.lastBaselined = JSON.stringify(value ?? [])
     this.baselinedChanged = true
     this.save()
     this.nextBatch()
@@ -204,11 +300,12 @@ export class Committer {
   // Every page of the listing, a throttled one asked for again. A page throttled past its minute is asked for again every
   // QUIET_MS. Any other refusal that may pass starts the listing over as often, as the notes folder may have come up
   // meanwhile. A refusal that lasts ends it with what was listed
-  private async listNotes(): Promise<{ notes: string[], whole: boolean }> {
+  private async listNotes(run: number): Promise<{ notes: string[], whole: boolean }> {
     let paths: string[] = []
     let after: string | undefined
     for (let waited = 0; !this.stopping;) {
       const page = await this.ctx.try(this.ctx.luoshu.list(after === undefined ? {} : { after }))
+      if (run !== this.listing) break
       if (page.ok) {
         paths.push(...page.value.paths)
         if (page.value.next === null) return { notes: notesOf(paths), whole: true }
@@ -250,7 +347,7 @@ export class Committer {
   // The open notes lead it. While halves of a refused batch wait, those not among the halves go alone, so no note of the
   // refused batch goes in with others again
   private nextBatch(): void {
-    if (this.stopping || !this.readPending || this.baselineWait !== null || this.outstanding.size > 0 || this.outsideSoon.size > 0) return
+    if (this.stopping || this.folder.unsure || !this.readPending || this.baselineWait !== null || this.outstanding.size > 0 || this.outsideSoon.size > 0) return
     const cut = new Set(this.parts.flatMap(part => part.paths))
     const open = this.open.filter(path => !cut.has(path))
     let all = this.parts.length === 0
@@ -319,8 +416,29 @@ export class Committer {
     this.save()
   }
 
-  // Every note it knows of is committed but one a dropped commit not yet sent will read, and nothing when none is left
+  // The notes folder may be another one now, or changes of this one went unheard. A change heard before the first resync
+  // is of the folder the check began in. One heard since an earlier resync still being checked is of a folder that may
+  // be neither the one before nor the one now, so it never counts as an edit. Its note goes back to the baseline, which
+  // keeps the text as it is on disk
   private resync(): void {
+    for (const { path } of this.later.values()) {
+      if (this.folder.missed) {
+        this.todo.add(path!)
+        this.fresh.delete(path!)
+        this.baselined.delete(path!)
+        this.baselinedChanged = this.reopened = true
+      } else {
+        this.heardOf.add(path!)
+        this.pending = changed(this.pending, path!, this.clock.now())
+      }
+    }
+    if (this.later.size > 0) this.save()
+    this.later.clear()
+    this.folder.resync()
+  }
+
+  // Every note it knows of is committed but one a dropped commit not yet sent will read, and nothing when none is left
+  private commitMissed(): void {
     // A removal may have gone unheard
     this.touch([...this.fresh, ...[...this.outstanding].flatMap(commit => (commit.cause === 'baseline' ? commit.paths : []))])
     const fresh = [...this.heardOf].filter(path => !this.unsent.has(path))
@@ -330,6 +448,11 @@ export class Committer {
   private heard(event: BusEvent): void {
     const { path } = event
     if (path === undefined) return
+    if (this.folder.unsure) {
+      this.later.set(`${event.topic} ${path}`, event)
+      this.save()
+      return
+    }
     this.heardOf.add(path)
     this.touch([path])
     if (event.topic === 'luoshu.outside') this.outsideLater(path)
@@ -402,11 +525,18 @@ export class Committer {
   // One that may pass keeps it waiting and tried again, its reason shown meanwhile. Either reason is kept for the view
   // until a commit of the path lands. The baseline's batch is cut the same but its notes never wait as changed ones
   // do: one refused for a reason that may pass, a timeout aside, is sent again as it is, one refused by policy ends the
-  // baseline and a note it gives up is left to the next start
+  // baseline and a note it gives up is left to the next start. One queued or in flight when everything was dropped for
+  // another folder is dropped too, whatever its answer
   private async commit(commit: Commit): Promise<void> {
+    if (this.folder.unsure) await this.folder.checking
+    if (this.folder.unsure || !this.outstanding.has(commit)) return
     if (commit.cause === 'dropped') for (const path of commit.paths) this.unsent.delete(path)
-    const made = await this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message: MESSAGES[commit.cause] })).catch(() => null)
-    this.outstanding.delete(commit)
+    const message = MESSAGES[commit.cause === 'baseline' && this.reopened ? 'reopened' : commit.cause]
+    const answer = this.ctx.try(this.ctx.history.commit({ paths: [...commit.paths], message })).catch(() => null)
+    this.folder.sending(commit.paths, answer)
+    const made = await answer
+    if (this.folder.unsure) await this.folder.checking
+    if (this.folder.unsure || !this.outstanding.delete(commit)) return
     if (made?.ok === true) {
       for (const path of commit.paths) {
         this.parkedFor.delete(path)
@@ -477,29 +607,42 @@ export class Committer {
 
   private async write(): Promise<void> {
     await this.readAgain()
+    if (this.emptying && !await this.emptyKept()) return
+    await this.folder.write()
     if (this.readPending) await this.writePending()
     if (this.readParked) await this.writeParked()
     if (this.lastBaselined !== null) await this.writeBaselined()
   }
 
   private async readAgain(): Promise<void> {
-    if (this.readPending && this.readParked) return
-    const read = (key: string) => this.ctx.try(this.ctx.storage.get({ key })).catch(() => null)
-    const [kept, parked] = await Promise.all([this.readPending ? null : read(PENDING), this.readParked ? null : read(PARKED)])
-    if (parked?.ok === true) this.takeParked(parked.value)
-    if (kept?.ok === true) this.takePending(kept.value)
-    if (this.readPending && this.readParked) return
-    if (this.retry !== null || this.stopping) return
+    const all = () => this.folder.known && this.readPending && this.readParked
+    if (all()) return
+    await this.readKept()
+    if (all() || this.retry !== null || this.stopping) return
     this.retry = this.clock.after(QUIET_MS, () => {
       this.retry = null
       this.save()
     })
   }
 
+  // The lists of the folder before go first and its mark last. So at no moment does storage hold them under no mark or
+  // another folder's, and a start after a crash in between finds lists its mark speaks for. False when storage refused
+  private async emptyKept(): Promise<boolean> {
+    const { drops } = this.folder
+    for (const key of [PENDING, PARKED, BASELINED]) {
+      const set = await this.ctx.try(this.ctx.storage.set({ key, value: [] })).catch(() => null)
+      if (set?.ok !== true) return false
+    }
+    if (!await this.folder.clear()) return false
+    this.lastSaved = this.lastParked = this.lastBaselined = '[]'
+    if (drops === this.folder.drops) this.emptying = false
+    return !this.emptying
+  }
+
   private async writePending(): Promise<void> {
     // What the baseline has under way is kept by its own list, as a start would commit it here as an edit
     const sent = [...this.outstanding].filter(commit => commit.cause !== 'baseline').flatMap(commit => commit.paths)
-    const value = [...new Set([...this.pending.keys(), ...this.outsideSoon, ...sent])].sort()
+    const value = [...new Set([...this.pending.keys(), ...this.outsideSoon, ...sent, ...[...this.later.values()].map(event => event.path!)])].sort()
     const text = JSON.stringify(value)
     if (text !== this.lastSaved) {
       const set = await this.ctx.try(this.ctx.storage.set({ key: PENDING, value })).catch(() => null)
@@ -533,13 +676,16 @@ export class Committer {
   }
 
   // Every note that waits is committed but a held one. A held note and a failed commit's paths stay in storage for the
-  // next start. A commit an outside change queues meanwhile is waited for too
+  // next start. A commit an outside change queues meanwhile is waited for too. When it can't be known whether the notes
+  // folder is still the one these are of, none is committed and all stay in storage under the mark
   private async stop(): Promise<void> {
     this.stopping = true
     this.retry?.()
     this.retry = null
     this.baselineWait?.()
+    this.folder.stop()
     if (!this.started) return
+    await this.folder.checking
     this.outsideNow()
     this.apply(stop(this.pending, this.clock.now(), this.held))
     let last: Promise<void>

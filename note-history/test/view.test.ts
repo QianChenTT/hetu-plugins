@@ -398,6 +398,7 @@ describe('the commit list', () => {
       // A change that went unheard may have come from anywhere
       dropped: 'Kept after missed events',
       baseline: 'Kept as on disk',
+      reopened: 'Kept as on disk',
     }
     for (const [cause, row] of Object.entries(rows)) expect(words({ message: MESSAGES[cause as keyof typeof MESSAGES] }), cause).toBe(row)
   })
