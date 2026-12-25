@@ -811,6 +811,30 @@ describe('while the check runs', () => {
     expect(stored(fake, 'baselined')).toContain('todo.md')
   })
 
+  // The new listing names neither: a file that is no note and a note that is gone
+  it.each([
+    ['a file that is no note changed', 'data.csv', (fake: FakeCore) => fake.luoshu.write('data.csv', 'second', { outside: true })],
+    ['a note removed', 'a.md', (fake: FakeCore) => fake.luoshu.remove('a.md')],
+  ])('commits %s between two resyncs of the same folder', async (_name, note, change) => {
+    const { fake } = await onWork()
+    await fake.luoshu.write('data.csv', 'first', { outside: true })
+    await until(async () => (await log(fake, 'data.csv')).length === 1)
+    // A new run, which has heard of neither
+    await fake.stop()
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await tick(50)
+    const reads = held(made)
+    made.resync()
+    await until(() => reads.length === 1)
+    await change(fake)
+    await until(() => (stored(fake, 'pending') as string[] | null)?.includes(note) === true)
+    made.resync()
+    made.bend = {}
+    for (const answer of reads) answer()
+    await until(async () => (await log(fake, note)).length === 2)
+  })
+
   it('commits nothing at a stop before history could say and leaves it to the next start', async () => {
     const { fake, pick, made } = await onWork()
     await fake.luoshu.write('a.md', 'typed')
