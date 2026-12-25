@@ -14,7 +14,7 @@ const MAX_TIP = 200
 
 const ROOT = { display: 'flex', 'flex-direction': 'column', height: '100%', padding: '8px 4px', 'box-sizing': 'border-box' }
 // The page's own text, which a button and an input don't take from around them
-const TEXT = { 'font-family': 'var(--hetu-font-ui)', 'font-size': '13px', color: 'var(--hetu-color-fg)' }
+const TEXT = { 'font-family': 'var(--hetu-font-ui)', 'font-size': 'var(--hetu-font-size)', color: 'var(--hetu-color-fg)' }
 const INPUT = { ...TEXT, 'background-color': 'var(--hetu-color-bg)', padding: '2px 6px', margin: '0 4px', border: '1px solid var(--hetu-color-border)', 'border-radius': 'var(--hetu-radius)' }
 const LIST = { flex: '1 1 0', 'min-height': '0' }
 // A row is a box of the name and, in grey, the folder. The name takes its width first and the folder what is left

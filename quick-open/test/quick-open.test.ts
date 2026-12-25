@@ -179,7 +179,7 @@ describe('the view', () => {
   it('draws the box and the names in the page\'s font and colors, the ring on the row alone', async () => {
     const { drawer, instance, rows, listOf } = await started({ 'a.md': '' })
     await until(() => rows().length === 1)
-    const own = { 'font-family': 'var(--hetu-font-ui)', 'font-size': '13px', color: 'var(--hetu-color-fg)' }
+    const own = { 'font-family': 'var(--hetu-font-ui)', 'font-size': 'var(--hetu-font-size)', color: 'var(--hetu-color-fg)' }
     expect(nodes(drawer.tree(instance())).find(node => node.id === 'filter')).toMatchObject({ style: { ...own, 'background-color': 'var(--hetu-color-bg)' } })
     const row = listOf()!.rows[0] as { focus?: object, children: UiNode[] }
     expect(row.children[0]).toMatchObject({ style: { ...own, outline: 'none' } })
