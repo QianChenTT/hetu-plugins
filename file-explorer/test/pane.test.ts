@@ -1,25 +1,24 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OPEN_GRACE_MS } from '../../hetu/core/api/ui-limits.ts'
-import { deleteWords, OPEN_WITHIN_MS, Pane, keyOf, labelOf, type Row } from '../src/frame/pane.ts'
+import { deleteWords, Pane, keyOf, labelOf, type Row } from '../src/frame/pane.ts'
 import { piecesOf, type ToWorker } from '../src/protocol.ts'
 import { shown } from '../../shared/shown.ts'
 import { treeOf } from '../src/tree.ts'
 
 const question = (path: string) => deleteWords(path, false).question
 
-// A pane with what it posts and opens written down, fed trees as the worker would send them. clock.now is its time
+// A pane with what it posts and opens written down, fed trees as the worker would send them.
 function pane(mac = false) {
-  const clock = { now: 0 }
   const posted: ToWorker[] = []
   const opened: string[] = []
-  const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path) }, { mac, now: () => clock.now })
+  const made = new Pane({ post: data => posted.push(data), open: path => opened.push(path) }, { mac })
   let seq = 0
   const feed = (paths: string[], open: string[] = []) => {
     for (const piece of piecesOf(treeOf([paths]), new Set(open), 'r1', ++seq)) made.receive(piece)
   }
-  return { pane: made, posted, opened, feed, clock }
+  return { pane: made, posted, opened, feed }
 }
 
 const text = (row: Row) => (row.kind === 'folder' ? `${row.open ? '▾' : '▸'} ${labelOf(row)}` : labelOf(row))
@@ -582,6 +581,10 @@ describe('what can go astray between the worker and the frame', () => {
 })
 
 describe('a note just made', () => {
+  // The clocks a page has, so a deadline by any of them shows
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => void vi.useRealTimers())
+
   // Create asked by the human's press, then answered after ms
   function made(ms: number, meanwhile: (of: ReturnType<typeof pane>) => void = () => {}, kind: 'create' | 'rename' = 'create') {
     const of = pane()
@@ -590,29 +593,21 @@ describe('a note just made', () => {
     if (kind === 'create') of.pane.creating()
     else of.pane.renaming()
     of.pane.typed('n')
-    of.clock.now = 10_000
     of.pane.pressed()
     of.pane.submit()
     const { ask } = of.posted.at(-1) as { ask: number }
-    of.clock.now += ms
+    vi.advanceTimersByTime(ms)
     meanwhile(of)
     of.pane.receive({ type: 'answer', ask, ok: true, path: 'n.md' })
     return of
   }
 
-  it('is opened while the press that made it is worth an open, and selected', () => {
-    const { pane: after, opened } = made(OPEN_WITHIN_MS)
+  // Past OPEN_GRACE_MS hetu opens it beside the note in front as the plugin's, which is hetu's to say and not the frame's
+  it.each([0, OPEN_GRACE_MS, 60_000])('is opened and selected when its answer comes %i ms after the press', ms => {
+    const { pane: after, opened } = made(ms)
     expect(opened).toEqual(['n.md'])
     expect(after.selected).toBe('note:n.md')
     expect(after.mode).toEqual({ kind: 'none' })
-  })
-
-  // hetu would open it in the background as the plugin's
-  it('stays selected with nothing opened once the press is worth none', () => {
-    const { pane: after, opened } = made(OPEN_WITHIN_MS + 1)
-    expect(opened).toEqual([])
-    expect(after.selected).toBe('note:n.md')
-    expect(OPEN_WITHIN_MS).toBeLessThan(OPEN_GRACE_MS)
   })
 
   it.each<[string, (of: ReturnType<typeof pane>) => void]>([
@@ -624,15 +619,15 @@ describe('a note just made', () => {
     }],
     ['left the frame', of => of.pane.left()],
     ['closed the box', of => of.pane.cancel()],
-  ])('is not opened when the human has %s meanwhile', (_, meanwhile) => {
-    expect(made(10, meanwhile).opened).toEqual([])
+  ])('is not opened when the human has %s meanwhile, soon or late', (_, meanwhile) => {
+    for (const ms of [10, 60_000]) expect(made(ms, meanwhile).opened).toEqual([])
   })
 
-  it('counts the press from its release, as hetu does', () => {
-    const { opened } = made(OPEN_WITHIN_MS + 100, of => {
-      of.clock.now -= OPEN_WITHIN_MS
-      of.pane.released()
-      of.clock.now += OPEN_WITHIN_MS
+  // The same ask pressed again on a slow machine, which is no other thing done
+  it('is opened once when Enter is pressed again in its box while the write is out', () => {
+    const { opened } = made(2000, of => {
+      of.pane.pressed()
+      of.pane.submit()
     })
     expect(opened).toEqual(['n.md'])
   })

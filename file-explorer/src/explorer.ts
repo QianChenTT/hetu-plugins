@@ -2,7 +2,7 @@ import type { PluginContext, Refused, UiEvent } from '@hetu/sdk'
 import { runName } from '../../shared/run.ts'
 import { listAll } from './listing.ts'
 import { piecesOf, type ToFrame, type ToWorker, toWorker } from './protocol.ts'
-import { GAP_MS, Refresher } from './refresh.ts'
+import { GAP_MS, Refresher } from '../../shared/refresh.ts'
 import { type Folder, folderPaths, isNote, treeOf } from './tree.ts'
 
 // The folders the human opened, kept in storage under this key

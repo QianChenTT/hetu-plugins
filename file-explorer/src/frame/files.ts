@@ -42,7 +42,7 @@ function start(view: FrameView): void {
   ask.setAttribute('aria-label', 'Delete')
 
   const mac = navigator.platform.startsWith('Mac')
-  const pane = new Pane({ post: data => view.post(data), open: path => view.open(path) }, { mac, now: () => performance.now() })
+  const pane = new Pane({ post: data => view.post(data), open: path => view.open(path) }, { mac })
   const elements = new Map<string, HTMLDivElement>()
   const drawnRows = new WeakMap<HTMLDivElement, Drawn>()
   let drawnMode: Mode = pane.mode
@@ -232,7 +232,6 @@ function start(view: FrameView): void {
   // The human's presses as hetu counts them, heard before anything they do
   const enter = (event: KeyboardEvent) => event.key === 'Enter' && !event.repeat && !event.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey
   window.addEventListener('mousedown', () => pane.pressed(), true)
-  window.addEventListener('mouseup', () => pane.released(), true)
   window.addEventListener('keydown', event => {
     if (enter(event)) pane.pressed()
   }, true)

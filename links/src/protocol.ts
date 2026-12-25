@@ -1,8 +1,8 @@
 // What the worker sends its frame over the view's port, plain data, in pieces (shared/lines.ts). The frame says ready
 // and nothing else
 
-// A line of the view in the order drawn: words about the view, a list's header, a link to no note or a note's row in
-// the list of notes linking in, of links out or of notes that use an old name
+// A line of the view in the order drawn: words about the view, a list's header, a link to no note, whether to a file or
+// to nothing, or a note's row in the list of notes linking in, of links out or of notes that use an old name
 export type Line =
   | { readonly kind: 'words' | 'header' | 'missing', readonly text: string }
   | { readonly kind: 'note', readonly list: 'in' | 'out' | 'old', readonly path: string, readonly text: string }

@@ -341,10 +341,12 @@ describe('a note with no history', () => {
   }
   const texts = (tree: UiNode) => all(tree).flatMap(node => ('text' in node ? [node.text] : []))
   const entry: HistoryCommit = { commit: 'c1', date: '2026-11-23T10:00:00Z', author: 'a', committer: 'c', message: 's' }
-  const line = 'No history yet, it starts with the next save'
+  const line = 'No history yet, the first version is kept once 30 seconds pass with no save'
 
-  it('says when the history starts once its log comes back empty', () => {
+  // The line names the wait the committer holds to, so a save alone never makes it untrue
+  it('says when the first version is kept once its log comes back empty', () => {
     expect(texts(viewOf(look))).toContain(line)
+    expect(QUIET_MS).toBe(30_000)
   })
 
   it('says nothing of it beside commits, a refused log or a note history never took', () => {

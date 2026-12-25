@@ -1,5 +1,6 @@
 import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { FrameLines } from '../../shared/frame-lines.ts'
+import { Refresher } from '../../shared/refresh.ts'
 import { Current } from './current.ts'
 import { isSpelling, LinkIndex, NOTE } from './links.ts'
 import { Marks } from './marks.ts'
@@ -79,22 +80,38 @@ async function start(ctx: PluginContext): Promise<void> {
   }
 
   // Every page of the listing, a throttled one asked for again. Any other refusal ends it with what was listed
-  async function listAll(): Promise<string[]> {
+  async function listAll(): Promise<{ paths: string[], whole: boolean }> {
     const paths: string[] = []
     let after: string | undefined
     for (let waited = 0; ;) {
       const page = await ctx.try(ctx.luoshu.list(after === undefined ? {} : { after }))
       if (!page.ok) {
-        if (page.refused.code !== 'throttled' || waited >= WAIT_MS) return paths
+        if (page.refused.code !== 'throttled' || waited >= WAIT_MS) return { paths, whole: false }
         await new Promise(resolve => setTimeout(resolve, RETRY_MS))
         waited += RETRY_MS
         continue
       }
       paths.push(...page.value.paths)
-      if (page.value.next === null) return paths
+      if (page.value.next === null) return { paths, whole: true }
       after = page.value.next
     }
   }
+
+  // The files that are no note are known by name alone, so a change to one lists again and reads none. One listing runs
+  // at a time, the one at start among them. A later one cut short leaves the files as they were, the one at start keeps
+  // what it got
+  let listed!: (paths: string[]) => void
+  const atStart = new Promise<string[]>(resolve => { listed = resolve })
+  let first = true
+  async function listFiles(): Promise<void> {
+    const { paths, whole } = await listAll()
+    if (!whole && !first) return
+    first = false
+    index.setFiles(paths)
+    listed(paths)
+    draw()
+  }
+  const files = new Refresher(() => listFiles().catch(threw))
 
   frames.start()
   ctx.ui.on('view.opened', draw)
@@ -108,7 +125,8 @@ async function start(ctx: PluginContext): Promise<void> {
   // A path-less event names no note, so it waits for the resync that follows. A refused subscribe leaves the index as
   // the listing at start made it
   await ctx.try(ctx.events.on(['luoshu.changed', 'luoshu.outside'], async event => {
-    if (event.path === undefined || !event.path.toLowerCase().endsWith(NOTE)) return
+    if (event.path === undefined) return
+    if (!event.path.toLowerCase().endsWith(NOTE)) return files.request()
     // Only a move by hetu names where the note was. A file that was no note before is no moved note
     const from = event.topic === 'luoshu.changed' && event.from?.toLowerCase().endsWith(NOTE) === true ? event.from : null
     if (from !== null) current.moved(from, event.path)
@@ -116,13 +134,17 @@ async function start(ctx: PluginContext): Promise<void> {
     if (from !== null) index.moved(from, event.path)
     changed()
   }, {
-    onResync: () => void readAll(index.paths()).then(changed).catch(threw),
+    onResync: () => {
+      files.request()
+      void readAll(index.paths()).then(changed).catch(threw)
+    },
   }))
 
   // After the subscribe, so a change made while it lists is heard
   void (async () => {
-    const listed = await listAll()
-    await readAll(listed.filter(path => path.toLowerCase().endsWith(NOTE)))
+    files.request()
+    const paths = await atStart
+    await readAll(paths.filter(path => path.toLowerCase().endsWith(NOTE)))
     listing = false
     await current.refresh()
     changed()
