@@ -3,6 +3,7 @@ import type { EditorState, Extension, Text } from '@codemirror/state'
 import { IterMode, type SyntaxNode } from '@lezer/common'
 import { parser } from '@lezer/markdown'
 import { additions, runKinds as additionKinds } from './additions/index.ts'
+import { HEADING } from './standard/blocks.ts'
 import { frontmatterEnd, frontmatterLines } from './standard/frontmatter.ts'
 import { otherKinds, runKinds, standard } from './standard/index.ts'
 import type { Element, Mark, MarkStyle, Page, Range } from './syntax.ts'
@@ -65,8 +66,9 @@ export function hiddenMarks(
   waits: (element: Named, end: number, ownLine: boolean) => boolean = () => false, late: () => void = () => {},
 ): Element[] {
   const elements = new Map<string, Element>()
-  // The elements whose opening markers start a line of their text
+  // The elements whose opening markers start a line of their text, and those of them that are headings
   const opening = new Set<Element>()
+  const headings = new Set<Element>()
   const groups = new Map<string, string>()
   const elementOf = (node: SyntaxNode) => {
     const key = `${node.name} ${node.from}`
@@ -74,6 +76,7 @@ export function hiddenMarks(
     if (element === undefined) {
       elements.set(key, element = { from: node.from, to: node.to, marks: [] })
       if (lineOpeners.has(node.name)) opening.add(element)
+      if (lineOpeners.has(node.name) && HEADING.test(node.name)) headings.add(element)
     }
     return element
   }
@@ -134,15 +137,17 @@ export function hiddenMarks(
       },
     })
   }
-  showLoneOpeners(state.doc, elements.values(), opening, line => waits({ name: LONE_OPENERS, ...line }, line.to, true))
+  showLoneOpeners(state.doc, elements.values(), opening, headings, line => waits({ name: LONE_OPENERS, ...line }, line.to, true))
   return [...elements.values()]
 }
 
-// The opening markers of a line they alone would hide whole, as ## or > with nothing after, shown while the line waits:
-// hetu's caret on a line with nothing shown takes the next key onto the line above. They hide once text follows them or
-// once the line no longer waits. Only the markers of that line are shown, never the rest of a quote it is in
-function showLoneOpeners(doc: Text, elements: Iterable<Element>, opening: ReadonlySet<Element>, waits: (line: Range) => boolean): void {
-  type Line = { from: number, to: number, shown: boolean, hides: { mark: Mark & { kind: 'hide' }, opens: boolean }[] }
+// The opening markers of a line they alone would hide whole, as ## or > with nothing after: hetu's caret on a line with
+// nothing shown takes the next key onto the line above. A heading's is always shown, a quote's only while the line waits.
+// Either hides once text follows it. Only the markers of that line are shown, never the rest of a quote it is in
+function showLoneOpeners(
+  doc: Text, elements: Iterable<Element>, opening: ReadonlySet<Element>, headings: ReadonlySet<Element>, waits: (line: Range) => boolean,
+): void {
+  type Line = { from: number, to: number, shown: boolean, hides: { mark: Mark & { kind: 'hide' }, opens: boolean, heading: boolean }[] }
   const all = [...elements]
   const lines = new Map<number, Line>()
   const each = (from: number, to: number, put: (line: Line) => void) => {
@@ -157,8 +162,9 @@ function showLoneOpeners(doc: Text, elements: Iterable<Element>, opening: Readon
   }
   for (const element of all) {
     const opens = opening.has(element)
+    const heading = headings.has(element)
     for (const mark of element.marks) {
-      if (mark.kind === 'hide') each(mark.from, mark.to, line => void line.hides.push({ mark, opens: opens && mark.edge === 'open' }))
+      if (mark.kind === 'hide') each(mark.from, mark.to, line => void line.hides.push({ mark, opens: opens && mark.edge === 'open', heading }))
       else if (mark.kind === 'widget' || mark.kind === 'task' || mark.kind === 'table') each(mark.from, mark.to, line => void (line.shown = true))
     }
   }
@@ -167,7 +173,11 @@ function showLoneOpeners(doc: Text, elements: Iterable<Element>, opening: Readon
     if (line.shown || line.to === line.from || !line.hides.every(one => one.opens)) continue
     let at = line.from
     for (const { mark } of [...line.hides].sort((a, b) => a.mark.from - b.mark.from)) if (mark.from <= at) at = Math.max(at, mark.to)
-    if (at >= line.to && waits({ from: line.from, to: line.to })) for (const { mark } of line.hides) lone.add(mark)
+    if (at < line.to) continue
+    const always = line.hides.filter(one => one.heading)
+    // A line of headings' openers alone is not asked about, as nothing on it waits
+    const whole = always.length < line.hides.length && waits({ from: line.from, to: line.to })
+    for (const { mark } of whole ? line.hides : always) lone.add(mark)
   }
   if (lone.size > 0) for (const element of all) element.marks = element.marks.filter(mark => !lone.has(mark))
 }
