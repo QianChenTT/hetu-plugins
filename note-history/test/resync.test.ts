@@ -18,7 +18,8 @@ function plugin() {
   const clock = new TestClock()
   const made = {
     committer: null as Committer | null, clock, bend: {} as Bend, sent: [] as { message: string, paths: string[] }[],
-    writes: [] as { key: string, value: unknown }[], refuseWrite: (_key: string) => false, refuseRead: (_key: string): string | null => null, resync: () => {},
+    writes: [] as { key: string, value: unknown }[], refuseWrite: (_key: string) => false, refuseRead: (_key: string): string | null => null, tooLarge: false,
+    resync: () => {}, ends: () => {},
   }
   const spec = definePlugin({
     start: ctx => {
@@ -41,10 +42,12 @@ function plugin() {
       }
       const on: PluginContext['events']['on'] = (topics, handler, options) => {
         made.resync = () => options!.onResync!(['luoshu.changed', 'luoshu.outside'])
+        made.ends = () => options!.onEnded!(new Refused('switched-off', 'events.subscribe'), ['luoshu.changed', 'luoshu.outside'])
         return ctx.events.on(topics, handler, options)
       }
       const set: PluginContext['storage']['set'] = async args => {
         if (made.refuseWrite(args.key)) throw new Refused('unavailable', 'storage.set')
+        if (made.tooLarge && args.key === 'baselined') throw new Refused('failed', 'storage.set', { reason: 'too-large' })
         await ctx.storage.set(args)
         made.writes.push({ key: args.key, value: args.value })
       }
@@ -373,7 +376,8 @@ describe('where history can\'t show the folder is the same', () => {
 describe('lists with no mark, as a version before it left them', () => {
   const NAMES = Object.keys(WORK)
 
-  // An edit of todo.md and a removal of gone.md wait, and every call but storage is refused as hetu refuses it with no gate
+  // An edit of todo.md and a removal of gone.md wait, and every call but storage is refused as hetu refuses it with no
+  // gate, so neither is sent before the check could ask
   async function upgraded() {
     const { fake, pick } = folders({ ...WORK, 'gone.md': 'work gone' })
     await committedBefore(fake, [...NAMES, 'gone.md'])
@@ -383,7 +387,9 @@ describe('lists with no mark, as a version before it left them', () => {
     const { spec, made } = plugin()
     made.bend = { commit: refuse('policy-down'), read: refuse('policy-down'), log: refuse('policy-down'), list: refuse('policy-down') }
     await fake.start(spec)
-    await until(() => made.sent.length === 1 && made.committer!.waiting().length === 2)
+    await tick(50)
+    expect(made.sent).toEqual([])
+    expect(stored(fake, 'pending')).toEqual(['gone.md', 'todo.md'])
     return { fake, pick, made }
   }
 
@@ -406,7 +412,7 @@ describe('lists with no mark, as a version before it left them', () => {
     made.bend = { log: async real => (++logs === 1 ? { commits: [] } : real()) }
     made.resync()
     await until(async () => (await log(fake, 'gone.md')).length === 2)
-    expect((await messages(fake, 'todo.md'))[0]).toBe(MESSAGES.dropped)
+    expect((await messages(fake, 'todo.md'))[0]).toBe(MESSAGES.start)
   })
 
   it.each([
@@ -423,6 +429,47 @@ describe('lists with no mark, as a version before it left them', () => {
     expect(made.committer!.waiting()).toEqual([])
   })
 
+  // An edit of Work waits and School is picked while the plugin is off
+  async function pickedWhileOff() {
+    const { fake, pick } = folders(WORK)
+    await committedBefore(fake, NAMES)
+    await keep(fake, { baselined: NAMES, pending: ['todo.md'] })
+    pick('school', SCHOOL)
+    const { spec, made } = plugin()
+    return { fake, spec, made }
+  }
+
+  it('land nothing in another folder at a start that hears of no resync', async () => {
+    const { fake, spec, made } = await pickedWhileOff()
+    await fake.start(spec)
+    await settled(fake, Object.keys(SCHOOL))
+    expect(made.sent).toEqual([{ message: MESSAGES.reopened, paths: Object.keys(SCHOOL) }])
+  })
+
+  it('land nothing in another folder when storage can be read only after the start', async () => {
+    const { fake, spec, made } = await pickedWhileOff()
+    made.refuseRead = () => 'unavailable'
+    await fake.start(spec)
+    await tick(50)
+    made.refuseRead = () => null
+    made.clock.advance(QUIET_MS)
+    await settled(fake, Object.keys(SCHOOL))
+    expect(made.sent).toEqual([{ message: MESSAGES.reopened, paths: Object.keys(SCHOOL) }])
+  })
+
+  it.each([1, 2, 3])('land nothing in another folder at the start after a crash with %d of them emptied', async count => {
+    const { fake, spec, made } = await pickedWhileOff()
+    made.refuseWrite = () => made.writes.length >= count
+    await fake.start(spec)
+    await until(() => made.writes.length === count)
+    await tick(50)
+    await fake.stop()
+    await fake.start(plugin().spec)
+    await settled(fake, Object.keys(SCHOOL))
+    const said = [...await messages(fake, 'todo.md'), ...await messages(fake, 'b.md')]
+    expect(said.filter(message => message !== MESSAGES.reopened && message !== MESSAGES.baseline)).toEqual([])
+  })
+
   // Nothing tells the two apart, and dropping the lists would lose the edits of a folder that is the same
   it('are taken as the folder\'s own where another holds the same names and a commit of each, whose other notes get a version', async () => {
     const { fake, pick, made } = await upgraded()
@@ -432,7 +479,7 @@ describe('lists with no mark, as a version before it left them', () => {
     made.bend = {}
     made.resync()
     await until(async () => (await log(fake, 'todo.md')).length === 2)
-    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.dropped, 'before'])
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.start, 'before'])
     await until(async () => (await log(fake, 'b.md')).length === 1)
     expect(await messages(fake, 'b.md')).toEqual([MESSAGES.baseline])
   })
@@ -701,6 +748,52 @@ describe('the lists kept in storage', () => {
     await fake.start(plugin().spec)
     await settled(fake, ['todo.md'])
     expect(await messages(fake, 'a.md')).toEqual([MESSAGES.start])
+  })
+
+  it.each([1, 2, 3])('lose no edit of the folder before to a crash with %d of them emptied', async count => {
+    const { fake, pick } = await onWork()
+    await fake.stop()
+    // A run that kept neither note itself, so both stay on the list when changed
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await tick(50)
+    await fake.luoshu.write('todo.md', 'typed')
+    await until(() => JSON.stringify(stored(fake, 'pending')) === '["todo.md"]')
+    await tick(50)
+    const from = made.writes.length
+    made.refuseWrite = () => made.writes.length >= from + count
+    pick('school', SCHOOL)
+    made.resync()
+    await until(() => made.writes.length === from + count)
+    await tick(50)
+    await fake.stop()
+    pick('work')
+    await fake.start(plugin().spec)
+    await until(async () => (await log(fake, 'todo.md')).length === 2)
+    expect(await log(fake, 'a.md')).toHaveLength(1)
+  })
+
+  // Else a crash would leave the notes saved while nothing was heard on the list of an earlier run
+  it('lose the notes kept once changes went unheard, though the list was too large to store before', async () => {
+    const { fake, pick } = await onWork()
+    await fake.stop()
+    pick('work', { 'new.md': 'made while it was off' })
+    const { spec, made } = plugin()
+    made.tooLarge = true
+    await fake.start(spec)
+    await until(async () => (await log(fake, 'new.md')).length === 1)
+    await tick(50)
+    expect(stored(fake, 'baselined')).toEqual(Object.keys(WORK))
+    made.tooLarge = false
+    const listed = gate()
+    made.bend.list = async real => {
+      await listed.opened
+      return real()
+    }
+    made.ends()
+    made.resync()
+    await until(() => JSON.stringify(stored(fake, 'baselined')) === '[]')
+    listed.open()
   })
 
   it('are emptied before the mark of the folder before goes, and not written again until then', async () => {

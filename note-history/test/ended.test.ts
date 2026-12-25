@@ -212,6 +212,75 @@ describe('note history once its subscription ended', () => {
     expect(await messages(all.fake, 'made.md')).toEqual([MESSAGES.reopened])
   })
 
+  // Work kept by a run before this one, so none of its notes is heard of in this one
+  async function again(change: Record<string, unknown> = {}) {
+    const { fake, drawer, pick } = await onWork()
+    await fake.stop()
+    await fake.start(definePlugin({
+      start: async ctx => { for (const [key, value] of Object.entries(change)) await ctx.storage.set({ key, value: value as null }) },
+    }))
+    await fake.stop()
+    const { made, test } = noteHistory()
+    return { fake, drawer, pick, made, test, view: look(drawer) }
+  }
+
+  it('gives a note saved meanwhile in the same folder a version, an edit that waited its label and a note left as it was none', async () => {
+    const all = await again()
+    const { fake, made, test } = all
+    await fake.start(test.plugin)
+    await tick(50)
+    await fake.luoshu.write('todo.md', 'typed')
+    await until(() => pending(fake) === '["todo.md"]')
+    test.ends()
+    await fake.luoshu.write('a.md', 'saved unheard')
+    await allowed(all)
+    await until(async () => (await log(fake, 'a.md')).length === 2)
+    await kept(fake, ['a.md', 'gone.md'])
+    expect(await messages(fake, 'a.md')).toEqual([MESSAGES.reopened, MESSAGES.baseline])
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.dropped, MESSAGES.baseline])
+    expect(await messages(fake, 'gone.md')).toEqual([MESSAGES.baseline])
+    expect(made.sent).toEqual([MESSAGES.dropped, MESSAGES.reopened])
+  })
+
+  it('gives a note saved meanwhile a version though a commit of it from before was answered after the listing', async () => {
+    const all = await again()
+    const { fake, pick, made, test } = all
+    let answer = () => {}
+    made.commit = async real => {
+      const landed = await real()
+      await new Promise<void>(resolve => { answer = resolve })
+      return landed
+    }
+    pick('work', { 'new.md': 'made while it was off' })
+    await fake.start(test.plugin)
+    await until(async () => (await log(fake, 'new.md')).length === 1)
+    test.ends()
+    made.commit = null
+    await fake.luoshu.write('new.md', 'saved unheard')
+    const { listings } = test
+    await allowed(all)
+    await until(() => test.listings > listings)
+    await tick(50)
+    answer()
+    await until(async () => (await log(fake, 'new.md')).length === 2)
+  })
+
+  // A crash during the listing leaves the note saved meanwhile to the next start
+  it('takes the list kept out of storage before it lists the notes again, once the folder has its mark', async () => {
+    const all = await again({ mark: null })
+    const { fake, test } = all
+    test.refuseOn = 'switched-off'
+    test.lateListings = 1
+    await fake.start(test.plugin)
+    await fake.luoshu.write('a.md', 'saved unheard')
+    await allowed(all)
+    await until(() => test.heldListings() === 1)
+    await until(() => JSON.stringify(stored(fake, 'baselined')) === '[]')
+    expect(stored(fake, 'mark')).toBeTruthy()
+    test.releaseListings()
+    await until(async () => (await log(fake, 'a.md')).length === 2)
+  })
+
   it('takes no note of a listing on its way into the folder it hears again in', async () => {
     const { fake, drawer, pick } = folders(WORK)
     const { made, test } = noteHistory()
