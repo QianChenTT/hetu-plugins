@@ -71,6 +71,9 @@ export class Pane {
   // Why the name box's ask was refused
   private refused: string | null = null
   private asks = 0
+  // The row the human last picked or began to act on, and the latest ask sent by then. An answer to that ask or an
+  // earlier one leaves the selection on it
+  private chose: { readonly key: string, readonly since: number } | null = null
   // The create or rename asked and not yet answered, whose answer closes the box
   private asked: number | null = null
   // The human's last press in the frame while focus stays in it, not yet spent on an open, and the create it asked. Each
@@ -233,7 +236,10 @@ export class Pane {
     }
     this.told = null
     if (mine) this.refused = null
-    if (answer.path !== null) {
+    // The note being renamed, picked at its old name, is followed to the new one
+    const followed = mine && this.mode.kind === 'rename' ? keyOf({ kind: 'note', path: this.mode.from }) : null
+    const passed = this.chose !== null && this.chose.since >= answer.ask && this.chose.key !== followed
+    if (answer.path !== null && !passed) {
       this.resting = null
       this.selected = keyOf({ kind: 'note', path: answer.path })
       this.waiting = this.at.has(this.selected) ? null : answer.path
@@ -257,8 +263,14 @@ export class Pane {
     return this.selected === null ? undefined : this.find(this.selected)
   }
 
+  private choose(key: string): void {
+    this.chose = { key, since: this.asks }
+  }
+
   select(key: string): void {
-    if (!this.at.has(key) || key === this.selected) return
+    if (!this.at.has(key)) return
+    this.choose(key)
+    if (key === this.selected) return
     this.selected = key
     this.resting = null
     this.waiting = null
@@ -376,12 +388,14 @@ export class Pane {
   renaming(): void {
     const row = this.row()
     if (row?.kind !== 'note' || this.typing()) return
+    this.choose(keyOf(row))
     this.show({ kind: 'rename', from: row.path, value: this.fill(row.path.endsWith(NOTE) ? row.path.slice(0, -NOTE.length) : row.path) })
   }
 
   asking(): void {
     const row = this.row()
     if (row?.kind !== 'note' || this.typing()) return
+    this.choose(keyOf(row))
     this.show({ kind: 'confirm', path: row.path })
   }
 
@@ -398,6 +412,8 @@ export class Pane {
   // part of the box still as it was filled goes as the path it was filled with, a bidi mark in it as it is
   submit(): void {
     const mode = this.mode
+    // Enter again while the ask is out asks for that note anew, over a row picked since
+    if (this.asked !== null) this.chose = null
     if (this.asked !== null && this.made?.ask === this.asked && this.press !== null) this.made.press = this.press
     if ((mode.kind !== 'create' && mode.kind !== 'rename') || mode.value.trim() === '' || this.asked !== null) return
     const filled = this.filled
