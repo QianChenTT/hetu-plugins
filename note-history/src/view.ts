@@ -1,5 +1,6 @@
 import type { PluginContext, UiNode } from '@hetu/sdk'
-import { QUIET_MS } from './schedule.ts'
+import { MESSAGES } from './committer.ts'
+import { type Cause, QUIET_MS } from './schedule.ts'
 import { MUTED, plain, weight } from './textPane.ts'
 
 export type LogEntry = Awaited<ReturnType<PluginContext['history']['log']>>['commits'][number]
@@ -36,9 +37,34 @@ const ROW = { width: '100%', 'text-align': 'left', border: '0', 'background-colo
 const ONE_LINE = { 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' }
 const CHOSEN = { 'background-color': 'var(--hetu-color-selection)' }
 
-// The time as history gives it, to the second
+// The names history puts on a commit: this plugin's id on its own, and the door's as the committer of a commit made on an
+// agent's call, whose author is the agent's client id, # and the session's number
+const SELF = 'note-history'
+const DOOR = 'mcp-http-handler'
+// What a row says of each of this plugin's own commits, by why it was made. A change that went unheard, and one kept as
+// hetu closed or started, may have come from outside too, so their rows say neither
+const SAID: Record<Cause, string> = {
+  quiet: 'Edited in hetu',
+  outside: 'Changed outside hetu',
+  stop: 'Kept when hetu closed',
+  start: 'Kept when hetu started',
+  dropped: 'Kept after missed events',
+  baseline: 'Kept as on disk',
+}
+
+// Anyone with a commit grant writes its own message and author, so the message counts only on a commit that names this
+// plugin as both
+function saidOf({ author, committer, message }: LogEntry): string {
+  if (committer === DOOR) return `Edited in hetu by ${author.split('#')[0]}`
+  if (committer !== SELF) return author === committer ? `Recorded by ${committer}` : `Recorded for ${author} by ${committer}`
+  if (author !== SELF) return `Recorded for ${author} by ${committer}`
+  const cause = (Object.keys(MESSAGES) as Cause[]).find(one => MESSAGES[one] === message)
+  return cause === undefined ? 'Kept by history' : SAID[cause]
+}
+
+// The time first, to the minute, so what follows it is read before a narrow pane cuts the row
 export function rowText(entry: LogEntry): string {
-  return `${entry.date.slice(0, 19).replace('T', ' ')} · ${entry.author} · committed by ${entry.committer}`
+  return `${entry.date.slice(0, 16).replace('T', ' ')} · ${saidOf(entry)}`
 }
 
 // The open notes the select offers: the newest opened that fit with the note shown kept among them, each path cut from
