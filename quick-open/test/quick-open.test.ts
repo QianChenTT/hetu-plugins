@@ -314,6 +314,90 @@ describe('listing while the view is used', () => {
   })
 })
 
+// hetu tells view.hidden when the view leaves the screen, as when another tab of its column is picked, and view.shown
+// when it comes on screen or changes size
+describe('a view shown', () => {
+  const onScreen = (drawer: FakeDrawer, instance: string) => drawer.emit({ topic: 'view.shown', instance, width: 200, height: 400 })
+  const offScreen = (drawer: FakeDrawer, instance: string) => drawer.emit({ topic: 'view.hidden', instance })
+  const idle = () => tick(GAP_MS + 100)
+
+  it('lists again after it was hidden, keeping the rows meanwhile and what was typed', async () => {
+    const hold = held()
+    const { made, listing } = listings([undefined, undefined, hold.until])
+    const { fake, drawer, instance, rows, status, type } = await started({ 'a.md': '', 'b.md': '' }, listing)
+    await until(() => rows().length === 2 && status() === null)
+    onScreen(drawer, instance())
+    await idle()
+    type('a')
+    await until(() => rows().length === 1)
+    offScreen(drawer, instance())
+    await idle()
+    const calls = made.calls
+    await fake.luoshu.write('ab.md', '')
+    onScreen(drawer, instance())
+    await until(() => made.calls === calls + 1)
+    expect(rows().map(row => row.name)).toEqual(['a'])
+    hold.release()
+    await until(() => status() === null && rows().map(row => row.name).join() === 'a,ab')
+  })
+
+  // A tab not picked since it opened was never on screen, so hetu told no view.hidden of it
+  it('lists again the first time, and not when it only changes size', async () => {
+    const { made, listing } = listings([])
+    const { fake, drawer, instance, rows, status } = await started({ 'a.md': '' }, listing)
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    await fake.luoshu.write('b.md', '')
+    onScreen(drawer, instance())
+    await until(() => rows().length === 2)
+    await idle()
+    onScreen(drawer, instance())
+    await idle()
+    expect(made.calls).toBe(2)
+  })
+
+  it('asks for no second listing when first shown while its own runs, or when Mod-p opened it', async () => {
+    const hold = held()
+    const { made, listing } = listings([hold.until])
+    const { drawer, instance, rows, status, modP } = await started({ 'a.md': '' }, listing)
+    onScreen(drawer, instance())
+    hold.release()
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    expect(made.calls).toBe(1)
+    await modP()
+    await until(() => made.calls === 2 && status() === null)
+    await idle()
+    onScreen(drawer, instance())
+    await idle()
+    expect(made.calls).toBe(2)
+  })
+})
+
+describe('the status while a listing is owed', () => {
+  it('says it is listing, never that no name matches, while the wait after a listing holds the next one', async () => {
+    const { fake, rows, status, type, modP } = await started({ 'a.md': '' })
+    await until(() => rows().length === 1 && status() === null)
+    await fake.luoshu.write('b.md', '')
+    await modP()
+    type('b')
+    await until(() => rows().length === 0)
+    expect(status()).toBe('Listing notes')
+    await until(() => status() === null && rows().map(row => row.name).join() === 'b')
+  })
+
+  it('stops saying it is listing when the listing throws', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const { status } = await started({ 'a.md': '' }, async () => { throw new Error('a bug') })
+      await until(() => logged.mock.calls.length === 1)
+      await until(() => status() === null, 500)
+    } finally {
+      logged.mockRestore()
+    }
+  })
+})
+
 describe('Ctrl+P twice at once', () => {
   // The second Mod-p could drop the view the first had just opened, leaving it never drawn nor closed
   it('leaves one view, drawn', async () => {
