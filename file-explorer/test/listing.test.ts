@@ -2,7 +2,7 @@ import { definePlugin, type PluginContext, Refused } from '@hetu/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Explorer, subscribe } from '../src/explorer.ts'
 import { listAll, RETRY_MS, WAIT_MS } from '../src/listing.ts'
-import { GAP_MS, Refresher } from '../src/refresh.ts'
+import { GAP_MS, Refresher } from '../../shared/refresh.ts'
 import { close, core, mount, quick, rows, same, tick, until } from './helpers.ts'
 
 afterEach(close)

@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { checkManifest } from '@hetu/sdk/check-manifest'
 import { DRAG_PREFIX } from '@hetu/sdk/frame'
 import { type FakeCore, fakeCore, type FakeCoreOptions, FakeDrawer, type FakeFrame } from '@hetu/sdk/testing'
@@ -10,7 +11,7 @@ import { Current } from '../src/current.ts'
 import { Pane } from '../src/frame/pane.ts'
 import type { Line } from '../src/protocol.ts'
 import { label, linesOf, MAX_ROWS, MAX_TEXT } from '../src/view.ts'
-import links, { RELIST_MS } from '../src/worker.ts'
+import links from '../src/worker.ts'
 
 const root = path.join(import.meta.dirname, '..')
 const manifest = path.join(root, 'hetu-plugin.json')
@@ -37,6 +38,38 @@ async function until(check: () => boolean, ms = 3000): Promise<void> {
     if (Date.now() > end) throw new Error('nothing arrived in time')
     await tick(10)
   }
+}
+
+// links with a listing that answers ms after it took its names, as one of a big folder does. started and ended count the
+// pages asked for and answered, most is the most that were out at once. before runs as each is asked for
+function slowListing(ms: number, before: (call: number, fake: FakeCore) => void = () => {}) {
+  let fake: FakeCore
+  let out = 0
+  const slow = {
+    started: 0,
+    ended: 0,
+    most: 0,
+    on: (made: FakeCore) => { fake = made },
+    plugin: definePlugin({
+      start: ctx => {
+        const list: typeof ctx.luoshu.list = async (...args) => {
+          slow.most = Math.max(slow.most, ++out)
+          before(++slow.started, fake)
+          try {
+            const page = await ctx.luoshu.list(...args)
+            await tick(ms)
+            return page
+          } finally {
+            out--
+            slow.ended++
+          }
+        }
+        // ctx and its luoshu are frozen, so each is copied
+        return links.spec.start(Object.create(ctx, { luoshu: { value: { ...ctx.luoshu, list } } }) as PluginContext)
+      },
+    }),
+  }
+  return slow
 }
 
 type Mounted = { frame: FakeFrame, pane: Pane, opened: (string | null)[] }
@@ -159,18 +192,75 @@ describe('the links view', () => {
 
   // What was listed is still the best word on the files, a short listing says nothing of the rest
   it('keeps the files it knew when a listing after a change is refused', async () => {
+    let refuse = false
+    const slow = slowListing(0, (_, fake) => {
+      if (refuse) fake.luoshu.refuseNext('unavailable')
+      refuse = false
+    })
     const { fake, drawer } = core({ notes: { 'n.md': '![[pic.png]] ![[new.png]]', 'pic.png': 'x' } })
-    await fake.start(links)
+    slow.on(fake)
+    await fake.start(slow.plugin)
     const { pane } = await mount(drawer)
     drawer.openNote('n.md', '')
     await until(() => has(pane, 'outgoing', ['Links (2)', 'pic.png (file)', 'new.png (no note)']))
+    const before = slow.ended
+    refuse = true
     await fake.luoshu.write('new.png', 'x', { outside: true })
-    fake.luoshu.refuseNext('unavailable')
-    await tick(RELIST_MS + 200)
+    await until(() => slow.ended > before)
     expect(section(pane, 'outgoing')).toEqual(['Links (2)', 'pic.png (file)', 'new.png (no note)'])
     await fake.luoshu.write('other.png', 'x', { outside: true })
     await until(() => has(pane, 'outgoing', ['Links (2)', 'pic.png (file)', 'new.png (file)']))
   })
+
+  // Changes go on until three listings began and the first linked file shows, each listing longer than the changes are apart
+  it('lists one at a time while files keep changing under a slow listing, and shows what it listed meanwhile', async () => {
+    const slow = slowListing(800)
+    const { fake, drawer } = core({ notes: { 'n.md': '![[pic.png]]' } })
+    await fake.start(slow.plugin)
+    const { pane } = await mount(drawer)
+    drawer.openNote('n.md', '')
+    await until(() => has(pane, 'outgoing', ['Links (1)', 'pic.png (no note)']))
+    await fake.luoshu.write('pic.png', 'x', { outside: true })
+    let at = 0
+    for (const end = Date.now() + 10_000; slow.started < 3 || !has(pane, 'outgoing', ['Links (1)', 'pic.png (file)']);) {
+      if (Date.now() > end) break
+      await fake.luoshu.write(`more${at++}.png`, 'x', { outside: true })
+      await tick(100)
+    }
+    expect(slow.most).toBe(1)
+    expect(section(pane, 'outgoing')).toEqual(['Links (1)', 'pic.png (file)'])
+  }, 15_000)
+
+  it('shows the last change of a burst made while a slow listing runs', async () => {
+    const slow = slowListing(800)
+    const { fake, drawer } = core({ notes: { 'n.md': '![[last.png]]' } })
+    await fake.start(slow.plugin)
+    const { pane } = await mount(drawer)
+    drawer.openNote('n.md', '')
+    await until(() => has(pane, 'outgoing', ['Links (1)', 'last.png (no note)']))
+    const before = slow.started
+    for (let at = 0; at < 20; at++) await fake.luoshu.write(`burst${at}.png`, 'x', { outside: true })
+    await until(() => slow.started > before)
+    // That listing has its names already, so only a later one holds this file
+    await fake.luoshu.write('last.png', 'x', { outside: true })
+    await until(() => has(pane, 'outgoing', ['Links (1)', 'last.png (file)']), 8000)
+    expect(slow.most).toBe(1)
+  }, 15_000)
+
+  it('keeps the listing at start when one asked for while it ran is refused', async () => {
+    const slow = slowListing(800, (call, fake) => {
+      if (call === 2) fake.luoshu.refuseNext('unavailable')
+    })
+    const { fake, drawer } = core({ notes: { 'n.md': '![[pic.png]]', 'pic.png': 'x' } })
+    slow.on(fake)
+    await fake.start(slow.plugin)
+    const { pane } = await mount(drawer)
+    drawer.openNote('n.md', '')
+    await until(() => slow.started === 1)
+    await fake.luoshu.write('other.png', 'x', { outside: true })
+    await until(() => slow.ended === 2 && !texts(pane).includes('Reading the notes'), 8000)
+    await until(() => has(pane, 'outgoing', ['Links (1)', 'pic.png (file)']))
+  }, 15_000)
 
   it('says None for a list with no note in it', async () => {
     const { fake, drawer } = core({ notes: VAULT })

@@ -1,5 +1,6 @@
 import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { FrameLines } from '../../shared/frame-lines.ts'
+import { Refresher } from '../../shared/refresh.ts'
 import { Current } from './current.ts'
 import { isSpelling, LinkIndex, NOTE } from './links.ts'
 import { Marks } from './marks.ts'
@@ -11,8 +12,6 @@ const BATCH = 16
 // A throttled page of the listing is asked for again after a second, for a minute in all
 const RETRY_MS = 1000
 const WAIT_MS = 60_000
-// Changes to files that are no note heard within this long are one listing
-export const RELIST_MS = 500
 
 // A throw that isn't a refusal is a bug in links. It is logged, so no promise left running ends unhandled
 function threw(err: unknown): void {
@@ -98,21 +97,21 @@ async function start(ctx: PluginContext): Promise<void> {
     }
   }
 
-  // The files that are no note are known by name alone, so a change to one lists again and reads none. A listing cut
-  // short leaves them as they were, and one a newer listing overtook keeps nothing
-  let relist: ReturnType<typeof setTimeout> | null = null
-  let listings = 0
-  function filesSoon(): void {
-    relist ??= setTimeout(() => {
-      relist = null
-      const mine = ++listings
-      void listAll().then(({ paths, whole }) => {
-        if (!whole || mine !== listings) return
-        index.setFiles(paths)
-        draw()
-      }).catch(threw)
-    }, RELIST_MS)
+  // The files that are no note are known by name alone, so a change to one lists again and reads none. One listing runs
+  // at a time, the one at start among them. A later one cut short leaves the files as they were, the one at start keeps
+  // what it got
+  let listed!: (paths: string[]) => void
+  const atStart = new Promise<string[]>(resolve => { listed = resolve })
+  let first = true
+  async function listFiles(): Promise<void> {
+    const { paths, whole } = await listAll()
+    if (!whole && !first) return
+    first = false
+    index.setFiles(paths)
+    listed(paths)
+    draw()
   }
+  const files = new Refresher(() => listFiles().catch(threw))
 
   frames.start()
   ctx.ui.on('view.opened', draw)
@@ -127,7 +126,7 @@ async function start(ctx: PluginContext): Promise<void> {
   // the listing at start made it
   await ctx.try(ctx.events.on(['luoshu.changed', 'luoshu.outside'], async event => {
     if (event.path === undefined) return
-    if (!event.path.toLowerCase().endsWith(NOTE)) return filesSoon()
+    if (!event.path.toLowerCase().endsWith(NOTE)) return files.request()
     // Only a move by hetu names where the note was. A file that was no note before is no moved note
     const from = event.topic === 'luoshu.changed' && event.from?.toLowerCase().endsWith(NOTE) === true ? event.from : null
     if (from !== null) current.moved(from, event.path)
@@ -136,16 +135,15 @@ async function start(ctx: PluginContext): Promise<void> {
     changed()
   }, {
     onResync: () => {
-      filesSoon()
+      files.request()
       void readAll(index.paths()).then(changed).catch(threw)
     },
   }))
 
   // After the subscribe, so a change made while it lists is heard
   void (async () => {
-    const mine = ++listings
-    const { paths } = await listAll()
-    if (mine === listings) index.setFiles(paths)
+    files.request()
+    const paths = await atStart
     await readAll(paths.filter(path => path.toLowerCase().endsWith(NOTE)))
     listing = false
     await current.refresh()
