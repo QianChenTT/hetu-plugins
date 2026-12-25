@@ -155,7 +155,7 @@ const TOOLS: Readonly<Record<string, Tool>> = Object.freeze({
       const capabilities = [...new Set(args.access as string[])].flatMap(kind => ASKED[kind].map(item => ({ ...item, paths })))
       try {
         const { asked } = await agent.call('core', 'identityAsk', { capabilities }) as { asked: string }
-        return asked === 'granted' ? { access: 'granted', lasts: 'until hetu quits' } : { access: 'waiting', next: WAITING }
+        return asked === 'granted' ? { access: 'granted', lasts: 'until hetu quits or another notes folder is picked' } : { access: 'waiting', next: WAITING }
       } catch (error) {
         if (error instanceof Refused && Object.hasOwn(ASK_REFUSED, error.code)) throw new Unmet(ASK_REFUSED[error.code])
         throw error

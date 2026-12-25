@@ -60,7 +60,7 @@ The list is written by hand in `src/tools.ts` and held to `test/tools-list.json`
 
 ## Grants
 
-What an agent may do is what the human gave its client, through `request_access` and the trusted window. A client's grants are kept by its id, the label up to the first `#`, so every session of one client shares them. They last until hetu quits. An ask answers granted when the client holds it all already, else waiting while the human decides. The agent calls again with the same access and paths to learn the answer. An ask nobody answers lapses after 5 minutes and a Cancel pauses the client's asks for a minute
+What an agent may do is what the human gave its client, through `request_access` and the trusted window. A client's grants are kept by its id, the label up to the first `#`, so every session of one client shares them. They last until hetu quits or another notes folder is picked. An ask answers granted when the client holds it all already, else waiting while the human decides. The agent calls again with the same access and paths to learn the answer. An ask nobody answers lapses after 5 minutes and a Cancel pauses the client's asks for a minute
 
 - `read` gives reading and listing
 - `write` gives writing and asks to record those writes in history
