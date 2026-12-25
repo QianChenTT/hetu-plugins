@@ -42,7 +42,7 @@ function start(view: FrameView): void {
   ask.setAttribute('aria-label', 'Delete')
 
   const mac = navigator.platform.startsWith('Mac')
-  const pane = new Pane({ post: data => view.post(data), open: path => view.open(path) }, { mac })
+  const pane = new Pane({ post: data => view.post(data), open: path => view.open(path), dropTokens: () => drags.drop() }, { mac })
   const elements = new Map<string, HTMLDivElement>()
   const drawnRows = new WeakMap<HTMLDivElement, Drawn>()
   let drawnMode: Mode = pane.mode

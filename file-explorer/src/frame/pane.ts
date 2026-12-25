@@ -19,8 +19,9 @@ export type Mode =
   | { readonly kind: 'rename', readonly from: string, readonly value: string }
   | { readonly kind: 'confirm', readonly path: string }
 
-// What the pane does outside itself: a message to the worker, a note opened in front as the human's
-export type Out = { post(data: ToWorker): void, open(path: string): void }
+// What the pane does outside itself: a message to the worker, a note opened in front as the human's and the drag tokens
+// taken so far dropped
+export type Out = { post(data: ToWorker): void, open(path: string): void, dropTokens(): void }
 // Whether the frame runs on a Mac, whose delete key sends Backspace
 export type Where = { readonly mac: boolean }
 
@@ -29,6 +30,8 @@ const NONE: Mode = { kind: 'none' }
 // Trees in a row that neither show the note the selection waits for nor open a folder toward it, after which it is
 // taken as gone, made and removed before a tree showed it
 const WAIT_TREES = 3
+const REREAD = 'The notes were read again'
+const READING = 'The notes are being read again, try in a moment'
 
 // A folder and a note may share a path, so a row is named by both
 export const keyOf = (row: Pick<Row, 'kind' | 'path'>) => `${row.kind}:${row.path}`
@@ -52,8 +55,8 @@ export class Pane {
   private readonly where: Where
   private readonly at = new Map<string, number>()
   private listed = new Map<string, Listed>()
-  // The worker's run, the tree whose pieces are coming, put together by folder with the count of pieces taken, the seq
-  // of the last one shown and the seq of the last tree asked for again
+  // The run of the tree shown, the tree whose pieces are coming, put together by folder with the count of pieces taken,
+  // the seq of the last one shown and the seq of the last tree asked for again
   private run: string | null = null
   private building: { seq: number, parts: number, folders: Map<string, { folders: string[], notes: string[] }> } | null = null
   private shownSeq = -1
@@ -74,6 +77,12 @@ export class Pane {
   // The row the human last picked or began to act on, and the latest ask sent by then. An answer to that ask or an
   // earlier one leaves the selection on it
   private chose: { readonly key: string, readonly since: number } | null = null
+  // The question last put to the human about a note, by its number, and the last ask from before the notes were read
+  // again, whose answer is about the rows before
+  private question = 0
+  private before = 0
+  // The rows are from before a resync, so nothing is asked about them until the tree listed after it comes
+  private old = false
   // The create or rename asked and not yet answered, whose answer closes the box
   private asked: number | null = null
   // The path each rename out was asked from, kept past the box being closed
@@ -129,9 +138,18 @@ export class Pane {
       return this.changed()
     }
     if (message.type === 'answer') return this.answered(message)
-    // A new run numbers its trees from 1 again and has no ask of this frame's out
+    if (message.type === 'resync') {
+      this.reread()
+      this.old = true
+      return this.changed()
+    }
+    // A new run may number its trees from 1 again and has no ask of this frame's out. One that comes with no resync
+    // heard before it, as from a worker started again, may list another notes folder too
     if (message.run !== this.run) {
       const again = this.run !== null
+      if (again && !this.old) this.reread()
+      this.old = false
+      if (this.told === READING) this.told = null
       this.run = message.run
       this.shownSeq = -1
       this.askedAgain = -1
@@ -161,6 +179,38 @@ export class Pane {
     this.listed = new Map([...this.building.folders].map(([path, held]) => [path, { path, ...held }]))
     this.building = null
     this.showTree()
+  }
+
+  // The rows shown may be of another notes folder than the one there now. The delete question and the rename box close,
+  // since the note they name may be another one there, and a line says so with the name typed. The box of a new note
+  // stays with its text, since it names no note there is, and its line asks to look at the path. No row stays selected,
+  // so a Delete is about a row picked since
+  private reread(): void {
+    const { mode } = this
+    if (mode.kind === 'confirm') this.told = `${REREAD}, so the question about ${mode.path} closed. Nothing was deleted`
+    if (mode.kind === 'rename') {
+      const typed = mode.value === this.filled?.text ? '' : `. You typed ${mode.value}`
+      this.told = `${REREAD}, so the rename of ${mode.from} closed${typed}`
+    }
+    if (mode.kind === 'create') this.refused = `${REREAD}, look at the path before you create it`
+    else this.mode = NONE
+    this.before = this.asks
+    this.asked = null
+    this.made = null
+    this.chose = null
+    this.waiting = null
+    this.folding.clear()
+    this.resting = this.selected ?? this.resting
+    this.selected = null
+    this.out.dropTokens()
+  }
+
+  // Whether the rows are too old to ask about, with a line saying so unless the listing's own refusal shows
+  private stale(): boolean {
+    if (!this.old) return false
+    this.told = this.listing === null ? READING : null
+    this.changed()
+    return true
   }
 
   // The rows of the new tree, the selection kept on its row, else moved to the row now in its place when a folder closed
@@ -227,7 +277,17 @@ export class Pane {
     return false
   }
 
+  // An ask from before the notes were read again ends in a line, beside the one that told what closed. The note it made
+  // or moved may be in the folder before, so it is neither selected nor opened
+  private answeredLate(answer: Extract<ReturnType<typeof toFrame>, { type: 'answer' }>): void {
+    if (answer.ok && answer.path === null) return
+    const text = answer.ok ? `${answer.path} was saved before the notes were read again` : answer.text
+    this.told = this.told === null ? text : `${this.told}. ${text}`
+    this.changed()
+  }
+
   private answered(answer: Extract<ReturnType<typeof toFrame>, { type: 'answer' }>): void {
+    if (answer.ask <= this.before) return this.answeredLate(answer)
     const mine = answer.ask === this.asked
     if (mine) this.asked = null
     const made = this.made?.ask === answer.ask ? this.made : null
@@ -384,6 +444,7 @@ export class Pane {
 
   // A new note starts in the selected folder, or in the selected note's
   creating(): void {
+    if (this.stale()) return
     const row = this.row()
     const at = row === undefined ? '' : row.kind === 'folder' ? `${row.path}/` : row.path.slice(0, row.path.lastIndexOf('/') + 1)
     this.show({ kind: 'create', value: this.fill(at) })
@@ -392,16 +453,23 @@ export class Pane {
   // On the selected note: the box holds the path less .md as New note's does and the worker puts .md back
   renaming(): void {
     const row = this.row()
-    if (row?.kind !== 'note' || this.typing()) return
+    if (row?.kind !== 'note' || this.typing() || this.stale()) return
     this.choose(keyOf(row))
+    this.put(row.path)
     this.show({ kind: 'rename', from: row.path, value: this.fill(row.path.endsWith(NOTE) ? row.path.slice(0, -NOTE.length) : row.path) })
   }
 
   asking(): void {
     const row = this.row()
-    if (row?.kind !== 'note' || this.typing()) return
+    if (row?.kind !== 'note' || this.typing() || this.stale()) return
     this.choose(keyOf(row))
+    this.put(row.path)
     this.show({ kind: 'confirm', path: row.path })
+  }
+
+  // The worker told as the human is asked, so the yes is about the note as it is now
+  private put(path: string): void {
+    this.out.post({ type: 'question', question: ++this.question, run: this.run ?? '', path })
   }
 
   cancel(): void {
@@ -420,14 +488,14 @@ export class Pane {
     // Enter again while the ask is out asks for that note anew, over a row picked since
     if (this.asked !== null) this.chose = null
     if (this.asked !== null && this.made?.ask === this.asked && this.press !== null) this.made.press = this.press
-    if ((mode.kind !== 'create' && mode.kind !== 'rename') || mode.value.trim() === '' || this.asked !== null) return
+    if ((mode.kind !== 'create' && mode.kind !== 'rename') || mode.value.trim() === '' || this.asked !== null || this.stale()) return
     const filled = this.filled
     const value = filled !== null && mode.value.startsWith(filled.text) ? `${filled.path}${mode.value.slice(filled.text.length)}` : mode.value
     const ask = ++this.asks
     this.asked = ask
     this.made = mode.kind === 'create' && this.press !== null ? { ask, press: this.press } : null
     if (mode.kind === 'rename') this.renames.set(ask, mode.from)
-    this.out.post(mode.kind === 'create' ? { type: 'create', ask, path: value } : { type: 'rename', ask, from: mode.from, to: value })
+    this.out.post(mode.kind === 'create' ? { type: 'create', ask, run: this.run ?? '', path: value } : { type: 'rename', ask, question: this.question, from: mode.from, to: value })
   }
 
   // The question closes before the ask goes, so a Yes clicked again finds nothing to confirm. Its row is no longer
@@ -438,6 +506,6 @@ export class Pane {
     this.selected = null
     this.resting = keyOf({ kind: 'note', path })
     this.show(NONE)
-    this.out.post({ type: 'delete', ask: ++this.asks, path })
+    this.out.post({ type: 'delete', ask: ++this.asks, question: this.question, path })
   }
 }

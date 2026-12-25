@@ -8,21 +8,27 @@ export type Listed = { readonly path: string, readonly folders: string[], readon
 
 // The frame shows the root and each folder a tree message lists, a folder listed being an open one. A tree goes in
 // pieces, numbered from 0 under one seq, a big folder's names split across pieces in order, and the frame shows it once
-// the last piece came. run names the worker's run, whose seq starts again at 1
+// the last piece came. run names what the tree was listed in: the worker's run, renamed at each resync, since the notes
+// folder may be another one from there on. seq never goes back within one name. resync says so before the tree listed
+// after it comes, so nothing asked about an older row goes on
 export type ToFrame =
   | { type: 'tree', run: string, seq: number, part: number, last: boolean, folders: Listed[] }
   | { type: 'status', text: string | null }
+  | { type: 'resync' }
   | { type: 'answer', ask: number, ok: true, path: string | null }
   | { type: 'answer', ask: number, ok: false, text: string }
 
 // ready asks for the whole tree, as a frame does once it loads, on a piece missing or on a new run. fold opens or
-// closes a folder, the rest are the frame's asks, each answered by its number
+// closes a folder. question says the human is asked about a note of the tree named run, to delete it or for its new
+// path, and has no answer: the worker keeps the version the note has then, one question for each frame. The rest are the
+// frame's asks, each answered by its number, a rename and a delete naming the question they answer
 export type ToWorker =
   | { type: 'ready' }
   | { type: 'fold', path: string, open: boolean }
-  | { type: 'create', ask: number, path: string }
-  | { type: 'rename', ask: number, from: string, to: string }
-  | { type: 'delete', ask: number, path: string }
+  | { type: 'question', question: number, run: string, path: string }
+  | { type: 'create', ask: number, run: string, path: string }
+  | { type: 'rename', ask: number, question: number, from: string, to: string }
+  | { type: 'delete', ask: number, question: number, path: string }
 
 // The folders shown: the root, then each open folder whose folders above are open, depth first
 function shownFolders(root: Folder, open: ReadonlySet<string>): Folder[] {
@@ -86,9 +92,10 @@ export function toWorker(data: unknown): ToWorker | null {
   switch (message?.type) {
     case 'ready': return { type: 'ready' }
     case 'fold': return isText(message.path) && typeof message.open === 'boolean' ? { type: 'fold', path: message.path, open: message.open } : null
-    case 'create': return isAsk(message.ask) && isText(message.path) ? { type: 'create', ask: message.ask, path: message.path } : null
-    case 'rename': return isAsk(message.ask) && isText(message.from) && isText(message.to) ? { type: 'rename', ask: message.ask, from: message.from, to: message.to } : null
-    case 'delete': return isAsk(message.ask) && isText(message.path) ? { type: 'delete', ask: message.ask, path: message.path } : null
+    case 'question': return isAsk(message.question) && isText(message.run) && isText(message.path) ? { type: 'question', question: message.question, run: message.run, path: message.path } : null
+    case 'create': return isAsk(message.ask) && isText(message.run) && isText(message.path) ? { type: 'create', ask: message.ask, run: message.run, path: message.path } : null
+    case 'rename': return isAsk(message.ask) && isAsk(message.question) && isText(message.from) && isText(message.to) ? { type: 'rename', ask: message.ask, question: message.question, from: message.from, to: message.to } : null
+    case 'delete': return isAsk(message.ask) && isAsk(message.question) && isText(message.path) ? { type: 'delete', ask: message.ask, question: message.question, path: message.path } : null
     default: return null
   }
 }
@@ -108,6 +115,7 @@ export function toFrame(data: unknown): ToFrame | null {
       return folders.every(folder => folder !== null) ? { type: 'tree', run: message.run, seq: message.seq, part: message.part, last: message.last, folders } : null
     }
     case 'status': return message.text === null || isText(message.text) ? { type: 'status', text: message.text } : null
+    case 'resync': return { type: 'resync' }
     case 'answer': {
       if (!isAsk(message.ask)) return null
       if (message.ok === true) return message.path === null || isText(message.path) ? { type: 'answer', ask: message.ask, ok: true, path: message.path } : null
