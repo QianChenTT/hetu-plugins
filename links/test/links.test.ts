@@ -73,6 +73,18 @@ describe('the link index', () => {
     expect(index.resolve('x/note')).toBeNull()
   })
 
+  it('resolves a link by the end of a path to the nearest of many of one name, equal lengths by name order, case not counted', () => {
+    const paths = ['deeper/y/pics/cover', 'b/pics/cover', 'B/pics/Cover', 'y/pics/cover', 'longer/pics/cover']
+    for (const listed of [paths, [...paths].reverse()]) {
+      const index = indexOf(Object.fromEntries(listed.map(path => [`${path}.md`, ''])))
+      expect(['pics/cover', 'Y/pics/COVER', 'cover', 'ics/cover'].map(target => index.resolve(target))).toEqual(['B/pics/Cover.md', 'y/pics/cover.md', 'B/pics/Cover.md', null])
+    }
+    // A file that is no note is found by the end of its path too
+    const index = indexOf({ 'n.md': '[[pics/cover.jpg]] [[ics/cover.jpg]]' })
+    index.setFiles(paths.map(path => `${path}.jpg`))
+    expect(index.outgoing('n.md').map(link => link.file ?? false)).toEqual([true, false])
+  })
+
   it('lists the notes linking to a note in name order, a self link and a twice-made link counted once', () => {
     const index = indexOf({ 'z.md': '[[target]] [[target]]', 'a.md': '[[Target|t]]', 'target.md': '[[target]]', 'm.md': '[[other]]' })
     expect(index.backlinks('target.md')).toEqual(['a.md', 'z.md'])

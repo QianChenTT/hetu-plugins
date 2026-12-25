@@ -391,6 +391,76 @@ describe('the links view', () => {
     await until(() => has(pane, 'backlinks', ['Linked from (2)', 'spoke · notes', 'other']))
   })
 
+  // One credit, so every event after the first of a burst is dropped and events.dropped follows. The first change here
+  // is to a note nothing looks at
+  async function burst(fake: FakeCore, changes: () => Promise<unknown>[]): Promise<void> {
+    fake.limits.eventCredits = 1
+    await Promise.all([fake.luoshu.write('first.md', 'x', { outside: true }), ...changes()])
+  }
+
+  // links open on a hub two notes link to, the start over
+  async function onHub(plugin = links, made = core({ notes: VAULT })) {
+    const { fake, drawer } = made
+    await fake.start(plugin)
+    const { pane } = await mount(drawer)
+    drawer.openNote('notes/hub.md', VAULT['notes/hub.md'])
+    await until(() => has(pane, 'backlinks', ['Linked from (2)', 'leaf · deep', 'spoke · notes']) && !texts(pane).includes('Reading the notes'))
+    return { fake, pane }
+  }
+
+  it('reads a note made while events were dropped, and lets one removed then go', async () => {
+    const { fake, pane } = await onHub()
+    await burst(fake, () => [fake.luoshu.write('made.md', '[[hub]]', { outside: true }), fake.luoshu.remove('deep/leaf.md', { outside: true })])
+    await until(() => has(pane, 'backlinks', ['Linked from (2)', 'made', 'spoke · notes']))
+  })
+
+  it('reads a note made after a listing under way at the drop had its names', async () => {
+    const slow = slowListing(800)
+    const { fake, pane } = await onHub(slow.plugin)
+    const before = slow.started
+    await fake.luoshu.write('pic.png', 'x', { outside: true })
+    await until(() => slow.started > before)
+    await burst(fake, () => [fake.luoshu.write('made.md', '[[hub]]', { outside: true })])
+    await until(() => has(pane, 'backlinks', ['Linked from (3)', 'leaf · deep', 'made', 'spoke · notes']), 8000)
+    expect(slow.most).toBe(1)
+  }, 15_000)
+
+  it('reads the notes it holds again when the listing after a drop is refused, and the new one after a later listing', async () => {
+    let refuse = false
+    const slow = slowListing(0, (_, fake) => {
+      if (refuse) fake.luoshu.refuseNext('unavailable')
+      refuse = false
+    })
+    const made = core({ notes: VAULT })
+    slow.on(made.fake)
+    const { fake, pane } = await onHub(slow.plugin, made)
+    const before = slow.ended
+    refuse = true
+    await burst(fake, () => [fake.luoshu.write('other.md', '[[hub]]', { outside: true }), fake.luoshu.write('made.md', '[[hub]]', { outside: true })])
+    await until(() => slow.ended > before && has(pane, 'backlinks', ['Linked from (3)', 'leaf · deep', 'spoke · notes', 'other']))
+    await fake.luoshu.write('pic.png', 'x', { outside: true })
+    await until(() => has(pane, 'backlinks', ['Linked from (4)', 'leaf · deep', 'made', 'spoke · notes', 'other']), 8000)
+  }, 15_000)
+
+  it('reads no note for a change to a file that is none', async () => {
+    const read: string[] = []
+    const counted = definePlugin({
+      start: ctx => {
+        const seen: typeof ctx.luoshu.read = (...args) => {
+          read.push(args[0].path)
+          return ctx.luoshu.read(...args)
+        }
+        return links.spec.start(Object.create(ctx, { luoshu: { value: { ...ctx.luoshu, read: seen } } }) as PluginContext)
+      },
+    })
+    const { fake, pane } = await onHub(counted)
+    const before = read.length
+    await fake.luoshu.write('notes/pic.png', 'x', { outside: true })
+    await tick(200)
+    expect(read.slice(before)).toEqual([])
+    expect(section(pane, 'backlinks')).toEqual(['Linked from (2)', 'leaf · deep', 'spoke · notes'])
+  })
+
   it('counts Markdown links beside wikilinks', async () => {
     const { fake, drawer } = core({ notes: { ...VAULT, 'deep/md.md': 'see [the hub](../notes/hub.md#Top) and [spoke]\n\n[spoke]: <../notes/spoke.md>' } })
     await fake.start(links)

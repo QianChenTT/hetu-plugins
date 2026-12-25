@@ -28,6 +28,9 @@ const hiddenNodes = new Set(syntaxes.flatMap(syntax => syntax.markers ?? []))
 const kindOf: Readonly<Record<string, string>> = Object.assign({}, ...syntaxes.map(syntax => syntax.kinds))
 const lineOpeners = new Set(syntaxes.flatMap(syntax => syntax.lineOpeners ?? []))
 
+// Whether pos lies in a name node holds, where no format's marker goes
+export const inName = (node: SyntaxNode, doc: Text, pos: number) => syntaxes.some(syntax => syntax.named?.(node, doc, pos))
+
 // How long one call may parse to reach the ranges asked for. Whatever isn't parsed yet comes on a later call
 const PARSE_MS = 50
 

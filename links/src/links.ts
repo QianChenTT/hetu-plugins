@@ -102,16 +102,41 @@ function resolver(listed: Iterable<string>): Resolve {
   for (const path of listed) {
     paths.set(fold(withoutNote(path)), path)
     const name = endOf(path)
-    names.set(name, [...(names.get(name) ?? []), path])
+    const held = names.get(name)
+    if (held === undefined) names.set(name, [path])
+    else held.push(path)
   }
-  for (const list of names.values()) list.sort(nearest)
+  // In the order of nearest, each path folded once, as very many files may share one name
+  for (const [name, list] of names) {
+    if (list.length < 2) continue
+    const sized = list.map(path => ({ path, length: fold(path).length }))
+    sized.sort((a, b) => a.length - b.length || byName(a.path, b.path))
+    names.set(name, sized.map(each => each.path))
+  }
+  // Each end of a path of that name, to the nearest path with that end, made the first time a link with a folder asks
+  const ended = new Map<string, Map<string, string>>()
+  const endsOf = (name: string): Map<string, string> | undefined => {
+    const list = names.get(name)
+    let ends = ended.get(name)
+    if (ends !== undefined || list === undefined) return ends
+    ends = new Map()
+    for (const path of list) {
+      const whole = fold(withoutNote(path))
+      for (let at = whole.indexOf('/'); at !== -1; at = whole.indexOf('/', at + 1)) {
+        const end = whole.slice(at + 1)
+        if (!ends.has(end)) ends.set(end, path)
+      }
+    }
+    ended.set(name, ends)
+    return ends
+  }
   const exactly = (wanted: string, old?: string) => (old !== undefined && fold(withoutNote(old)) === wanted ? old : paths.get(wanted) ?? null)
   const wikilink = (target: string, old?: string): string | null => {
     const wanted = fold(withoutNote(target.replaceAll('\\', '/').replace(/^\/+/, '')))
     const exact = exactly(wanted, old)
     if (exact !== null) return exact
     const ends = (path: string) => !wanted.includes('/') || fold(withoutNote(path)).endsWith(`/${wanted}`)
-    const named = (names.get(nameOf(wanted)) ?? []).find(ends) ?? null
+    const named = (wanted.includes('/') ? endsOf(nameOf(wanted))?.get(wanted) : names.get(nameOf(wanted))?.[0]) ?? null
     if (old === undefined || endOf(old) !== nameOf(wanted) || !ends(old)) return named
     return named === null || keyOf(named) === keyOf(old) || nearest(old, named) < 0 ? old : named
   }
@@ -153,6 +178,10 @@ export class LinkIndex {
   // The files of a listing, the notes among them left out
   setFiles(listed: readonly string[]): void {
     this.fileOf = resolver(listed.filter(path => !fold(path).endsWith(NOTE)))
+  }
+
+  has(path: string): boolean {
+    return this.notes.has(keyOf(path))
   }
 
   paths(): string[] {
