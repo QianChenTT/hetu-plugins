@@ -746,6 +746,16 @@ describe('a row chosen while a new note or a new name is written', () => {
     expect(made.selected).toBe('note:b.md')
   })
 
+  it.each(['before', 'after'])('follows the renamed note picked again once the box was closed, its tree %s the answer', when => {
+    const { pane: made, feed, answer } = asked('rename', 'z')
+    made.cancel()
+    made.activate(at(made, 'a'))
+    if (when === 'before') feed(['b.md', 'p/x.md', 'z.md'])
+    answer()
+    feed(['b.md', 'p/x.md', 'z.md'])
+    expect(made.selected).toBe('note:z.md')
+  })
+
   it('follows the renamed note to its new name when that note is the one chosen', () => {
     const { pane: made, feed, answer } = asked('rename', 'z')
     made.activate(at(made, 'a'))
