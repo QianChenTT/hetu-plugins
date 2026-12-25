@@ -1,5 +1,6 @@
 import { type ChangedRange, type Tree, TreeFragment } from '@lezer/common'
 import { type InlineContext, type MarkdownConfig, parser, Table, TaskList } from '@lezer/markdown'
+import { limited } from '../../shared/parse-limits.ts'
 
 // A note's Markdown links as Lezer parses them, the parser hidden-marks and the editor read notes with: inline links,
 // reference links by their definitions and images, outside code, HTML and frontmatter
@@ -20,8 +21,6 @@ const WIKILINK = /^!?\[\[[^[\]\n]+\]\]/
 // Lezer look over, up to the paragraph's length for each
 export const MAX_BRACKETS = 1000
 const MAX_LOOKED = { paragraph: 50_000_000, note: 200_000_000 }
-// The most quotes and lists inside one another read for links
-const MAX_DEPTH = 100
 
 // The characters looked over in the note being parsed. The paragraph being read, the [ read in it so far and those of them still open
 let looked = 0
@@ -30,18 +29,7 @@ let brackets = 0
 let open = 0
 
 const Wikilinks: MarkdownConfig = {
-  defineNodes: ['WikiLink', { name: 'DeepText', block: true }],
-  // A line nested too deep, since Lezer's time grows with the square of the depth
-  parseBlock: [{
-    name: 'DeepText',
-    parse(cx, line) {
-      if (cx.depth <= MAX_DEPTH) return false
-      cx.addElement(cx.elt('DeepText', cx.lineStart + line.pos, cx.lineStart + line.text.length))
-      cx.nextLine()
-      return true
-    },
-    before: 'LinkReference',
-  }],
+  defineNodes: ['WikiLink'],
   // [[target]] and ![[target]] as nodes of their own, whose brackets Lezer would read as links. A [ past the most is text,
   // as is a ] that closes none, for which Lezer looks back over the whole paragraph
   parseInline: [{
@@ -70,8 +58,8 @@ const Wikilinks: MarkdownConfig = {
   }],
 }
 // No autolinks, so the one URL in a link is what it names. No emphasis, which no link depends on and whose markers Lezer
-// looks back over for each other marker and each ]
-const markdown = parser.configure([Table, TaskList, Wikilinks, { remove: ['Emphasis'] }])
+// looks back over for each other marker and each ]. The limits every parser of notes is held to come first
+const markdown = limited(parser.configure([Table, TaskList, Wikilinks, { remove: ['Emphasis'] }]), { whole: true, autolinks: false })
 
 // A destination as the path it names in the notes folder, its <>, escapes and #anchor taken off. Null for one outside
 // the folder, the note itself or a folder
