@@ -6,7 +6,7 @@ export const MAX_ROWS = 200
 export const MAX_TEXT = 4000
 
 // What the status line says while search hears of no change to the notes, another notes folder among them
-export const BLIND = 'Search can’t see changes to your notes'
+export const BLIND = 'Search can’t see changes to your notes. Type to try again'
 
 // What the status line says of a search that found total notes, null before any word is typed
 export function counted(typed: string, total: number): string | null {
