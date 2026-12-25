@@ -28,12 +28,11 @@ export type RereadOptions<Note> = {
 
 export class Reread<Note> {
   private readonly options: RereadOptions<Note>
-  // The resyncs so far
-  generation = 0
+  private resyncs = 0
   private readonly retries = new Set<string>()
-  // A whole listing is owed since a resync, or since a failed read found retries full, so a note may be in neither what
-  // the plugin holds nor retries. With listAgain the next retry asks for it
-  private owed = false
+  // A whole listing is owed from the start, since a resync and since a failed read found retries full, so a note may be
+  // in neither what the plugin holds nor retries. With listAgain the next retry asks for it
+  private owed = true
   private listAgain = false
   private retryMs = FIRST_RETRY_MS
   private retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -44,6 +43,11 @@ export class Reread<Note> {
 
   constructor(options: RereadOptions<Note>) {
     this.options = options
+  }
+
+  // The resyncs so far
+  get generation(): number {
+    return this.resyncs
   }
 
   // Done once every note due has been read, these among them
@@ -80,9 +84,13 @@ export class Reread<Note> {
   // Events were dropped, or the notes folder is another one. The caller forgets all it read before, then names the notes
   // it held, which are read again. A listing is asked for, since a note may have been made
   resync(held: readonly string[]): void {
-    this.generation++
+    this.resyncs++
     this.owed = true
     this.listAgain = false
+    // The wait a note that keeps failing grew starts over, so what fails now is tried again soon
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer)
+    this.retryTimer = null
+    this.retryMs = FIRST_RETRY_MS
     void this.read([...held, ...this.retries]).catch(this.options.threw)
     this.options.list()
   }

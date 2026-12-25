@@ -1,8 +1,8 @@
 import { definePlugin, type PluginContext, Refused } from '@hetu/sdk'
+import { listAll } from '../../shared/listing.ts'
 import { Refresher } from '../../shared/refresh.ts'
 import { Reread } from '../../shared/reread.ts'
 import { Index } from './index.ts'
-import { listAll } from './listing.ts'
 import { threw } from './threw.ts'
 import { Viewer } from './viewer.ts'
 
@@ -25,6 +25,9 @@ async function start(ctx: PluginContext): Promise<void> {
   const index = Index.from(saved.ok ? saved.value : null)
   const viewer = new Viewer(ctx, text => index.search(text))
 
+  // Paths of other kinds an event named, which a listing reads again too, so one whose read found retries full isn't lost
+  const others = new Set<string>()
+
   // One that is gone or that search may no longer read leaves the index. One whose read failed for a passing reason
   // keeps the entry it has, which after a resync is none, and is read again later
   const notes = new Reread<{ text: string }>({
@@ -33,7 +36,10 @@ async function start(ctx: PluginContext): Promise<void> {
       index.add(path, note.text)
       await ctx.try(ctx.events.publish('indexed', path))
     },
-    gone: path => index.remove(path),
+    gone: path => {
+      others.delete(path)
+      index.remove(path)
+    },
     // Words typed while the notes were read may find more now
     drained: () => viewer.draw(),
     list: () => lists.request(),
@@ -49,7 +55,7 @@ async function start(ctx: PluginContext): Promise<void> {
     const sent = notes.generation
     const listed = await listAll(args => ctx.luoshu.list(args))
     notes.listed(sent, listed.refused)
-    const named = listed.paths.filter(path => path.endsWith(NOTE))
+    const named = listed.paths.filter(path => path.endsWith(NOTE) || others.has(path))
     if (notes.generation > 0) {
       const have = new Set(index.paths())
       void notes.read(named.filter(path => !have.has(path) && !notes.retrying(path))).catch(threw)
@@ -64,14 +70,21 @@ async function start(ctx: PluginContext): Promise<void> {
   ctx.provide('query', async (call, args) => {
     const text = textOf(args)
     if (text === null) throw new Refused('invalid', call.action)
+    const sent = notes.generation
     const hits = index.search(text).slice(0, MAX_HITS)
-    return { paths: hits.length === 0 ? [] : await ctx.filterReadable(call, hits) }
+    const paths = hits.length === 0 ? [] : await ctx.filterReadable(call, hits)
+    // Hits found before a resync may be words of another notes folder
+    return { paths: sent === notes.generation ? paths : [] }
   })
   viewer.start()
 
   // A path-less event names no note, so it waits for the resync that follows. A refused subscribe leaves search
   // answering from the index it has
-  await ctx.try(ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => (event.path === undefined ? undefined : notes.refresh(event.path)), {
+  await ctx.try(ctx.events.on(['luoshu.changed', 'luoshu.outside'], event => {
+    if (event.path === undefined) return
+    if (!event.path.endsWith(NOTE)) others.add(event.path)
+    return notes.refresh(event.path)
+  }, {
     onResync: () => {
       const held = index.paths()
       index.clear()

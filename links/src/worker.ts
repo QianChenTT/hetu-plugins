@@ -1,5 +1,6 @@
 import { definePlugin, type PluginContext } from '@hetu/sdk'
 import { FrameLines } from '../../shared/frame-lines.ts'
+import { listAll } from '../../shared/listing.ts'
 import { Refresher } from '../../shared/refresh.ts'
 import { Reread } from '../../shared/reread.ts'
 import { Current } from './current.ts'
@@ -7,10 +8,6 @@ import { isSpelling, LinkIndex, NOTE } from './links.ts'
 import { Marks } from './marks.ts'
 import type { Line } from './protocol.ts'
 import { linesOf } from './view.ts'
-
-// A throttled page of the listing is asked for again after a second, for a minute in all
-const RETRY_MS = 1000
-const WAIT_MS = 60_000
 
 // A throw that isn't a refusal is a bug in links. It is logged, so no promise left running ends unhandled
 function threw(err: unknown): void {
@@ -79,24 +76,6 @@ async function start(ctx: PluginContext): Promise<void> {
     threw,
   })
 
-  // Every page of the listing, a throttled one asked for again. Any other refusal ends it with what was listed
-  async function listAll(): Promise<{ paths: string[], refused: string | null }> {
-    const paths: string[] = []
-    let after: string | undefined
-    for (let waited = 0; ;) {
-      const page = await ctx.try(ctx.luoshu.list(after === undefined ? {} : { after }))
-      if (!page.ok) {
-        if (page.refused.code !== 'throttled' || waited >= WAIT_MS) return { paths, refused: page.refused.code }
-        await new Promise(resolve => setTimeout(resolve, RETRY_MS))
-        waited += RETRY_MS
-        continue
-      }
-      paths.push(...page.value.paths)
-      if (page.value.next === null) return { paths, refused: null }
-      after = page.value.next
-    }
-  }
-
   // The files that are no note are known by name alone, so a change to one lists again. One listing runs at a time,
   // the one at start among them. Each reads the notes it names that the index lacks, all of them at start. A later one
   // cut short leaves the files as they were, the one at start keeps what it got
@@ -105,7 +84,7 @@ async function start(ctx: PluginContext): Promise<void> {
   let first = true
   async function listFiles(): Promise<void> {
     const sent = notes.generation
-    const { paths, refused } = await listAll()
+    const { paths, refused } = await listAll(args => ctx.luoshu.list(args))
     if (!notes.listed(sent, refused)) return
     void notes.read(paths.filter(path => isNote(path) && !index.has(path) && !notes.retrying(path))).catch(threw)
     if (refused !== null && !first) return
