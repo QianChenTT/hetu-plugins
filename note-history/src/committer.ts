@@ -103,7 +103,8 @@ export class Committer {
   // Set from a drop of all this for another notes folder until the lists storage holds of the one before are emptied.
   // Nothing else is written before that
   private emptying = false
-  // Set once a note kept as on disk may have history from before, so its commit doesn't claim to be the first
+  // Set once a note kept as on disk may have history from before, so its commit doesn't claim to be the first. A mark in
+  // storage says an earlier run kept notes here
   private reopened = false
   private listening = false
   // Set once changes went unheard, at a resync too, until the notes on disk are listed again once the folder is known. Any
@@ -224,8 +225,10 @@ export class Committer {
     if (drops !== this.folder.drops || (this.stopping && !this.started)) return
     this.started = true
     if (!this.folder.known) this.markAnswer = mark
-    if (mark?.ok === true) this.folder.take(mark.value)
-    else if (mark?.refused.code === 'tampered') this.folder.take(null)
+    if (mark?.ok === true) {
+      this.folder.take(mark.value)
+      this.reopened ||= this.folder.marked
+    } else if (mark?.refused.code === 'tampered') this.folder.take(null)
     if (!this.folder.known) return
     if (parked?.ok === true) this.takeParked(parked.value)
     if (kept?.ok === true) this.takePending(kept.value)
@@ -337,6 +340,10 @@ export class Committer {
     if (same && still.length > 0) void this.folder.findIn(still, null, resyncs)
     // A kept note gone from disk starts over when it comes back, but for one a listing cut short did not reach
     if (same) for (const path of whole ? still : kept) this.baselined.add(path)
+    // Nor is one still to do that is gone, or whose batch landed since the list was let go, kept as done
+    const gone = whole ? [...this.todo, ...this.fresh].filter(path => !onDisk.has(path)) : []
+    this.touch(gone)
+    for (const path of gone) this.todo.delete(path)
     for (const path of notes) if (!this.baselined.has(path) && !this.heardOf.has(path)) this.todo.add(path)
     if (!taken || this.lastBaselined === null) this.lastBaselined = JSON.stringify(value ?? [])
     this.baselinedChanged = true
@@ -482,7 +489,7 @@ export class Committer {
 
   private resync(): void {
     this.blind = false
-    this.relist = true
+    this.relist = this.reopened = true
     this.settleLater()
     this.folder.resync()
     this.save()
