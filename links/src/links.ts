@@ -160,6 +160,8 @@ export class LinkIndex {
   private fileOf: Resolve = resolver([])
   // The old paths of the notes hetu moved, the latest move last, for this run only
   private olds: Old[] = []
+  // The keys of notes moved to a path the index doesn't hold yet, as while their first read fails
+  private readonly awaited = new Set<string>()
 
   set(path: string, text: string): void {
     const key = keyOf(path)
@@ -171,6 +173,7 @@ export class LinkIndex {
   // The note's old paths go unless the next told of it is that hetu moved it on, since a move tells of its old end first
   remove(path: string): void {
     const key = keyOf(path)
+    this.awaited.delete(key)
     for (const old of this.olds) if (old.at === key) old.gone = true
     if (this.notes.delete(key)) this.built = null
   }
@@ -178,6 +181,15 @@ export class LinkIndex {
   // The files of a listing, the notes among them left out
   setFiles(listed: readonly string[]): void {
     this.fileOf = resolver(listed.filter(path => !fold(path).endsWith(NOTE)))
+  }
+
+  // Forgets all that was read and listed, the old names among it
+  clear(): void {
+    this.notes.clear()
+    this.olds = []
+    this.awaited.clear()
+    this.fileOf = resolver([])
+    this.built = null
   }
 
   has(path: string): boolean {
@@ -206,6 +218,7 @@ export class LinkIndex {
     this.olds = this.olds.filter(old => old.at !== before || ![before, after].includes(keyOf(old.path)))
     for (const old of this.olds) if (old.at === before) Object.assign(old, { at: after, gone: false })
     if (before === after) return
+    if (!this.notes.has(after)) this.awaited.add(after)
     this.olds.push({ path: from, at: after, gone: false, named: this.notes.has(before) ? this.naming(from, to) : null })
     this.olds = this.olds.slice(-MAX_OLD)
   }
@@ -246,10 +259,10 @@ export class LinkIndex {
     return out
   }
 
-  // A note new to the index. With no move told it is another note than one moved to its path before, and the notes that
+  // A note new to the index. With no move told of it, it is another note than one moved to its path before, and the notes that
   // name an old path it comes to are kept as they are now
   private comes(key: string): void {
-    this.olds = this.olds.filter(old => old.at !== key)
+    if (!this.awaited.delete(key)) this.olds = this.olds.filter(old => old.at !== key)
     for (const old of this.olds) if (old.named === null && keyOf(old.path) === key) old.named = this.naming(old.path, old.at)
   }
 
