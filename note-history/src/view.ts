@@ -1,6 +1,6 @@
 import type { PluginContext, UiNode } from '@hetu/sdk'
 import { MESSAGES } from './committer.ts'
-import { type Cause, QUIET_MS } from './schedule.ts'
+import { QUIET_MS } from './schedule.ts'
 import { MUTED, plain, weight } from './textPane.ts'
 
 export type LogEntry = Awaited<ReturnType<PluginContext['history']['log']>>['commits'][number]
@@ -43,13 +43,14 @@ const SELF = 'note-history'
 const DOOR = 'mcp-http-handler'
 // What a row says of each of this plugin's own commits, by why it was made. A change that went unheard, and one kept as
 // hetu closed or started, may have come from outside too, so their rows say neither
-const SAID: Record<Cause, string> = {
+const SAID: Record<keyof typeof MESSAGES, string> = {
   quiet: 'Edited in hetu',
   outside: 'Changed outside hetu',
   stop: 'Kept when hetu closed',
   start: 'Kept when hetu started',
   dropped: 'Kept after missed events',
   baseline: 'Kept as on disk',
+  reopened: 'Kept as on disk',
 }
 
 // Anyone with a commit grant writes its own message and author, so the message counts only on a commit that names this
@@ -58,7 +59,7 @@ function saidOf({ author, committer, message }: LogEntry): string {
   if (committer === DOOR) return `Edited in hetu by ${author.split('#')[0]}`
   // The committer comes first, as the author is free text of any length that a narrow pane may cut
   if (committer !== SELF || author !== SELF) return author === committer ? `Recorded by ${committer}` : `Recorded by ${committer} for ${author}`
-  const cause = (Object.keys(MESSAGES) as Cause[]).find(one => MESSAGES[one] === message)
+  const cause = (Object.keys(MESSAGES) as (keyof typeof MESSAGES)[]).find(one => MESSAGES[one] === message)
   return cause === undefined ? 'Kept by history' : SAID[cause]
 }
 
