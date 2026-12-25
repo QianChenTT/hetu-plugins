@@ -76,6 +76,8 @@ export class Pane {
   private chose: { readonly key: string, readonly since: number } | null = null
   // The create or rename asked and not yet answered, whose answer closes the box
   private asked: number | null = null
+  // The path each rename out was asked from, kept past the box being closed
+  private readonly renames = new Map<number, string>()
   // The human's last press in the frame while focus stays in it, not yet spent on an open, and the create it asked. Each
   // press is an object of its own, so the note made opens only while no other came after
   private press: object | null = null
@@ -135,6 +137,7 @@ export class Pane {
       this.askedAgain = -1
       this.building = null
       this.asked = null
+      this.renames.clear()
       if (again) this.ready()
     }
     if (message.seq <= this.shownSeq || message.seq < (this.building?.seq ?? -1)) return
@@ -229,6 +232,8 @@ export class Pane {
     if (mine) this.asked = null
     const made = this.made?.ask === answer.ask ? this.made : null
     if (made !== null) this.made = null
+    const from = this.renames.get(answer.ask)
+    this.renames.delete(answer.ask)
     if (!answer.ok) {
       if (mine) this.refused = answer.text
       else this.told = answer.text
@@ -237,7 +242,7 @@ export class Pane {
     this.told = null
     if (mine) this.refused = null
     // The note being renamed, picked at its old name, is followed to the new one
-    const followed = mine && this.mode.kind === 'rename' ? keyOf({ kind: 'note', path: this.mode.from }) : null
+    const followed = from === undefined ? null : keyOf({ kind: 'note', path: from })
     const passed = this.chose !== null && this.chose.since >= answer.ask && this.chose.key !== followed
     if (answer.path !== null && !passed) {
       this.resting = null
@@ -421,6 +426,7 @@ export class Pane {
     const ask = ++this.asks
     this.asked = ask
     this.made = mode.kind === 'create' && this.press !== null ? { ask, press: this.press } : null
+    if (mode.kind === 'rename') this.renames.set(ask, mode.from)
     this.out.post(mode.kind === 'create' ? { type: 'create', ask, path: value } : { type: 'rename', ask, from: mode.from, to: value })
   }
 
