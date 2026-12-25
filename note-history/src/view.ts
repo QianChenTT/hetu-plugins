@@ -1,5 +1,6 @@
 import type { PluginContext, UiNode } from '@hetu/sdk'
-import { QUIET_MS } from './schedule.ts'
+import { MESSAGES } from './committer.ts'
+import { type Cause, QUIET_MS } from './schedule.ts'
 import { MUTED, plain, weight } from './textPane.ts'
 
 export type LogEntry = Awaited<ReturnType<PluginContext['history']['log']>>['commits'][number]
@@ -32,11 +33,38 @@ const MAX_OPTION_TEXT = 200
 
 const ROOT = { display: 'flex', 'flex-direction': 'column', gap: '6px', height: '100%', padding: '8px', 'box-sizing': 'border-box' }
 const ROW = { width: '100%', 'text-align': 'left', border: '0', 'background-color': 'transparent', color: 'var(--hetu-color-fg)', cursor: 'pointer' }
+// The drawer places each row at ROW_HEIGHT, so a row's words stay on one line and are cut where the pane ends
+const ONE_LINE = { 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' }
 const CHOSEN = { 'background-color': 'var(--hetu-color-selection)' }
 
-// The time as history gives it, to the second
+// The names history puts on a commit: this plugin's id on its own, and the door's as the committer of a commit made on an
+// agent's call, whose author is the agent's client id, # and the session's number
+const SELF = 'note-history'
+const DOOR = 'mcp-http-handler'
+// What a row says of each of this plugin's own commits, by why it was made. A change that went unheard, and one kept as
+// hetu closed or started, may have come from outside too, so their rows say neither
+const SAID: Record<Cause, string> = {
+  quiet: 'Edited in hetu',
+  outside: 'Changed outside hetu',
+  stop: 'Kept when hetu closed',
+  start: 'Kept when hetu started',
+  dropped: 'Kept after missed events',
+  baseline: 'Kept as on disk',
+}
+
+// Anyone with a commit grant writes its own message and author, so the message counts only on a commit that names this
+// plugin as both
+function saidOf({ author, committer, message }: LogEntry): string {
+  if (committer === DOOR) return `Edited in hetu by ${author.split('#')[0]}`
+  // The committer comes first, as the author is free text of any length that a narrow pane may cut
+  if (committer !== SELF || author !== SELF) return author === committer ? `Recorded by ${committer}` : `Recorded by ${committer} for ${author}`
+  const cause = (Object.keys(MESSAGES) as Cause[]).find(one => MESSAGES[one] === message)
+  return cause === undefined ? 'Kept by history' : SAID[cause]
+}
+
+// The time first, to the second, so what follows it is read before a narrow pane cuts the row
 export function rowText(entry: LogEntry): string {
-  return `${entry.date.slice(0, 19).replace('T', ' ')} · ${entry.author} · committed by ${entry.committer}`
+  return `${entry.date.slice(0, 19).replace('T', ' ')} · ${saidOf(entry)}`
 }
 
 // The open notes the select offers: the newest opened that fit with the note shown kept among them, each path cut from
@@ -70,7 +98,7 @@ export function viewOf(look: Look): UiNode {
     children.push({ id: 'no-history', kind: 'text', text: `No history yet, the first version is kept once ${QUIET_MS / 1000} seconds pass with no save`, style: { ...MUTED } })
   }
   const rows = look.commits.map((entry): UiNode => ({
-    id: `c${entry.commit}`, kind: 'button', text: rowText(entry), style: { ...ROW, ...(entry.commit === look.picked?.commit ? CHOSEN : {}) },
+    id: `c${entry.commit}`, kind: 'button', text: rowText(entry), style: { ...ROW, ...ONE_LINE, ...(entry.commit === look.picked?.commit ? CHOSEN : {}) },
   }))
   children.push({ id: 'log', kind: 'list', rowHeight: ROW_HEIGHT, rows, style: { flex: '1 1 0', 'min-height': '0' } })
   if (rows.length >= LOG_LIMIT) children.push({ id: 'more', kind: 'text', text: `Only the newest ${LOG_LIMIT} commits are shown`, style: { ...MUTED } })

@@ -167,11 +167,8 @@ describe('a line its opening markers alone would hide whole', () => {
   const spans = (marks: Mark[]) => hides(marks).map(mark => [mark.from, mark.to])
 
   it.each([
-    ['an empty heading', '## ', 'h2'],
-    ['an empty heading with no space', '##', 'h2'],
     ['an empty quote', '> ', 'quote'],
     ['an empty quote inside a quote', '> > ', 'quote'],
-    ['an empty heading in a quote', '> ## ', 'h2'],
   ])('shows them while the line waits and hides them whole once it no longer does, its line styles kept: %s', (_case, text, style) => {
     const { marks, asked } = waitingOf(text, () => true)
     expect(hides(marks)).toEqual([])
@@ -180,6 +177,24 @@ describe('a line its opening markers alone would hide whole', () => {
     const left = marksOf(text)
     expect(spans(left).at(-1)?.[1]).toBe(text.length)
     expect(left.some(mark => mark.kind === 'line' && mark.style === style)).toBe(true)
+  })
+
+  it.each([
+    ['an empty heading', '## '],
+    ['an empty heading with no space', '##'],
+    ['a level 1 heading', '# '],
+    ['a level 6 heading', '###### '],
+  ])('shows a line holding only the opener of %s whether or not it waits, asking nothing, its line style kept', (_case, text) => {
+    for (const waiting of [true, false]) {
+      const { marks, asked } = waitingOf(`abc\n\n${text}\n\ndef`, () => waiting)
+      expect([hides(marks), asked]).toEqual([[], []])
+      expect(marks.some(mark => mark.kind === 'line')).toBe(true)
+    }
+  })
+
+  it("shows an empty heading in a quote: the quote's marker too while it waits, the heading's alone once it no longer does", () => {
+    expect(spans(waitingOf('> ## ', () => true).marks)).toEqual([])
+    expect(spans(waitingOf('> ## ', () => false).marks)).toEqual([[0, 2]])
   })
 
   it('hides them once text follows them, asking nothing', () => {
@@ -577,6 +592,9 @@ describe('a wikilink', () => {
     ['parentheses after it', '[[a]](u)', 'a(u)', ['[[a]]']],
     ['brackets around it, which stay text', '[ask [[a|b]] about it]', '[ask b about it]', ['[[a|b]]']],
     ['bold around it inside brackets', '[x **[[a]]**]', '[x a]', ['[[a]]']],
+    ['stars in its name, which show as written', '[[2026*plan*]]', '2026*plan*', ['[[2026*plan*]]']],
+    ['runs in its name before an alias of spaces', '[[**a** ~~b~~| ]]', '**a** ~~b~~| ', ['[[**a** ~~b~~| ]]']],
+    ['stars in its name and an alias in italic', '[[2026*plan*|the *plan*]]', 'the plan', ['[[2026*plan*|the *plan*]]']],
   ])('is drawn with %s', (_, text, visible, links) => {
     expect(drawn(text)).toEqual({ visible, links })
   })

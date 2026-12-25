@@ -2,6 +2,7 @@ import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
 import { ChangeSet, type EditorState } from '@codemirror/state'
 import type { SyntaxNode } from '@lezer/common'
 import { formatKeys as additionKeys, formats as additionFormats } from './additions/highlight.ts'
+import { inName } from './marks.ts'
 import { BLOCK, codeNodes, formatKeys as standardKeys, formats as standardFormats } from './standard/formats.ts'
 import { frontmatterEnd } from './standard/frontmatter.ts'
 
@@ -40,7 +41,8 @@ function runsAt(state: EditorState, named: (name: string) => boolean, from: numb
     to: line.to,
     enter: ref => {
       const run = named(ref.name) ? runOf(ref.node) : null
-      if (run !== null && run.from <= to && run.to >= from) runs.push(run)
+      // A * in a name can parse as a run, which is none
+      if (run !== null && run.from <= to && run.to >= from && !inLinkName(state, run.open.from) && !inLinkName(state, run.close.from)) runs.push(run)
     },
   })
   return runs
@@ -56,9 +58,17 @@ function inCode(state: EditorState, pos: number): boolean {
   return false
 }
 
+// Whether pos lies in a link's name, where no marker goes
+function inLinkName(state: EditorState, pos: number): boolean {
+  for (let node: SyntaxNode | null = treeOf(state, state.doc.lineAt(pos).to).resolveInner(pos, 1); node !== null; node = node.parent) {
+    if (inName(node, state.doc, pos)) return true
+  }
+  return false
+}
+
 // The changes a format key makes at a selection on one line: the run around it taken off, or the part of the run it
 // holds, else the selection wrapped with the runs it crosses joined into one. A cursor takes its run or the word it is
-// inside. At a run's end the cursor steps out past the closing marker, which is put back so the edit's range holds the
+// inside. Nothing changes where an end of the selection lies in a link's name. At a run's end the cursor steps out past the closing marker, which is put back so the edit's range holds the
 // cursor. The same key past it steps back in. A line's block markers are never wrapped and nothing is wrapped inside
 // code or frontmatter. A run of another format the selection partly holds is taken whole, so the runs nest. Null when
 // the key changes nothing
@@ -75,6 +85,7 @@ export function toggle(state: EditorState, format: Format, range: Cursor): { cha
   while (from < to && /\s/.test(text(from))) from++
   while (to > from && /\s/.test(text(to - 1))) to--
   if (from === to && range.anchor !== range.head) return null
+  if (inLinkName(state, from) || inLinkName(state, to)) return null
   const runs = runsAt(state, name => name === node, from, to)
   const off = (run: Run, at: number, end: number) => ({
     changes: ChangeSet.of([
