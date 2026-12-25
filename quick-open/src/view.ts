@@ -22,6 +22,10 @@ const NAME = { ...CUT, flex: '0 1 auto', border: '0', padding: '1px 2px', 'backg
 const FOLDER = { ...CUT, flex: '1 1 0', color: 'var(--hetu-color-muted)', 'font-size': '12px' }
 const HOVER = { 'background-color': 'var(--hetu-color-surface)' }
 const FOCUS = { outline: '2px solid var(--hetu-color-accent)', 'outline-offset': '-2px' }
+// The row Enter in the box opens wears the ring a focused row wears
+const MARKED = { ...ROW, ...FOCUS }
+// No row's id, so Enter opens nothing
+const NO_ROW = 'none'
 const STATUS = { padding: '4px 8px', color: 'var(--hetu-color-muted)', 'font-size': '12px' }
 
 // Node ids that stay with a path across draws, so a row the human focused keeps naming the note it named when the list
@@ -46,32 +50,46 @@ export class Ids {
   }
 }
 
-export type Look = { readonly matches: readonly string[], readonly ids: Ids, readonly status: string | null }
+export type Look = {
+  readonly matches: readonly string[]
+  readonly ids: Ids
+  readonly status: string | null
+  // What the human typed, which the matches are for
+  readonly typed: string
+  // The path the arrows marked, null for the first row, which one no longer drawn falls back to
+  readonly marked: string | null
+  // What the input is drawn with
+  readonly box: string
+}
 
 // The box and the button each carry the note, so a press anywhere on the row, or Enter or Space on the name, is the human
 // opening it, which the drawer does. The box takes no focus, and a press on the button stops there, so one press opens
 // once. The tip tells the whole path, so two rows whose folder a long name pushes out can be told apart
-function rowOf(path: string, id: string): UiNode {
+function rowOf(path: string, id: string, marked: boolean): UiNode {
   const { name, folder } = partsOf(path)
   const drag = { type: 'note' as const, value: path }
   const children: UiNode[] = [{ id: `${id}-name`, kind: 'button', text: shown(name), drag, style: { ...NAME } }]
   if (folder !== '') children.push({ id: `${id}-folder`, kind: 'text', text: shown(folder), style: { ...FOLDER } })
   // A cut through a character of two units leaves no half of it
   const tip = shown(path).slice(0, MAX_TIP).toWellFormed()
-  return { id, kind: 'box', tip, drag, style: { ...ROW }, hover: { ...HOVER }, focus: { ...FOCUS }, children }
+  return { id, kind: 'box', tip, drag, style: { ...(marked ? MARKED : ROW) }, hover: { ...HOVER }, focus: { ...FOCUS }, children }
 }
 
 export function viewOf(look: Look): UiNode {
   const drawn = look.matches.slice(0, MAX_ROWS)
   look.ids.keep(drawn)
-  const rows = drawn.map(path => rowOf(path, look.ids.id(path)))
+  const at = Math.max(drawn.indexOf(look.marked ?? ''), 0)
+  const rows = drawn.map((path, index) => rowOf(path, look.ids.id(path), index === at))
+  // hetu opens the named row's note on an Enter only while the input still holds typed
+  const enter = { node: rows[at]?.id ?? NO_ROW, typed: look.typed }
   return {
     id: 'root',
     kind: 'box',
     style: { ...ROOT },
     children: [
-      // Never drawn with what was typed, so a draw answering an older keystroke can't put the input back
-      { id: 'filter', kind: 'input', value: '', placeholder: 'Note name', style: { ...INPUT } },
+      // Drawn with what was typed only to empty it afterwards, since hetu changes an input's text when the value drawn
+      // changes. A draw answering a keystroke never is, so an older one can't put the input back
+      { id: 'filter', kind: 'input', value: look.box, placeholder: 'Note name', enter, style: { ...INPUT } },
       ...(look.status === null ? [] : [{ id: 'status', kind: 'text', text: shown(look.status), style: { ...STATUS } } as UiNode]),
       { id: 'rows', kind: 'list', rowHeight: ROW_HEIGHT, rows, style: { ...LIST } },
     ],

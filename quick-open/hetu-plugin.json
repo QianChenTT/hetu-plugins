@@ -5,7 +5,7 @@
   "api": "^6",
   "entries": { "worker": "dist/worker.js" },
   "requires": ["luoshu"],
-  "views": { "open": { "title": "Open a note", "kind": "view" } },
+  "views": { "open": { "title": "Open a note", "kind": "view", "opens": { "key": "Mod-p", "focus": "filter" } } },
   "capabilities": [
     { "type": "luoshu.list", "paths": ["**"] },
     { "type": "ui.view" },

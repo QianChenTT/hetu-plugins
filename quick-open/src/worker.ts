@@ -5,14 +5,11 @@ import { Ids, MAX_ROWS, MAX_TEXT, statusOf, viewOf } from './view.ts'
 
 // Quick open: a view listing the notes by name as the human types, each row carrying its note, so a click on it, or Enter
 // or Space on its name, is the human opening it. It holds luoshu.list alone: it never reads a note and never opens one
-// itself. Ctrl+P, Cmd+P on macOS, asks the layout to show the view
+// itself. hetu opens the view with the shortcut its manifest declares, puts the cursor in the box, opens the marked
+// row's note on Enter there and closes the view on Esc
 
-export const OPEN_KEY = 'Mod-p'
-// The command the key is bound to
-const SHOW = 'show'
-// Esc in a view, from the input or a row, closes it
-const CLOSE_KEY = 'Escape'
-const CLOSE = 'close'
+// The arrows in the view, each moving the marked row by one
+const MOVES: Readonly<Record<string, { key: string, by: number }>> = { down: { key: 'ArrowDown', by: 1 }, up: { key: 'ArrowUp', by: -1 } }
 
 // A throw that is no refusal is a bug here. It is logged, so no task left running ends unhandled
 function threw(err: unknown): void {
@@ -24,40 +21,37 @@ export class QuickOpen {
   private readonly instances = new Set<string>()
   private readonly ids = new Ids()
   private typed = ''
+  // The path of the row the arrows marked, null for the first
+  private marked: string | null = null
   private listed: Listed = { paths: [], refused: null }
   // The listings asked for, and how many of them a finished one covers. One is owed while they differ
   private wanted = 0
   private covered = 0
   // One listing at a time, however many ask while it runs
   private readonly refresher = new Refresher(() => this.list().catch(threw))
-  // The view Mod-p asked a listing for before hetu told it opened, so that telling asks for no second one
-  private asked: string | null = null
   // Views off screen again, told by view.hidden, and views the layout opened that were never on screen, which hetu
   // tells nothing about until they are
   private readonly hidden = new Set<string>()
   private readonly unseen = new Set<string>()
-  // One Mod-p at a time, so a second can't drop the view the first opened
-  private showing: Promise<void> = Promise.resolve()
 
   constructor(ctx: PluginContext) {
     this.ctx = ctx
   }
 
   start(): void {
-    this.ctx.ui.on('view.opened', event => {
-      const asked = event.instance === this.asked
-      this.asked = null
-      this.opened(event.instance, !asked)
-    })
+    this.ctx.ui.on('view.opened', event => this.opened(event.instance))
     this.ctx.ui.on('view.closed', event => {
       this.instances.delete(event.instance)
       this.hidden.delete(event.instance)
       this.unseen.delete(event.instance)
     })
+    // hetu keeps the tree of a view it hid, so the box is emptied here for the next time
     this.ctx.ui.on('view.hidden', event => {
-      if (this.instances.has(event.instance)) this.hidden.add(event.instance)
+      if (!this.instances.has(event.instance)) return
+      this.hidden.add(event.instance)
+      this.empty()
     })
-    // Its names may be old by now, so the notes are listed again, the rows and what was typed kept. view.shown comes
+    // Its names may be old by now, so the notes are listed again, the rows kept meanwhile. view.shown comes
     // on a change of size too, which lists nothing
     this.ctx.ui.on('view.shown', event => {
       const back = this.hidden.delete(event.instance)
@@ -68,18 +62,17 @@ export class QuickOpen {
       void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.event', event => {
-      if (!this.instances.has(event.instance) || event.node !== 'filter' || typeof event.value !== 'string') return
+      // Enter in the box sends submit with the text too, which is no typing
+      if (!this.instances.has(event.instance) || event.node !== 'filter' || event.type !== 'input' || typeof event.value !== 'string') return
       this.typed = event.value.slice(0, MAX_TEXT)
+      this.marked = null
       void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.command', event => {
-      if (event.command === CLOSE && this.instances.has(event.instance)) void this.close(event.instance).catch(threw)
+      const move = MOVES[event.command]
+      if (move !== undefined && this.instances.has(event.instance)) this.move(move.by)
     })
-    this.ctx.editor.on('command', event => {
-      if (event.topic === 'editor.command' && event.command === SHOW) this.showing = this.showing.then(() => this.show()).catch(threw)
-    })
-    void this.ctx.try(this.ctx.editor.bind([{ key: OPEN_KEY, command: SHOW }]))
-    void this.ctx.try(this.ctx.ui.views.bind([{ key: CLOSE_KEY, command: CLOSE }]))
+    void this.ctx.try(this.ctx.ui.views.bind(Object.entries(MOVES).map(([command, { key }]) => ({ key, command }))))
   }
 
   private request(): void {
@@ -87,39 +80,38 @@ export class QuickOpen {
     this.refresher.request()
   }
 
-  // A view is drawn at once with what is listed, and the notes are listed again unless that was asked for it already
-  private opened(instance: string, list: boolean): void {
+  // A view is drawn at once with what is listed, and the notes are listed again
+  private opened(instance: string): void {
     this.instances.add(instance)
     // A new view's input is empty
     this.typed = ''
+    this.marked = null
     // Asked first, so the draw says a listing is owed
-    if (list) {
-      this.unseen.add(instance)
-      this.request()
-    }
+    this.unseen.add(instance)
+    this.request()
     void this.draw().catch(threw)
   }
 
-  private async close(instance: string): Promise<void> {
-    const closed = await this.ctx.try(this.ctx.ui.views.close(instance))
-    if (closed.ok) this.instances.delete(instance)
+  // The marked row moved by one, stopping at the ends
+  private move(by: number): void {
+    const drawn = this.matches()
+    const to = Math.min(Math.max(drawn.indexOf(this.marked ?? ''), 0) + by, drawn.length - 1)
+    this.marked = to > 0 ? drawn[to]! : null
+    void this.draw().catch(threw)
   }
 
-  // A fresh view the layout shows, in place of the ones open, with the notes listed again. Nothing here waits for the
-  // listing, so the next Mod-p never does
-  private async show(): Promise<void> {
-    for (const instance of [...this.instances]) await this.ctx.try(this.ctx.ui.views.close(instance))
-    this.instances.clear()
+  // The box and what was typed emptied, the mark back on the first row
+  private empty(): void {
+    const held = this.typed
     this.typed = ''
-    const opened = await this.ctx.try(this.ctx.ui.views.open('open'))
-    if (!opened.ok) return
-    // hetu tells view.opened of this view too, before or after this answer
-    if (!this.instances.has(opened.value)) {
-      this.asked = opened.value
-      this.opened(opened.value, true)
-    }
-    // Its notes are listed for Mod-p, so its first view.shown asks for nothing
-    this.unseen.delete(opened.value)
+    this.marked = null
+    // hetu puts an input's text back only when the value drawn changes, so what it holds is drawn first
+    if (held !== '') void this.draw(held).catch(threw)
+    void this.draw().catch(threw)
+  }
+
+  private matches(): string[] {
+    return rankPaths(this.listed.paths, this.typed, MAX_ROWS)
   }
 
   // The notes listed again while a view is open. The rows of the listing before stay until the new one is whole, and
@@ -147,9 +139,11 @@ export class QuickOpen {
     }
   }
 
-  private async draw(): Promise<void> {
-    const matches = rankPaths(this.listed.paths, this.typed, MAX_ROWS)
-    const tree = viewOf({ matches, ids: this.ids, status: statusOf(this.typed, matches.length, this.listed.refused, this.wanted > this.covered) })
+  // box is the text the input is drawn with
+  private async draw(box = ''): Promise<void> {
+    const matches = this.matches()
+    const status = statusOf(this.typed, matches.length, this.listed.refused, this.wanted > this.covered)
+    const tree = viewOf({ matches, ids: this.ids, status, typed: this.typed, marked: this.marked, box })
     for (const instance of this.instances) await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
   }
 }
