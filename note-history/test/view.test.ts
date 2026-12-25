@@ -5,10 +5,11 @@ import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
 import { MAX_LOG_PAGE } from '../../hetu/core/api/exec.ts'
+import { doorId } from '../../hetu/core/api/ids.ts'
 import { parseDrawerCall, styleProblem } from '../../hetu/core/api/ui.ts'
 import { QUIET_MS } from '../src/schedule.ts'
-import { type Clock, Committer } from '../src/committer.ts'
-import { LOG_LIMIT, viewOf } from '../src/view.ts'
+import { type Clock, Committer, MESSAGES } from '../src/committer.ts'
+import { LOG_LIMIT, rowText, viewOf } from '../src/view.ts'
 import { RELOAD_MS, Viewer } from '../src/viewer.ts'
 
 const manifestPath = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
@@ -111,7 +112,7 @@ async function log(fake: FakeCore, note: string): Promise<HistoryCommit[]> {
 }
 
 describe('the note history view', () => {
-  it('lists the open note\'s commits newest first, each with its time, author and committer', async () => {
+  it('lists the open note\'s commits newest first, each with its time and who recorded it', async () => {
     const { fake, drawer } = core()
     await commit(fake, 'n/a.md', 'one')
     await commit(fake, 'n/a.md', 'two', 'han')
@@ -124,11 +125,28 @@ describe('the note history view', () => {
     expect(newest!.author).toBe('han')
     expect(newest!.committer).toBe('writer')
     expect(oldest!.author).toBe('writer')
-    const time = (entry: HistoryCommit) => entry.date.slice(0, 19).replace('T', ' ')
+    const time = (entry: HistoryCommit) => entry.date.slice(0, 16).replace('T', ' ')
     expect(rows(drawer)).toEqual([
-      `${time(newest!)} · han · committed by writer`,
-      `${time(oldest!)} · writer · committed by writer`,
+      `${time(newest!)} · Recorded for han by writer`,
+      `${time(oldest!)} · Recorded by writer`,
     ])
+  })
+
+  it('reads the worker\'s own commits of a save in hetu and a change from outside as those', async () => {
+    const { fake, drawer } = core(withWrite)
+    const clock = new TestClock()
+    await fake.start(noteHistory(clock))
+    await until(() => textOf(find(drawer, 'empty')) !== undefined)
+    await fake.luoshu.write('n/a.md', 'typed')
+    drawer.openNote('n/a.md', 'typed')
+    await tick()
+    clock.advance(QUIET_MS)
+    await until(() => rows(drawer).length === 1)
+    await fake.luoshu.write('n/a.md', 'pulled', { outside: true })
+    await tick()
+    clock.advance(RELOAD_MS)
+    await until(() => rows(drawer).length === 2)
+    expect(rows(drawer).map(row => row!.slice(row!.indexOf(' · ') + 3))).toEqual(['Changed outside hetu', 'Edited in hetu'])
   })
 
   // history.log takes no cursor, so the view asks for the most one call gives and says when a full page may hold more.
@@ -366,7 +384,35 @@ describe('the commit list', () => {
     const row = list.rows[0]!
     expect(row.style).toMatchObject({ 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' })
     expect(styleProblem(row.style!)).toBeNull()
-    expect(textOf(row)).toBe('2026-11-23 10:00:00 · note-history · committed by note-history')
+    expect(textOf(row)).toBe('2026-11-23 10:00 · Kept by history')
+  })
+
+  const words = (over: Partial<HistoryCommit>) => rowText({ ...entry, ...over }).replace('2026-11-23 10:00 · ', '')
+
+  it('says by the message of its own commits whether the note was edited in hetu or changed outside it', () => {
+    const rows: Record<keyof typeof MESSAGES, string> = {
+      quiet: 'Edited in hetu',
+      outside: 'Changed outside hetu',
+      stop: 'Kept when hetu closed',
+      start: 'Kept when hetu started',
+      // A change that went unheard may have come from anywhere
+      dropped: 'Kept after missed events',
+      baseline: 'Kept as on disk',
+    }
+    for (const [cause, row] of Object.entries(rows)) expect(words({ message: MESSAGES[cause as keyof typeof MESSAGES] }), cause).toBe(row)
+  })
+
+  it('names the agent of a commit made through the door, without its session number', () => {
+    const agent = { committer: doorId, message: 'write_note a.md' }
+    expect(words({ ...agent, author: 'claude-code#1731000000000' })).toBe('Edited in hetu by claude-code')
+    expect(words({ ...agent, author: 'codex' })).toBe('Edited in hetu by codex')
+  })
+
+  // A message and an author are the committer's own words, so neither alone says whose a commit is
+  it('claims no more than the names of a commit another plugin made', () => {
+    expect(words({ committer: 'sync', author: 'sync', message: MESSAGES.quiet })).toBe('Recorded by sync')
+    expect(words({ committer: 'sync', author: 'note-history', message: MESSAGES.outside })).toBe('Recorded for note-history by sync')
+    expect(words({ author: 'claude-code#1', message: MESSAGES.quiet })).toBe('Recorded for claude-code#1 by note-history')
   })
 })
 
