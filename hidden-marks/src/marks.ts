@@ -1,6 +1,6 @@
 import { defineLanguageFacet, ensureSyntaxTree, Language, LanguageSupport, syntaxTree } from '@codemirror/language'
-import type { EditorState, Extension, Text } from '@codemirror/state'
-import { IterMode, type SyntaxNode } from '@lezer/common'
+import type { EditorState, Extension, Line, Text } from '@codemirror/state'
+import { IterMode, type SyntaxNode, type SyntaxNodeRef } from '@lezer/common'
 import { parser } from '@lezer/markdown'
 import { limited } from '../../shared/parse-limits.ts'
 import { additions, runKinds as additionKinds } from './additions/index.ts'
@@ -31,8 +31,8 @@ const hiddenNodes = new Set(syntaxes.flatMap(syntax => syntax.markers ?? []))
 const kindOf: Readonly<Record<string, string>> = Object.assign({}, ...syntaxes.map(syntax => syntax.kinds))
 const lineOpeners = new Set(syntaxes.flatMap(syntax => syntax.lineOpeners ?? []))
 
-// Whether pos lies in a name node holds, where no format's marker goes
-export const inName = (node: SyntaxNode, doc: Text, pos: number) => syntaxes.some(syntax => syntax.named?.(node, doc, pos))
+// The places in a name node holds, where no format's marker goes
+export const namesIn = (node: SyntaxNodeRef, line: Line) => syntaxes.flatMap(syntax => syntax.names?.(node, line) ?? [])
 
 // How long one call may parse to reach the ranges asked for. Whatever isn't parsed yet comes on a later call
 const PARSE_MS = 50
