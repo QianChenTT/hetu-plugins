@@ -32,6 +32,8 @@ const MAX_OPTION_TEXT = 200
 
 const ROOT = { display: 'flex', 'flex-direction': 'column', gap: '6px', height: '100%', padding: '8px', 'box-sizing': 'border-box' }
 const ROW = { width: '100%', 'text-align': 'left', border: '0', 'background-color': 'transparent', color: 'var(--hetu-color-fg)', cursor: 'pointer' }
+// The drawer places each row at ROW_HEIGHT, so a row's words stay on one line and are cut where the pane ends
+const ONE_LINE = { 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' }
 const CHOSEN = { 'background-color': 'var(--hetu-color-selection)' }
 
 // The time as history gives it, to the second
@@ -70,7 +72,7 @@ export function viewOf(look: Look): UiNode {
     children.push({ id: 'no-history', kind: 'text', text: `No history yet, the first version is kept once ${QUIET_MS / 1000} seconds pass with no save`, style: { ...MUTED } })
   }
   const rows = look.commits.map((entry): UiNode => ({
-    id: `c${entry.commit}`, kind: 'button', text: rowText(entry), style: { ...ROW, ...(entry.commit === look.picked?.commit ? CHOSEN : {}) },
+    id: `c${entry.commit}`, kind: 'button', text: rowText(entry), style: { ...ROW, ...ONE_LINE, ...(entry.commit === look.picked?.commit ? CHOSEN : {}) },
   }))
   children.push({ id: 'log', kind: 'list', rowHeight: ROW_HEIGHT, rows, style: { flex: '1 1 0', 'min-height': '0' } })
   if (rows.length >= LOG_LIMIT) children.push({ id: 'more', kind: 'text', text: `Only the newest ${LOG_LIMIT} commits are shown`, style: { ...MUTED } })
