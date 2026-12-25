@@ -459,7 +459,7 @@ describe('lists with no mark, as a version before it left them', () => {
     made.clock.advance(QUIET_MS)
     await until(async () => (await log(fake, 'todo.md')).length === 2)
     await until(async () => (await log(fake, 'gone.md')).length === 2)
-    for (const note of ['todo.md', 'gone.md']) expect((await messages(fake, note))[0]).toBe(MESSAGES.quiet)
+    for (const note of ['todo.md', 'gone.md']) expect((await messages(fake, note))[0]).toBe(MESSAGES.start)
     // The folder is known by a mark from here on
     await until(() => stored(fake, 'mark') != null)
   })
