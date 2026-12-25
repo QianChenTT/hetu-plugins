@@ -1,5 +1,5 @@
 import type { PluginContext } from '@hetu/sdk'
-import { piecesOf } from './lines.ts'
+import { piecesOf, RESYNC } from './lines.ts'
 
 // A frame not loaded yet, or gone, refuses a post with these and says ready once it loads. Any other refusal, as the
 // port's rate or bytes give, sends that frame the lines again RESEND_MS later, at most RESENDS times, unless newer ones
@@ -46,6 +46,11 @@ export class FrameLines<Line> {
       if ((event.data as { type?: unknown } | null)?.type === 'ready') void this.send(event.instance)
       else this.heard(event.data)
     })
+  }
+
+  // Tells each frame of a resync, ahead of any lines shown after it
+  resync(): void {
+    for (const instance of this.instances.keys()) void this.ctx.try(this.ctx.ui.views.post(instance, RESYNC)).catch(this.threw)
   }
 
   // Lines that are those already shown are sent again only where they were given up on. Done once hetu answered every

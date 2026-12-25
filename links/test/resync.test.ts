@@ -1,6 +1,8 @@
 import path from 'node:path'
+import { DRAG_PREFIX } from '@hetu/sdk/frame'
 import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
+import { dragged } from '../../test/dragged.ts'
 import { switched } from '../../test/switched.ts'
 import { Pane } from '../src/frame/pane.ts'
 import links from '../src/worker.ts'
@@ -31,7 +33,9 @@ async function open(notes: Record<string, string>, note: string, test = switched
   await fake.start(test.plugin)
   await until(() => drawer.instances().length > 0)
   const frame = drawer.mountFrame(drawer.instances().at(-1)!.instance)
-  const pane = new Pane({ post: data => void frame.post(data), open: () => {} })
+  // What the pane's drop of the drag tokens calls
+  const link: { drop?: () => void } = {}
+  const pane = new Pane({ post: data => void frame.post(data), open: () => {}, dropTokens: () => link.drop?.() })
   let fed = 0
   pumps.push(setInterval(() => {
     while (fed < frame.received.length) pane.receive(frame.received[fed++])
@@ -40,7 +44,7 @@ async function open(notes: Record<string, string>, note: string, test = switched
   drawer.openNote(note, '')
   const lines = () => pane.lines.map(line => line.text)
   const shows = (...rows: string[]) => rows.every(row => lines().includes(row))
-  return { fake, test, lines, shows }
+  return { fake, test, frame, link, lines, shows }
 }
 
 const WORK = { 'hub.md': 'to [[spoke]]', 'spoke.md': 'to [[hub]]', 'leaf.md': 'to [[hub]]' }
@@ -52,6 +56,21 @@ async function onWork() {
 }
 
 describe('links after a resync', () => {
+  it('drags no note on a token held before it and gets a new one for the next drag', async () => {
+    const { fake, test, frame, link, shows } = await onWork()
+    const row = dragged(frame, 'spoke.md')
+    link.drop = row.drop
+    row.press()
+    await tick(20)
+    await test.pick(fake, { ...WORK, 'made.md': '[[hub]]' })
+    test.resync()
+    await until(() => shows('Linked from (3)', 'made'))
+    const carried = row.drag()
+    expect(row.issued).toHaveLength(2)
+    expect(row.issued[1]).not.toBe(row.issued[0])
+    expect(carried).toBe(`${DRAG_PREFIX}${row.issued[1]}`)
+  })
+
   it('draws no link read before it from a note whose new read is refused, for good or for a while', async () => {
     const { fake, test, lines, shows } = await onWork()
     await test.pick(fake, WORK)

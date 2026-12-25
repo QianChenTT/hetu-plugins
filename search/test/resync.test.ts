@@ -1,7 +1,9 @@
+import { DRAG_PREFIX } from '@hetu/sdk/frame'
 import { afterEach, describe, expect, it } from 'vitest'
+import { dragged } from '../../test/dragged.ts'
 import { switched } from '../../test/switched.ts'
 import search from '../src/worker.ts'
-import { close, core, finds, query, tick, until, wrapped } from './helpers.ts'
+import { close, core, finds, mount, query, tick, until, wrapped } from './helpers.ts'
 
 afterEach(close)
 
@@ -10,14 +12,31 @@ const WORK = { 'a.md': 'alpha', 'b.md': 'bravo' }
 // search with both notes of WORK indexed
 async function onWork() {
   const test = switched(search)
-  const { fake } = core({ notes: WORK })
+  const { fake, drawer } = core({ notes: WORK })
   await fake.start(test.plugin)
   await finds(fake, 'alpha', ['a.md'])
   await finds(fake, 'bravo', ['b.md'])
-  return { fake, test }
+  return { fake, drawer, test }
 }
 
 describe('search after a resync', () => {
+  it('drags no note on a token held before it and gets a new one for the next drag', async () => {
+    const { fake, drawer, test } = await onWork()
+    const { frame, link } = await mount(drawer)
+    const row = dragged(frame, 'a.md')
+    link.drop = row.drop
+    row.press()
+    await tick(20)
+    await test.pick(fake, { 'a.md': 'one' })
+    test.resync()
+    await finds(fake, 'one', ['a.md'])
+    await tick(30)
+    const carried = row.drag()
+    expect(row.issued).toHaveLength(2)
+    expect(row.issued[1]).not.toBe(row.issued[0])
+    expect(carried).toBe(`${DRAG_PREFIX}${row.issued[1]}`)
+  })
+
   it('finds no word read before it in a note whose new read is refused, for good or for a while', async () => {
     const { fake, test } = await onWork()
     await test.pick(fake, { 'a.md': 'one', 'b.md': 'two' })

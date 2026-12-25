@@ -1,5 +1,5 @@
-// What the worker sends its frame over the view's port, plain data, in pieces (shared/lines.ts). The frame says ready
-// and nothing else
+// What the worker sends its frame over the view's port, plain data, in pieces, and a resync (shared/lines.ts). The frame
+// says ready and nothing else
 
 // A line of the view in the order drawn: words about the view, a list's header, a link to no note, whether to a file or
 // to nothing, or a note's row in the list of notes linking in, of links out or of notes that use an old name

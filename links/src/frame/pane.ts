@@ -1,8 +1,9 @@
-import { Joiner } from '../../../shared/lines.ts'
+import { isResync, Joiner } from '../../../shared/lines.ts'
 import { type Line, lineOf, type ToWorker } from '../protocol.ts'
 
-// What the pane does outside itself: a message to the worker, a note opened in front as the human's
-export type Out = { post(data: ToWorker): void, open(path: string): void }
+// What the pane does outside itself: a message to the worker, a note opened in front as the human's, the drag
+// tokens dropped
+export type Out = { post(data: ToWorker): void, open(path: string): void, dropTokens(): void }
 
 // The frame's state with no page under it: the lines the worker sent last. The page draws it and hands it the human's
 // clicks and keys
@@ -21,6 +22,10 @@ export class Pane {
 
   // Whether the lines are new ones
   receive(data: unknown): boolean {
+    if (isResync(data)) {
+      this.out.dropTokens()
+      return false
+    }
     const lines = this.joiner.take(data)
     if (lines === null) return false
     this.lines = lines

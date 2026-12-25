@@ -19,7 +19,7 @@ function made<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, 
 
 function start(view: FrameView): void {
   const list = document.getElementById('list') as HTMLElement
-  const pane = new Pane({ post: poster(view), open: path => view.open(path) })
+  const pane = new Pane({ post: poster(view), open: path => view.open(path), dropTokens: () => drags.drop() })
   let rows = new Map<string, HTMLElement>()
 
   function row(line: Note): HTMLElement {

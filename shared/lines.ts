@@ -5,6 +5,10 @@ import { MAX_MESSAGE_BYTES, sizeOf, slot } from './size.ts'
 
 export type Piece<Line> = { type: 'lines', seq: number, part: number, last: boolean, lines: Line[] }
 
+// What a worker sends beside the lines at a resync, so its frame drops the drag tokens it holds
+export const RESYNC = { type: 'resync' } as const
+export const isResync = (data: unknown) => (data as { type?: unknown } | null)?.type === RESYNC.type
+
 // The lines in as few pieces as hold them, each within max as hetu measures it. A line must fit in a piece by itself
 export function piecesOf<Line>(lines: readonly Line[], seq: number, max = MAX_MESSAGE_BYTES): Piece<Line>[] {
   const pieces: Piece<Line>[] = []

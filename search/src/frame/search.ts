@@ -13,7 +13,7 @@ function start(view: FrameView): void {
   const box = document.getElementById('query') as HTMLInputElement
   const status = document.getElementById('status') as HTMLElement
   const list = document.getElementById('rows') as HTMLElement
-  const pane = new Pane({ post: poster(view), open: path => view.open(path) })
+  const pane = new Pane({ post: poster(view), open: path => view.open(path), dropTokens: () => drags.drop() })
   const drags = followNotes(view, list, path => pane.activate(path))
   let rows = new Map<string, HTMLElement>()
   let drawn: readonly string[] = []
