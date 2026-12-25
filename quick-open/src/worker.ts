@@ -25,11 +25,17 @@ export class QuickOpen {
   private readonly ids = new Ids()
   private typed = ''
   private listed: Listed = { paths: [], refused: null }
-  private listing = false
+  // The listings asked for, and how many of them a finished one covers. One is owed while they differ
+  private wanted = 0
+  private covered = 0
   // One listing at a time, however many ask while it runs
   private readonly refresher = new Refresher(() => this.list().catch(threw))
   // The view Mod-p asked a listing for before hetu told it opened, so that telling asks for no second one
   private asked: string | null = null
+  // Views off screen again, told by view.hidden, and views the layout opened that were never on screen, which hetu
+  // tells nothing about until they are
+  private readonly hidden = new Set<string>()
+  private readonly unseen = new Set<string>()
   // One Mod-p at a time, so a second can't drop the view the first opened
   private showing: Promise<void> = Promise.resolve()
 
@@ -45,6 +51,21 @@ export class QuickOpen {
     })
     this.ctx.ui.on('view.closed', event => {
       this.instances.delete(event.instance)
+      this.hidden.delete(event.instance)
+      this.unseen.delete(event.instance)
+    })
+    this.ctx.ui.on('view.hidden', event => {
+      if (this.instances.has(event.instance)) this.hidden.add(event.instance)
+    })
+    // Its names may be old by now, so the notes are listed again, the rows and what was typed kept. view.shown comes
+    // on a change of size too, which lists nothing
+    this.ctx.ui.on('view.shown', event => {
+      const back = this.hidden.delete(event.instance)
+      // A listing on its way covers a view never on screen
+      const first = this.unseen.delete(event.instance) && this.wanted === this.covered
+      if (!back && !first) return
+      this.request()
+      void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.event', event => {
       if (!this.instances.has(event.instance) || event.node !== 'filter' || typeof event.value !== 'string') return
@@ -61,13 +82,21 @@ export class QuickOpen {
     void this.ctx.try(this.ctx.ui.views.bind([{ key: CLOSE_KEY, command: CLOSE }]))
   }
 
+  private request(): void {
+    this.wanted++
+    this.refresher.request()
+  }
+
   // A view is drawn at once with what is listed, and the notes are listed again unless that was asked for it already
   private opened(instance: string, list: boolean): void {
     this.instances.add(instance)
     // A new view's input is empty
     this.typed = ''
-    // Asked first, so a listing that starts now is what the draw says
-    if (list) this.refresher.request()
+    // Asked first, so the draw says a listing is owed
+    if (list) {
+      this.unseen.add(instance)
+      this.request()
+    }
     void this.draw().catch(threw)
   }
 
@@ -85,17 +114,24 @@ export class QuickOpen {
     const opened = await this.ctx.try(this.ctx.ui.views.open('open'))
     if (!opened.ok) return
     // hetu tells view.opened of this view too, before or after this answer
-    if (this.instances.has(opened.value)) return
-    this.asked = opened.value
-    this.opened(opened.value, true)
+    if (!this.instances.has(opened.value)) {
+      this.asked = opened.value
+      this.opened(opened.value, true)
+    }
+    // Its notes are listed for Mod-p, so its first view.shown asks for nothing
+    this.unseen.delete(opened.value)
   }
 
   // The notes listed again while a view is open. The rows of the listing before stay until the new one is whole, and
   // when it is cut short. With none before, each page's rows show as it comes
   private async list(): Promise<void> {
-    if (this.instances.size === 0) return
+    // What was asked for until now is what this listing answers
+    const upTo = this.wanted
+    if (this.instances.size === 0) {
+      this.covered = upTo
+      return
+    }
     const before = this.listed.paths
-    this.listing = true
     try {
       await this.draw()
       const listed = await listPaths(args => this.ctx.luoshu.list(args), undefined, paths => {
@@ -105,14 +141,15 @@ export class QuickOpen {
       })
       this.listed = listed.refused !== null && before.length > 0 ? { paths: before, refused: listed.refused } : listed
     } finally {
-      this.listing = false
+      // Drawn after a throw too, so no view is left saying it is listing
+      this.covered = upTo
+      await this.draw()
     }
-    await this.draw()
   }
 
   private async draw(): Promise<void> {
     const matches = rankPaths(this.listed.paths, this.typed, MAX_ROWS)
-    const tree = viewOf({ matches, ids: this.ids, status: statusOf(this.typed, matches.length, this.listed.refused, this.listing) })
+    const tree = viewOf({ matches, ids: this.ids, status: statusOf(this.typed, matches.length, this.listed.refused, this.wanted > this.covered) })
     for (const instance of this.instances) await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
   }
 }
