@@ -23,7 +23,7 @@ export const MESSAGES: Record<Cause | 'reopened', string> = {
   start: 'Edited in hetu, committed at start',
   dropped: 'Edited in hetu, committed after missed events',
   baseline: 'Kept as it was on disk when history first started',
-  reopened: 'Kept as it was on disk when this folder was opened again',
+  reopened: 'Kept as it was on disk when hetu read this folder',
 }
 
 // Changes from outside hetu heard within this long of the first share a commit, so a pull or a sync that rewrites many
