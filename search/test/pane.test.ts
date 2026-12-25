@@ -7,7 +7,7 @@ import type { Line, ToWorker } from '../src/protocol.ts'
 function pane() {
   const posted: ToWorker[] = []
   const opened: string[] = []
-  const made = new Pane({ post: data => posted.push(data) > 0, open: path => opened.push(path) })
+  const made = new Pane({ post: data => posted.push(data) > 0, open: path => opened.push(path), dropTokens: () => {} })
   let seq = 0
   const feed = (typed: string, paths: string[], status: string | null = null, ask: string | null = 'another-1') => {
     const lines: Line[] = [{ kind: 'typed', text: typed, ask }, ...(status === null ? [] : [{ kind: 'status' as const, text: status }]), ...paths.map(path => ({ kind: 'note' as const, path }))]
@@ -112,7 +112,7 @@ describe('the words typed', () => {
 
   it('stay in the box with the status line saying so when they are too long to send', () => {
     const { pane: made, feed, asked } = pane()
-    const sends = new Pane({ post: () => false, open: () => {} })
+    const sends = new Pane({ post: () => false, open: () => {}, dropTokens: () => {} })
     expect(sends.type('fox')).toBe(false)
     expect(sends.typed).toBe('fox')
     expect(sends.status).toBe('Too long to search for')
