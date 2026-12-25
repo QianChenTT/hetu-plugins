@@ -9,6 +9,8 @@ export const MAX_ROWS = 50
 // The most text the input keeps
 export const MAX_TEXT = 1000
 const ROW_HEIGHT = 28
+// The most text a node's tip may hold
+const MAX_TIP = 200
 
 const ROOT = { display: 'flex', 'flex-direction': 'column', height: '100%', padding: '8px 4px', 'box-sizing': 'border-box' }
 const INPUT = { padding: '2px 6px', margin: '0 4px', border: '1px solid var(--hetu-color-border)', 'border-radius': 'var(--hetu-radius)' }
@@ -48,13 +50,15 @@ export type Look = { readonly matches: readonly string[], readonly ids: Ids, rea
 
 // The box and the button each carry the note, so a press anywhere on the row, or Enter or Space on the name, is the human
 // opening it, which the drawer does. The box takes no focus, and a press on the button stops there, so one press opens
-// once
+// once. The tip tells the whole path, so two rows whose folder a long name pushes out can be told apart
 function rowOf(path: string, id: string): UiNode {
   const { name, folder } = partsOf(path)
   const drag = { type: 'note' as const, value: path }
   const children: UiNode[] = [{ id: `${id}-name`, kind: 'button', text: shown(name), drag, style: { ...NAME } }]
   if (folder !== '') children.push({ id: `${id}-folder`, kind: 'text', text: shown(folder), style: { ...FOLDER } })
-  return { id, kind: 'box', drag, style: { ...ROW }, hover: { ...HOVER }, focus: { ...FOCUS }, children }
+  // A cut through a character of two units leaves no half of it
+  const tip = shown(path).slice(0, MAX_TIP).toWellFormed()
+  return { id, kind: 'box', tip, drag, style: { ...ROW }, hover: { ...HOVER }, focus: { ...FOCUS }, children }
 }
 
 export function viewOf(look: Look): UiNode {
@@ -75,10 +79,9 @@ export function viewOf(look: Look): UiNode {
 }
 
 // What the status line says, null when the rows say it all
-export function statusOf(typed: string, total: number, listed: { cut: boolean, refused: string | null }, listing: boolean): string | null {
+export function statusOf(typed: string, matches: number, refused: string | null, listing: boolean): string | null {
   if (listing) return 'Listing notes'
-  if (listed.refused !== null) return `Not every note could be listed: ${listed.refused}`
-  if (typed.trim() !== '' && total === 0) return 'No note name matches'
-  if (listed.cut) return 'Only the first names are listed'
+  if (refused !== null) return `Not every note could be listed: ${refused}`
+  if (typed.trim() !== '' && matches === 0) return 'No note name matches'
   return null
 }

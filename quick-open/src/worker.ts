@@ -1,5 +1,6 @@
 import { definePlugin, type PluginContext } from '@hetu/sdk'
-import { filterNames, type Listed, listNames } from './notes.ts'
+import { Refresher } from '../../shared/refresh.ts'
+import { type Listed, listPaths, rankPaths } from './notes.ts'
 import { Ids, MAX_ROWS, MAX_TEXT, statusOf, viewOf } from './view.ts'
 
 // Quick open: a view listing the notes by name as the human types, each row carrying its note, so a click on it, or Enter
@@ -23,8 +24,12 @@ export class QuickOpen {
   private readonly instances = new Set<string>()
   private readonly ids = new Ids()
   private typed = ''
-  private listed: Listed = { names: [], cut: false, refused: null }
-  private listing: Promise<void> | null = null
+  private listed: Listed = { paths: [], refused: null }
+  private listing = false
+  // One listing at a time, however many ask while it runs
+  private readonly refresher = new Refresher(() => this.list().catch(threw))
+  // The view Mod-p asked a listing for before hetu told it opened, so that telling asks for no second one
+  private asked: string | null = null
   // One Mod-p at a time, so a second can't drop the view the first opened
   private showing: Promise<void> = Promise.resolve()
 
@@ -34,10 +39,9 @@ export class QuickOpen {
 
   start(): void {
     this.ctx.ui.on('view.opened', event => {
-      this.instances.add(event.instance)
-      // A new view's input is empty
-      this.typed = ''
-      void this.list().catch(threw)
+      const asked = event.instance === this.asked
+      this.asked = null
+      this.opened(event.instance, !asked)
     })
     this.ctx.ui.on('view.closed', event => {
       this.instances.delete(event.instance)
@@ -57,43 +61,58 @@ export class QuickOpen {
     void this.ctx.try(this.ctx.ui.views.bind([{ key: CLOSE_KEY, command: CLOSE }]))
   }
 
+  // A view is drawn at once with what is listed, and the notes are listed again unless that was asked for it already
+  private opened(instance: string, list: boolean): void {
+    this.instances.add(instance)
+    // A new view's input is empty
+    this.typed = ''
+    // Asked first, so a listing that starts now is what the draw says
+    if (list) this.refresher.request()
+    void this.draw().catch(threw)
+  }
+
   private async close(instance: string): Promise<void> {
     const closed = await this.ctx.try(this.ctx.ui.views.close(instance))
     if (closed.ok) this.instances.delete(instance)
   }
 
-  // A fresh view the layout shows, in place of the ones open, with the names listed again
+  // A fresh view the layout shows, in place of the ones open, with the notes listed again. Nothing here waits for the
+  // listing, so the next Mod-p never does
   private async show(): Promise<void> {
     for (const instance of [...this.instances]) await this.ctx.try(this.ctx.ui.views.close(instance))
     this.instances.clear()
     this.typed = ''
     const opened = await this.ctx.try(this.ctx.ui.views.open('open'))
     if (!opened.ok) return
-    this.instances.add(opened.value)
-    await this.list()
+    // hetu tells view.opened of this view too, before or after this answer
+    if (this.instances.has(opened.value)) return
+    this.asked = opened.value
+    this.opened(opened.value, true)
   }
 
-  // The names listed again, one listing at a time, then every view drawn
-  private list(): Promise<void> {
-    this.listing ??= (async () => {
-      this.listed = { names: [], cut: false, refused: null }
+  // The notes listed again while a view is open. The rows of the listing before stay until the new one is whole, and
+  // when it is cut short. With none before, each page's rows show as it comes
+  private async list(): Promise<void> {
+    if (this.instances.size === 0) return
+    const before = this.listed.paths
+    this.listing = true
+    try {
       await this.draw()
-      try {
-        this.listed = await listNames(args => this.ctx.luoshu.list(args), undefined, names => {
-          this.listed = { names: [...names], cut: false, refused: null }
-          void this.draw().catch(threw)
-        })
-      } finally {
-        this.listing = null
-      }
-      await this.draw()
-    })()
-    return this.listing
+      const listed = await listPaths(args => this.ctx.luoshu.list(args), undefined, paths => {
+        if (before.length > 0) return
+        this.listed = { paths: [...paths], refused: null }
+        void this.draw().catch(threw)
+      })
+      this.listed = listed.refused !== null && before.length > 0 ? { paths: before, refused: listed.refused } : listed
+    } finally {
+      this.listing = false
+    }
+    await this.draw()
   }
 
   private async draw(): Promise<void> {
-    const matches = filterNames(this.listed.names, this.typed, MAX_ROWS)
-    const tree = viewOf({ matches, ids: this.ids, status: statusOf(this.typed, matches.length, this.listed, this.listing !== null) })
+    const matches = rankPaths(this.listed.paths, this.typed, MAX_ROWS)
+    const tree = viewOf({ matches, ids: this.ids, status: statusOf(this.typed, matches.length, this.listed.refused, this.listing) })
     for (const instance of this.instances) await this.ctx.try(this.ctx.ui.views.draw(instance, tree))
   }
 }
