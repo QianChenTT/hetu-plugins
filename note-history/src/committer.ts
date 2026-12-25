@@ -340,10 +340,10 @@ export class Committer {
     if (same && still.length > 0) void this.folder.findIn(still, null, resyncs)
     // A kept note gone from disk starts over when it comes back, but for one a listing cut short did not reach
     if (same) for (const path of whole ? still : kept) this.baselined.add(path)
-    // Nor is one still to do that is gone, or whose batch landed since the list was let go, kept as done
+    // Nor is one still to do that is gone, or whose batch landed since the list was let go, kept as done. It stays to do,
+    // as its removal or a change of a file that is no note may wait for this baseline alone
     const gone = whole ? [...this.todo, ...this.fresh].filter(path => !onDisk.has(path)) : []
     this.touch(gone)
-    for (const path of gone) this.todo.delete(path)
     for (const path of notes) if (!this.baselined.has(path) && !this.heardOf.has(path)) this.todo.add(path)
     if (!taken || this.lastBaselined === null) this.lastBaselined = JSON.stringify(value ?? [])
     this.baselinedChanged = true
