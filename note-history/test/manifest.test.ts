@@ -34,7 +34,7 @@ describe('the note history view\'s manifest', () => {
   })
 
   it('passes the checks hetu\'s loader makes, built as its build script builds it', async () => {
-    await buildPlugin(root, { entries: { 'dist/worker.js': 'src/worker.ts' }, workers: ['dist/worker.js'] })
+    await buildPlugin(root, { entries: { 'dist/worker.js': 'src/worker.ts' }, workers: ['dist/worker.js'], sources: ['../shared'] })
     expect(await checkManifest(root, { built: true })).toEqual([])
   })
 })

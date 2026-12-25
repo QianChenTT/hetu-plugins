@@ -394,4 +394,23 @@ describe('a subscription that ended', () => {
     await until(() => made.pane.status === null)
     expect(made.test.subscribes).toBe(3)
   })
+  it('is what one refused at start is too, until a press once hetu allows it', async () => {
+    const test = switched(quick)
+    test.refuseOn = 'switched-off'
+    const { fake, drawer } = core({ notes: WORK })
+    expect(await fake.start(test.plugin)).toEqual({ state: 'ready' })
+    const { pane, frame } = await mount(drawer)
+    await until(() => pane.status === BLIND && rows(pane).includes('todo'))
+    pane.creating()
+    expect(pane.mode).toEqual({ kind: 'none' })
+    frame.post({ type: 'create', ask: 93, run: runOf(frame), path: 'y' })
+    await until(() => frame.received.some(data => (data as { ask?: number }).ask === 93))
+    expect(fake.luoshu.read('y.md')).toBeUndefined()
+    test.refuseOn = null
+    await tick(1100)
+    pane.creating()
+    await until(() => pane.status === null)
+    pane.creating()
+    expect(pane.mode.kind).toBe('create')
+  })
 })

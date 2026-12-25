@@ -7,7 +7,7 @@ afterEach(close)
 
 const WORK = { 'a.md': 'alpha', 'b.md': 'bravo' }
 const SCHOOL = { 'a.md': 'one', 'c.md': 'charlie' }
-const BLIND = 'Search can’t see changes to your notes'
+const BLIND = 'Search can’t see changes to your notes. Type to try again'
 
 // search with both notes of WORK indexed and a frame open on them
 async function onWork() {

@@ -910,17 +910,18 @@ describe('the note history worker', () => {
     expect(seen.subscribed).toBe(0)
   })
 
-  it('waits at stop for the start commit when stop comes while start subscribes', async () => {
+  // Until the subscription is answered another notes folder would go unheard
+  it('leaves the start commit to the next start when stop comes while start subscribes', async () => {
     const { committer, seen, gates } = bare(['n/a.md'])
     gates.read()
     const starting = committer.start()
     await until(() => seen.subscribed === 1)
     await seen.stop!()
-    expect(seen.commits).toBe(1)
+    expect(seen.commits).toBe(0)
     gates.subscribe()
     await starting
     await tick(30)
-    expect(seen.commits).toBe(1)
-    expect(seen.sets.at(-1)).toEqual([])
+    expect(seen.commits).toBe(0)
+    expect(seen.sets[0]).toEqual(['n/a.md'])
   })
 })
