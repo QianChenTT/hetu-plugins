@@ -42,6 +42,8 @@ export class QuickOpen {
   // Either leaves the view on screen, which is told nothing at the next Ctrl+P, so what is typed there asks for a listing
   private listedAt = 0
   private relistOnInput = false
+  // Whether the human emptied the box since, so the next text there is a new search
+  private cleared = false
   // The ranked rows, kept while the text and the listing are the ones they were ranked for
   private ranked: { paths: readonly string[], typed: string, rows: string[] } | null = null
   // How many times the box was emptied, each with a new list, which is at its top
@@ -88,9 +90,12 @@ export class QuickOpen {
       const before = this.typed
       this.typed = event.value.slice(0, MAX_TEXT)
       this.marked = null
+      const anew = this.cleared || typedAnew(before, this.typed)
+      if (this.typed === '') this.cleared = true
       // Asked for after the text is taken, so every draw from here is for it. A listing owed or running is not asked for
-      // again for its age
-      if (this.relistOnInput || typedAnew(before, this.typed) || (this.wanted === this.covered && Date.now() - this.listedAt > STALE_MS)) this.request()
+      // again for its age or a new text: an input method's word looks like one too, and many notes take half a minute
+      const idle = this.wanted === this.covered
+      if (this.relistOnInput || (idle && this.typed !== '' && (anew || Date.now() - this.listedAt > STALE_MS))) this.request()
       void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.command', event => {
@@ -102,6 +107,7 @@ export class QuickOpen {
 
   private request(): void {
     this.relistOnInput = false
+    this.cleared = false
     this.wanted++
     this.refresher.request()
   }

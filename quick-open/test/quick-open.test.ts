@@ -502,14 +502,44 @@ describe('typing in a view left on screen', { timeout: 20_000 }, () => {
     expect(made.calls).toBe(2)
   })
 
-  it('lists nothing again for a character typed or deleted at the start, in the middle or at the end, or the text emptied', async () => {
+  it('lists nothing again for a character typed or deleted at the start, in the middle or at the end', async () => {
     const { made, listing } = listings([])
     const { rows, status, into } = await started({ 'a.md': '' }, listing)
     await until(() => rows().length === 1 && status() === null)
     await idle()
-    for (const text of ['m', 'me', 'met', 'meet', 'ameet', 'meet', 'met', 'me', 'm', '', 'n', '']) into(text)
+    for (const text of ['m', 'me', 'met', 'meet', 'ameet', 'meet', 'met', 'me', 'm']) into(text)
     await idle()
     expect(made.calls).toBe(1)
+  })
+
+  // Emptied by a key, as after a Ctrl+P that selected the text
+  it('lists the notes again at the first letter once the box was emptied, not as it is', async () => {
+    const { made, listing } = listings([])
+    const { rows, status, into } = await started({ 'a.md': '' }, listing)
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    into('o')
+    into('')
+    await idle()
+    expect(made.calls).toBe(1)
+    for (const text of ['n', 'ne']) into(text)
+    await idle()
+    expect(made.calls).toBe(2)
+  })
+
+  it('asks for no listing beside one running when an input method puts its word in place of the letters', async () => {
+    const hold = held()
+    const { made, listing } = listings([undefined, hold.until])
+    const { rows, status, into, reopen } = await started({ 'a.md': '' }, listing)
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    reopen()
+    await until(() => made.calls === 2)
+    for (const text of ['h', 'hu', 'hui', '会']) into(text)
+    hold.release()
+    await until(() => status() !== 'Listing notes')
+    await idle()
+    expect(made.calls).toBe(2)
   })
 
   it('counts STALE_MS from the end of a listing, however long it took', async () => {
@@ -797,8 +827,8 @@ describe('ranking', () => {
   })
 
   // Else every note would match "md" by its name
-  it('leaves .md out of a note\'s name, keeping it in the path', () => {
-    expect(found(['a.md', 'b/md.md', 'c.png'], 'md')).toEqual(['b/md.md', 'a.md'])
+  it('leaves .md out of a note\'s name, and out of its path but for a text with a dot', () => {
+    expect(found(['a.md', 'b/md.md', 'c.png'], 'md')).toEqual(['b/md.md'])
     expect(found(['x/plan.md', 'plan.mdx'], 'plan.md')).toEqual(['plan.mdx', 'x/plan.md'])
   })
 

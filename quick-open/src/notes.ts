@@ -61,12 +61,13 @@ function inOrder(text: string, query: string): boolean {
 }
 
 // How well a path matches, best first: the whole query in the name, its letters in order in the name, then the same two
-// in the whole path. The letters in order never reach into .md, which no row shows. Null when it doesn't match
+// in the whole path. No row shows .md, so it counts only for a query with a dot, plan.md say. Null when it doesn't match
 function rankOf(name: string, path: string, query: string): number | null {
   if (name.includes(query)) return 0
   if (inOrder(name, query)) return 1
-  if (path.includes(query)) return 2
-  return inOrder(path.endsWith(NOTE) ? path.slice(0, -NOTE.length) : path, query) ? 3 : null
+  const bare = path.endsWith(NOTE) ? path.slice(0, -NOTE.length) : path
+  if ((query.includes('.') ? path : bare).includes(query)) return 2
+  return inOrder(bare, query) ? 3 : null
 }
 
 // Text as it is matched: one spelling for a letter and its accent, whether stored as one character or two, and no case
