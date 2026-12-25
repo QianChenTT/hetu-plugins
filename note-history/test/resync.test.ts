@@ -1,69 +1,11 @@
-import path from 'node:path'
 import { definePlugin, type PluginContext, Refused } from '@hetu/sdk'
-import { type FakeCore, fakeCore } from '@hetu/sdk/testing'
+import type { FakeCore } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { HistoryCommit } from '../../hetu/core/api/actions.ts'
-import { type Clock, Committer, MESSAGES } from '../src/committer.ts'
+import { Committer, MESSAGES } from '../src/committer.ts'
 import { QUIET_MS } from '../src/schedule.ts'
+import { close, folders, log, TestClock, tick, until } from './helpers.ts'
 
-const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
-
-class TestClock implements Clock {
-  at = 0
-  private timers: { due: number, fn: () => void }[] = []
-
-  now(): number {
-    return this.at
-  }
-
-  after(ms: number, fn: () => void): () => void {
-    const timer = { due: this.at + ms, fn }
-    this.timers.push(timer)
-    return () => { this.timers = this.timers.filter(other => other !== timer) }
-  }
-
-  advance(ms: number): void {
-    this.at += ms
-    const ready = this.timers.filter(timer => timer.due <= this.at)
-    this.timers = this.timers.filter(timer => timer.due > this.at)
-    for (const timer of ready) timer.fn()
-  }
-}
-
-const cores: FakeCore[] = []
-afterEach(async () => {
-  for (const made of cores.splice(0)) await made.close()
-})
-
-const tick = (ms = 5) => new Promise(resolve => setTimeout(resolve, ms))
-
-async function until(check: () => boolean | Promise<boolean>, ms = 4000): Promise<void> {
-  for (let waited = 0; !(await check()); waited += 10) {
-    if (waited > ms) throw new Error('nothing arrived in time')
-    await tick(10)
-  }
-}
-
-// Notes folders behind one luoshu, each with a history of its own as hetu keeps one per folder. pick puts another in
-// place and tells no one
-function folders(first: Record<string, string>) {
-  const fake = fakeCore({ manifest, notes: first })
-  cores.push(fake)
-  const { memory, history } = fake as unknown as { memory: { notes: Map<string, string> }, history: { commits: unknown[] } }
-  const kept = new Map<string, { notes: [string, string][], commits: unknown[] }>()
-  let now = 'work'
-  return {
-    fake,
-    pick(name: string, notes: Record<string, string> = {}): void {
-      kept.set(now, { notes: [...memory.notes], commits: [...history.commits] })
-      const next = kept.get(name) ?? { notes: [], commits: [] }
-      now = name
-      memory.notes.clear()
-      for (const [note, text] of [...next.notes, ...Object.entries(notes)]) memory.notes.set(note, text)
-      history.commits.splice(0, Infinity, ...next.commits)
-    },
-  }
-}
+afterEach(close)
 
 type History = PluginContext['history']
 type Luoshu = PluginContext['luoshu']
@@ -120,12 +62,6 @@ function plugin() {
     },
   })
   return { spec, made }
-}
-
-async function log(fake: FakeCore, note: string): Promise<HistoryCommit[]> {
-  const reply = await fake.call('history.log', { path: note }, { grants: [{ type: 'history', access: 'read', paths: ['**'] }] })
-  if (!reply.ok) throw new Error(`log refused: ${reply.refusal.code}`)
-  return (reply.result as { commits: HistoryCommit[] }).commits
 }
 
 const messages = async (fake: FakeCore, note: string) => (await log(fake, note)).map(commit => commit.message)

@@ -14,6 +14,7 @@ export function switched(made: Plugin) {
   const heldListings: (() => void)[] = []
   let picking = false
   let ended = false
+  let waiting = false
   const topics = ['luoshu.changed', 'luoshu.outside']
   const test = {
     // Every path the plugin asked to read
@@ -40,7 +41,10 @@ export function switched(made: Plugin) {
       await new Promise(resolve => setTimeout(resolve, 20))
       picking = false
     },
-    resync: () => { for (const each of [...subscribed]) each.onResync!(topics) },
+    resync: () => {
+      waiting = false
+      for (const each of [...subscribed]) each.onResync!(topics)
+    },
     // The subscription ended and refused again, and each one the plugin makes after refused with this code until it is null
     refuseOn: null as string | null,
     ends: (code = 'switched-off') => {
@@ -48,6 +52,8 @@ export function switched(made: Plugin) {
       test.refuseOn = code
       for (const each of [...subscribed]) each.onEnded?.(new Refused(code as never, 'events.subscribe'), topics)
     },
+    // The next subscription stands and hears nothing until resync(), as hetu holds one until its gate allows it
+    stands: false,
     // How often the plugin subscribed
     subscribes: 0,
     plugin: definePlugin({
@@ -87,11 +93,13 @@ export function switched(made: Plugin) {
           if (options?.onResync === undefined) return ctx.events.on(named, handler, options)
           test.subscribes++
           if (test.refuseOn !== null) throw new Refused(test.refuseOn as never, 'events.subscribe')
-          const made = await ctx.events.on(named, event => (picking || ended ? undefined : handler(event)), options)
+          const made = await ctx.events.on(named, event => (picking || ended || waiting ? undefined : handler(event)), options)
           ended = false
+          waiting = test.stands
           subscribed.add(options)
           return {
             ...made,
+            standing: waiting ? topics : made.standing,
             off: async () => {
               subscribed.delete(options)
               await made.off()
