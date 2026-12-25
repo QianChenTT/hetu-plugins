@@ -83,6 +83,14 @@ describe('the definitions hidden in the editor', () => {
     expect(after.doc.toString()).toBe('Body[^1] here\nmorex\n\n[^1]: one\n[^2]: two')
   })
 
+  // EP-19.29
+  it('shows a last line emptied above the definitions, the file kept', async () => {
+    const text = 'Body[^1]\n\n\n\n[^1]: one'
+    const { state } = await hiddenIn(text)
+    expect(visible(state)).toBe('Body[^1]\n\n')
+    expect(state.doc.toString()).toBe(text)
+  })
+
   it('leaves the caret after the last character the human sees on a right arrow there', async () => {
     const { state } = await hiddenIn(NOTE)
     const at = state.update({ selection: { anchor: 18 } }).state
