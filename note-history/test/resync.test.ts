@@ -2,7 +2,7 @@ import { definePlugin, type PluginContext, Refused } from '@hetu/sdk'
 import type { FakeCore } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Committer, MESSAGES } from '../src/committer.ts'
-import { QUIET_MS } from '../src/schedule.ts'
+import { MAX_COMMIT_PATHS, QUIET_MS } from '../src/schedule.ts'
 import { close, folders, log, TestClock, tick, until } from './helpers.ts'
 
 afterEach(close)
@@ -336,6 +336,111 @@ describe('a resync in the same notes folder with a note changed that this run ne
   })
 })
 
+// Back in the folder after a quit, a note on the list would get no version and the next save would overwrite its text
+describe('a note deleted unheard while the baseline had still to commit it', () => {
+  const GONE = 'x.md'
+  const MANY = Object.fromEntries([...Array.from({ length: MAX_COMMIT_PATHS }, (_, at) => `n${String(at).padStart(2, '0')}.md`), GONE].map(note => [note, `text of ${note}`]))
+  const LEFT = Object.keys(MANY).filter(note => note !== GONE)
+
+  // The first batch is held and GONE waits for the second
+  async function firstBatch() {
+    const { fake, pick, lose } = folders(MANY)
+    const { spec, made } = plugin()
+    const answer = gate()
+    made.bend.commit = async real => {
+      await answer.opened
+      return real()
+    }
+    await fake.start(spec)
+    await until(() => made.sent.length === 1)
+    expect(made.sent[0]!.paths).toEqual(LEFT)
+    return { fake, pick, lose, made, answer }
+  }
+
+  async function versionOnceBack({ fake, pick }: Pick<Awaited<ReturnType<typeof firstBatch>>, 'fake' | 'pick'>): Promise<void> {
+    await fake.stop()
+    expect(stored(fake, 'baselined')).not.toContain(GONE)
+    pick('work', { [GONE]: 'back while hetu was off' })
+    await fake.start(plugin().spec)
+    await until(async () => (await log(fake, GONE)).length === 1)
+  }
+
+  it('is not kept as done, so it gets a version at the start after it is back', async () => {
+    const all = await firstBatch()
+    all.lose(GONE)
+    all.made.resync()
+    all.answer.open()
+    await until(() => (stored(all.fake, 'baselined') as string[] | null)?.includes('n01.md') === true)
+    await tick(50)
+    await versionOnceBack(all)
+  })
+
+  it.each(['before', 'after'])('is not either when its batch goes out during the new listing and is answered %s it', async order => {
+    const all = await firstBatch()
+    const { fake, lose, made, answer } = all
+    await fake.luoshu.write('n00.md', 'typed')
+    await heard(made, 'n00.md')
+    const listed = gate()
+    made.bend.list = async real => {
+      const page = await real()
+      await listed.opened
+      return page
+    }
+    const batch = gate()
+    lose(GONE)
+    made.resync()
+    answer.open()
+    made.bend.commit = async real => {
+      if (made.sent.at(-1)!.paths.includes(GONE)) await batch.opened
+      return real()
+    }
+    await until(() => made.sent.some(sent => sent.paths.includes(GONE)))
+    if (order === 'before') batch.open()
+    await tick(50)
+    listed.open()
+    await tick(50)
+    batch.open()
+    await until(() => (stored(fake, 'baselined') as string[] | null)?.includes('n01.md') === true)
+    await tick(50)
+    await versionOnceBack(all)
+  })
+})
+
+describe('the label of a text kept as on disk where the note has older versions', () => {
+  it('claims no first start after a resync', async () => {
+    const { fake, pick, made } = await onWork()
+    pick('work', { 'a.md': 'changed unheard' })
+    made.resync()
+    await until(async () => (await log(fake, 'a.md')).length === 2)
+    expect(await messages(fake, 'a.md')).toEqual([MESSAGES.reopened, MESSAGES.baseline])
+  })
+
+  it.each(['before the notes are read again', 'while they are'])('claims none at the start after a quit %s', async when => {
+    const { fake, pick } = folders({ ...WORK, ...Object.fromEntries(Array.from({ length: MAX_COMMIT_PATHS }, (_, at) => [`n${at}.md`, 'n'])) })
+    const { spec, made } = plugin()
+    await fake.start(spec)
+    await until(() => (stored(fake, 'baselined') as string[] | null)?.length === MAX_COMMIT_PATHS + 2)
+    await tick(50)
+    made.ends()
+    pick('work', { 'todo.md': 'changed unheard' })
+    if (when === 'while they are') {
+      const before = made.sent.length
+      // The second batch, which holds todo.md, never lands
+      made.bend.commit = async real => {
+        if (made.sent.length > before + 1) throw new Refused('unavailable', 'history.commit')
+        return real()
+      }
+      made.resync()
+      await until(() => made.sent.length === before + 2)
+      await until(() => (stored(fake, 'baselined') as string[]).length === MAX_COMMIT_PATHS)
+    }
+    await fake.stop()
+    await fake.start(plugin().spec)
+    await until(async () => (await log(fake, 'todo.md')).length === 2)
+    expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.reopened, MESSAGES.baseline])
+  })
+})
+
 describe('where history can\'t show the folder is the same', () => {
   // Nothing landed yet, so there is no commit to know the folder by
   it('commits an edit that waited as an edit missed when nothing was ever committed', async () => {
@@ -523,7 +628,7 @@ describe('lists with no mark, as a version before it left them', () => {
     await until(async () => (await log(fake, 'todo.md')).length === 2)
     expect(await messages(fake, 'todo.md')).toEqual([MESSAGES.start, 'before'])
     await until(async () => (await log(fake, 'b.md')).length === 1)
-    expect(await messages(fake, 'b.md')).toEqual([MESSAGES.baseline])
+    expect(await messages(fake, 'b.md')).toEqual([MESSAGES.reopened])
   })
 
   it('are dropped in another folder that has a commit of one of the names and none of the other', async () => {
