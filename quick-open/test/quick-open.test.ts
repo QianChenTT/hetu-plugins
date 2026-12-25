@@ -4,7 +4,13 @@ import { type FakeCore, fakeCore, FakeDrawer } from '@hetu/sdk/testing'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { rankPaths, type Lister, listPaths, type Page, RETRY_MS, WAIT_MS } from '../src/notes.ts'
 import { GAP_MS } from '../../shared/refresh.ts'
-import quickOpen from '../src/worker.ts'
+import quickOpen, { STALE_MS } from '../src/worker.ts'
+
+// The real ranking, its calls counted
+vi.mock('../src/notes.ts', async importOriginal => {
+  const real = await importOriginal<typeof import('../src/notes.ts')>()
+  return { ...real, rankPaths: vi.fn(real.rankPaths) }
+})
 
 const manifest = path.join(import.meta.dirname, '..', 'hetu-plugin.json')
 const cores: FakeCore[] = []
@@ -54,9 +60,10 @@ async function started(notes: Record<string, string>, listing?: Listing) {
   }))
   await until(() => drawer.instances().length === 1 && drawer.tree(drawer.instances()[0]!.instance) !== null)
   const instance = () => drawer.instances().at(-1)!.instance
+  const listOf = () => nodes(drawer.tree(instance())).find(node => node.kind === 'list') as (UiNode & { rows: UiNode[] }) | undefined
   // Each row is a box holding the name's button and, below the top folder, the folder's text
   const rows = (): Row[] => {
-    const list = nodes(drawer.tree(instance())).find(node => node.id === 'rows') as (UiNode & { rows: UiNode[] }) | undefined
+    const list = listOf()
     return (list?.rows ?? []).map(box => {
       const [button, folder] = (box as { children: UiNode[] }).children as [UiNode & { text: string }, (UiNode & { text: string })?]
       expect([box.kind, button.kind, folder?.kind ?? 'text']).toEqual(['box', 'button', 'text'])
@@ -72,17 +79,16 @@ async function started(notes: Record<string, string>, listing?: Listing) {
   }
   // The name of the row Enter opens as the view draws it, null when it marks none
   const marked = () => {
-    const list = nodes(drawer.tree(instance())).find(node => node.id === 'rows') as (UiNode & { rows: UiNode[] }) | undefined
-    const ringed = (list?.rows ?? []).filter(box => box.style?.outline !== undefined)
-    expect(ringed.length).toBeLessThan(2)
-    return ringed.length === 0 ? null : (ringed[0] as { children: { text: string }[] }).children[0]!.text
+    const filled = (listOf()?.rows ?? []).filter(box => box.style?.['background-color'] !== undefined)
+    expect(filled.length).toBeLessThan(2)
+    return filled.length === 0 ? null : (filled[0] as { children: { text: string }[] }).children[0]!.text
   }
   const enterOf = () => (nodes(drawer.tree(instance())).find(node => node.id === 'filter') as { enter?: { node: string, typed: string } }).enter
   // Typed into the input itself, as the human does, so the drawer holds the text
   const into = (value: string) => expect(drawer.typeIn(instance(), 'filter', value)).toBe(true)
   const enter = () => drawer.enterIn(instance(), 'filter')
   const arrow = (command: 'up' | 'down') => drawer.emit({ topic: 'view.command', instance: instance(), command })
-  return { fake, drawer, ctx, bound, submitted, instance, rows, type, status, reopen, marked, enterOf, into, enter, arrow }
+  return { fake, drawer, ctx, bound, submitted, instance, listOf, rows, type, status, reopen, marked, enterOf, into, enter, arrow }
 }
 
 function held() {
@@ -241,6 +247,46 @@ describe('Enter in the box', () => {
     hold.release()
   })
 
+  it('opens the note of the marked row, the one the arrows moved to', async () => {
+    const { drawer, instance, rows, arrow, enter, marked } = await started(notes)
+    await until(() => rows().length === 3)
+    arrow('down')
+    await until(() => marked() === 'beta')
+    const opened = enter()
+    // A press on a row answers the instance of its note, the same one for a note already open
+    expect(opened).toBe(drawer.press(instance(), rows()[1]!.box))
+    expect(opened).not.toBe(drawer.press(instance(), rows()[0]!.box))
+  })
+
+  it('opens the row of the text typed when pressed before its rows came', async () => {
+    const { drawer, instance, rows, into, enter } = await started(notes)
+    await until(() => rows().length === 3)
+    into('eta')
+    expect(enter()).toBeNull()
+    await until(() => drawer.front() !== null)
+    const opened = drawer.front()!
+    expect(drawer.isHuman(opened)).toBe(true)
+    expect(opened).toBe(drawer.press(instance(), rows()[0]!.box))
+    expect(rows().map(row => row.name)).toEqual(['beta'])
+  })
+
+  // What is typed is cut to 1,000 characters, so the rows are never for the whole text the input holds. Spaces at the
+  // end are left out of matching, and no path is long enough for 1,000 other characters to match one
+  it('opens nothing for a text past 1,000 characters, though a note matches it', async () => {
+    const { drawer, rows, into, enter, enterOf } = await started({ 'a.md': '', 'b.md': '' })
+    await until(() => rows().length === 2)
+    const fits = `b${' '.repeat(999)}`
+    into(`${fits} `)
+    await until(() => rows().length === 1)
+    expect(enterOf()).toEqual({ node: rows()[0]!.box, typed: fits })
+    expect(enter()).toBeNull()
+    await tick(50)
+    expect(drawer.front()).toBeNull()
+    into(fits)
+    await tick(30)
+    expect(enter()).not.toBeNull()
+  })
+
   // Submit carries the text too, and is no typing
   it('keeps the marked row when Enter is pressed', async () => {
     const { drawer, rows, arrow, enter, marked } = await started(notes)
@@ -306,6 +352,145 @@ describe('the arrows', () => {
     onScreenOnce()
     await until(() => rows().length === 4 && status() === null)
     expect(marked()).toBe('beta')
+  })
+})
+
+describe('the marked row', () => {
+  it('has a background of its own and not the ring of a focused row, hovered too', async () => {
+    const { listOf, rows } = await started({ 'a.md': '', 'b.md': '' })
+    await until(() => rows().length === 2)
+    const [first, second] = listOf()!.rows as [UiNode, UiNode]
+    const selected = { 'background-color': 'var(--hetu-color-selection)' }
+    expect(first.style).toMatchObject(selected)
+    expect(first.style?.outline).toBeUndefined()
+    expect(first.hover).toEqual(selected)
+    expect(second.style?.['background-color']).toBeUndefined()
+    expect(second.hover).not.toEqual(selected)
+    expect([first.focus?.outline, second.focus?.outline]).toEqual([expect.any(String), expect.any(String)])
+  })
+
+  // An arrow changes neither the text nor the listing
+  it('is moved by an arrow with nothing ranked again', async () => {
+    const { rows, arrow, into, marked } = await started({ 'a.md': '', 'ab.md': '', 'abc.md': '' })
+    const ranked = vi.mocked(rankPaths)
+    await until(() => rows().length === 3)
+    into('a')
+    await until(() => marked() === 'a')
+    await tick(30)
+    const before = ranked.mock.calls.length
+    arrow('down')
+    await until(() => marked() === 'ab')
+    arrow('down')
+    await until(() => marked() === 'abc')
+    arrow('up')
+    await until(() => marked() === 'ab')
+    expect(ranked.mock.calls.length).toBe(before)
+    into('ab')
+    await until(() => marked() === 'ab' && rows().length === 2)
+    expect(ranked.mock.calls.length).toBe(before + 1)
+  })
+})
+
+// hetu scrolls no list to its top by itself, and a new node is at its top
+describe('the list', () => {
+  it('is a new one after each emptying, and the same one as the human types and moves the mark', async () => {
+    const { drawer, listOf, rows, into, arrow, marked } = await started({ 'a.md': '', 'ab.md': '' })
+    await until(() => rows().length === 2)
+    const seen = [listOf()!.id]
+    for (let at = 0; at < 2; at++) {
+      drawer.shortcut('Mod-p')
+      into('a')
+      arrow('down')
+      await until(() => marked() === 'ab')
+      expect(listOf()!.id).toBe(seen.at(-1))
+      expect(drawer.escape()).toBe(true)
+      await until(() => marked() === 'a')
+      await tick(30)
+      seen.push(listOf()!.id)
+    }
+    expect(new Set(seen).size).toBe(3)
+  })
+})
+
+// Enter leaves the view on screen, and hetu tells a view on screen nothing at the next Ctrl+P
+// Each waits out the gap after a listing several times
+describe('typing in a view left on screen', { timeout: 20_000 }, () => {
+  // Date.now moved on by what a test passes, put back after each
+  const realNow = Date.now.bind(Date)
+  let restore = () => {}
+  afterEach(() => restore())
+  const clock = () => {
+    let ahead = 0
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + ahead)
+    restore = () => spy.mockRestore()
+    return (ms: number) => { ahead += ms }
+  }
+  const idle = () => tick(GAP_MS + 100)
+
+  it('lists the notes again at the first input after Enter, once', async () => {
+    const hold = held()
+    // The view the layout opened lists again the first time it is shown, so the third listing is the one held
+    const { made, listing } = listings([undefined, undefined, hold.until])
+    const { fake, drawer, rows, status, into, enter } = await started({ 'a.md': '' }, listing)
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    drawer.shortcut('Mod-p')
+    await until(() => made.calls === 2 && status() === null)
+    await idle()
+    expect(enter()).not.toBeNull()
+    await fake.luoshu.write('new.md', '')
+    await idle()
+    expect(made.calls).toBe(2)
+    drawer.shortcut('Mod-p')
+    into('a')
+    await until(() => made.calls === 3)
+    // The old rows stay up meanwhile
+    expect(rows().map(row => row.name)).toEqual(['a'])
+    into('new')
+    hold.release()
+    await until(() => status() === null && rows().map(row => row.name).join() === 'new')
+    await idle()
+    expect(made.calls).toBe(3)
+  })
+
+  it('lists again at an input once the last listing ended more than STALE_MS ago', async () => {
+    const pass = clock()
+    const { made, listing } = listings([])
+    const { fake, rows, status, into } = await started({ 'a.md': '' }, listing)
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    await fake.luoshu.write('b.md', '')
+    pass(STALE_MS - 5000)
+    into('b')
+    await idle()
+    expect(made.calls).toBe(1)
+    pass(5001)
+    into('b ')
+    await until(() => status() === null && rows().map(row => row.name).join() === 'b')
+    expect(made.calls).toBe(2)
+    await idle()
+    into('b')
+    await idle()
+    expect(made.calls).toBe(2)
+  })
+
+  it('asks for no other listing while one runs, however old the last one', async () => {
+    const pass = clock()
+    const hold = held()
+    const { made, listing } = listings([undefined, hold.until])
+    const { rows, status, into } = await started({ 'a.md': '' }, listing)
+    await until(() => rows().length === 1 && status() === null)
+    await idle()
+    pass(STALE_MS + 1)
+    into('a')
+    await until(() => made.calls === 2)
+    into('a ')
+    into('a')
+    await tick(50)
+    hold.release()
+    await until(() => status() === null)
+    await idle()
+    expect(made.calls).toBe(2)
   })
 })
 
