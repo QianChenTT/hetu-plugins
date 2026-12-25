@@ -43,34 +43,46 @@ export async function listNames(list: Lister, wait = pause, onPage: (names: read
   return { names, cut: true, refused: null }
 }
 
-type Scored = { name: string, rank: number, at: number }
+const NOTE = '.md'
 
-// Where the query's letters fall in name in order, ignoring case: the whole query as a substring ranks first, then
-// letters in order, each by where the match starts. Null when they don't
-function score(name: string, query: string): Scored | null {
-  const lower = name.toLowerCase()
-  const whole = lower.indexOf(query)
-  if (whole >= 0) return { name, rank: 0, at: whole }
-  let from = 0
-  let first = -1
-  for (const letter of query) {
-    const found = lower.indexOf(letter, from)
-    if (found < 0) return null
-    if (first < 0) first = found
-    from = found + letter.length
-  }
-  return { name, rank: 1, at: first }
+// A path as a row shows it: the name, a note's without .md as file-explorer shows it, and the folder, '' at the top
+export function partsOf(path: string): { name: string, folder: string } {
+  const cut = path.lastIndexOf('/')
+  const file = path.slice(cut + 1)
+  return { name: file.endsWith(NOTE) ? file.slice(0, -NOTE.length) : file, folder: path.slice(0, Math.max(cut, 0)) }
 }
 
-// The names matching query, best first, at most max. An empty query keeps name order
-export function filterNames(names: readonly string[], query: string, max: number): string[] {
-  const wanted = query.trim().toLowerCase()
-  if (wanted === '') return names.slice(0, max)
-  const scored: Scored[] = []
-  for (const name of names) {
-    const found = score(name, wanted)
-    if (found !== null) scored.push(found)
+// Whether the letters of query are in text in that order
+function inOrder(text: string, query: string): boolean {
+  let from = 0
+  for (const letter of query) {
+    const found = text.indexOf(letter, from)
+    if (found < 0) return false
+    from = found + letter.length
   }
-  scored.sort((a, b) => a.rank - b.rank || a.at - b.at || a.name.length - b.name.length || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-  return scored.slice(0, max).map(found => found.name)
+  return true
+}
+
+// How well a path matches, best first: the whole query in the name, its letters in order in the name, then the same two
+// in the whole path. Null when it doesn't match
+function rankOf(name: string, path: string, query: string): number | null {
+  if (name.includes(query)) return 0
+  if (inOrder(name, query)) return 1
+  if (path.includes(query)) return 2
+  return inOrder(path, query) ? 3 : null
+}
+
+// The paths matching query, ignoring case, best first, at most max. A tie goes to the shorter name, then to path order.
+// An empty query keeps path order
+export function filterNames(paths: readonly string[], query: string, max: number): string[] {
+  const wanted = query.trim().toLowerCase()
+  if (wanted === '') return paths.slice(0, max)
+  const scored: { path: string, rank: number, length: number }[] = []
+  for (const path of paths) {
+    const { name } = partsOf(path)
+    const rank = rankOf(name.toLowerCase(), path.toLowerCase(), wanted)
+    if (rank !== null) scored.push({ path, rank, length: name.length })
+  }
+  scored.sort((a, b) => a.rank - b.rank || a.length - b.length || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  return scored.slice(0, max).map(found => found.path)
 }
