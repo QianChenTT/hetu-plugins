@@ -577,6 +577,9 @@ describe('a wikilink', () => {
     ['parentheses after it', '[[a]](u)', 'a(u)', ['[[a]]']],
     ['brackets around it, which stay text', '[ask [[a|b]] about it]', '[ask b about it]', ['[[a|b]]']],
     ['bold around it inside brackets', '[x **[[a]]**]', '[x a]', ['[[a]]']],
+    ['stars in its name, which show as written', '[[2026*plan*]]', '2026*plan*', ['[[2026*plan*]]']],
+    ['runs in its name before an alias of spaces', '[[**a** ~~b~~| ]]', '**a** ~~b~~| ', ['[[**a** ~~b~~| ]]']],
+    ['stars in its name and an alias in italic', '[[2026*plan*|the *plan*]]', 'the plan', ['[[2026*plan*|the *plan*]]']],
   ])('is drawn with %s', (_, text, visible, links) => {
     expect(drawn(text)).toEqual({ visible, links })
   })
