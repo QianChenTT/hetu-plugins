@@ -42,7 +42,7 @@ export async function until(check: () => boolean | Promise<boolean>, ms = 4000):
 }
 
 // Notes folders behind one luoshu, each with a history of its own as hetu keeps one per folder. pick puts another in
-// place and tells no one
+// place and tells no one, and lose takes a note off the disk the same way
 export function folders(first: Record<string, string>, drawer = new FakeDrawer()) {
   const fake = fakeCore({ manifest, notes: first, drawer })
   cores.push(fake)
@@ -60,6 +60,7 @@ export function folders(first: Record<string, string>, drawer = new FakeDrawer()
       for (const [note, text] of [...next.notes, ...Object.entries(notes)]) memory.notes.set(note, text)
       history.commits.splice(0, Infinity, ...next.commits)
     },
+    lose: (note: string): void => { memory.notes.delete(note) },
   }
 }
 

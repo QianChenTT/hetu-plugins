@@ -281,6 +281,39 @@ describe('note history once its subscription ended', () => {
     await until(async () => (await log(fake, 'a.md')).length === 2)
   })
 
+  // The next save of the note would take the text saved meanwhile with it
+  it.each(['ended', 'was refused at start'])('gives a note saved after its subscription %s a version at the next start that hears, with no press before the quit', async how => {
+    const { fake, test } = await again()
+    if (how === 'was refused at start') test.refuseOn = 'switched-off'
+    await fake.start(test.plugin)
+    await tick(50)
+    if (how === 'ended') test.ends()
+    await fake.luoshu.write('a.md', 'saved unheard')
+    await tick(50)
+    await fake.stop()
+    expect(stored(fake, 'mark')).toBeTruthy()
+    await fake.start(noteHistory().test.plugin)
+    await until(async () => (await log(fake, 'a.md')).length === 2)
+    await kept(fake, Object.keys(WORK))
+    for (const note of ['todo.md', 'gone.md']) expect(await log(fake, note)).toHaveLength(1)
+  })
+
+  it('puts no edit that waited in another folder at the next start and gives the notes of its own a version on going back', async () => {
+    const { fake, pick, test } = await waiting()
+    test.ends()
+    await fake.luoshu.write('a.md', 'saved unheard')
+    await fake.stop()
+    pick('school', SCHOOL)
+    const next = noteHistory()
+    await fake.start(next.test.plugin)
+    await kept(fake, Object.keys(SCHOOL))
+    expect(next.made.sent).toEqual([MESSAGES.reopened])
+    expect(await log(fake, 'gone.md')).toEqual([])
+    pick('work')
+    next.test.resync()
+    for (const note of ['a.md', 'todo.md']) await until(async () => (await log(fake, note)).length === 2)
+  })
+
   it('takes no note of a listing on its way into the folder it hears again in', async () => {
     const { fake, drawer, pick } = folders(WORK)
     const { made, test } = noteHistory()
@@ -299,7 +332,7 @@ describe('note history once its subscription ended', () => {
 
   it('commits nothing at a stop and nothing at a start refused in the other folder, and loses none of it', async () => {
     const { fake, drawer, pick, made, test } = await waiting()
-    const lists = () => ['pending', 'mark', 'baselined'].map(key => stored(fake, key))
+    const lists = () => ['pending', 'mark'].map(key => stored(fake, key))
     const before = lists()
     expect(before[1]).toBeTruthy()
     const sent = made.sent.length
@@ -316,6 +349,8 @@ describe('note history once its subscription ended', () => {
     expect(next.made.sent).toEqual([])
     expect(next.test.listings).toBe(0)
     expect(lists()).toEqual(before)
+    // So the next start gives each note saved meanwhile a version
+    expect(stored(fake, 'baselined')).toEqual([])
     pick('work')
     await allowed({ test: next.test, view: look(drawer) })
     for (const note of ['todo.md', 'gone.md']) await until(async () => (await log(fake, note)).length === 2)

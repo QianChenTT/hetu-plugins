@@ -103,11 +103,13 @@ export class Committer {
   // Set from a drop of all this for another notes folder until the lists storage holds of the one before are emptied.
   // Nothing else is written before that
   private emptying = false
-  // Set once a note kept as on disk may have history from before, so its commit doesn't claim to be the first
+  // Set once a note kept as on disk may have history from before, so its commit doesn't claim to be the first. A mark in
+  // storage says an earlier run kept notes here
   private reopened = false
   private listening = false
-  // Set once changes went unheard, until the notes on disk are listed again once the folder is known. Any of them may have
-  // been saved meanwhile, so the kept list is let go and each is committed again, which writes nothing for one unchanged
+  // Set once changes went unheard, at a resync too, until the notes on disk are listed again once the folder is known. Any
+  // of them may have been saved meanwhile, so the kept list is let go and each is committed again, which writes nothing
+  // for one unchanged. Storage holds an empty list as long, so a stop or a crash leaves them to the next start
   private relist = false
   private outsideTimer: ReturnType<typeof setTimeout> | null = null
   private readonly watchers: (() => void)[] = []
@@ -223,8 +225,10 @@ export class Committer {
     if (drops !== this.folder.drops || (this.stopping && !this.started)) return
     this.started = true
     if (!this.folder.known) this.markAnswer = mark
-    if (mark?.ok === true) this.folder.take(mark.value)
-    else if (mark?.refused.code === 'tampered') this.folder.take(null)
+    if (mark?.ok === true) {
+      this.folder.take(mark.value)
+      this.reopened ||= this.folder.marked
+    } else if (mark?.refused.code === 'tampered') this.folder.take(null)
     if (!this.folder.known) return
     if (parked?.ok === true) this.takeParked(parked.value)
     if (kept?.ok === true) this.takePending(kept.value)
@@ -249,9 +253,8 @@ export class Committer {
     return read?.ok === false && read.refused.code === 'tampered' ? { ok: true, value: null } : read
   }
 
-  // In the same folder everything goes on and a resync commits what may have gone unheard. Where only the notes kept say
-  // it is the same at a resync, or after a time with nothing heard, the notes on disk are listed again too, so another
-  // folder's and those made or saved meanwhile get a version. A start lists them itself. In another folder, or where
+  // In the same folder everything goes on and a resync commits what may have gone unheard. The notes on disk are listed
+  // again too, so those made or saved meanwhile get a version. A start lists them itself. In another folder, or where
   // history will never find the mark, everything is dropped and the notes on disk are committed as at a first
   // start. No edit is claimed that wasn't made there and each text on disk is kept. Lost are the word that a text was
   // edited and a removal that waited, as the listing names only notes that are there
@@ -262,7 +265,7 @@ export class Committer {
     this.later.clear()
     for (const event of later) this.heard(event)
     if (found === 'another') this.relist = false
-    if (found !== 'another' && !this.relist && (found === 'same' || !missed)) this.nextBatch()
+    if (found !== 'another' && !this.relist) this.nextBatch()
     else if (this.listening) void this.startBaseline().catch(threw)
   }
 
@@ -337,6 +340,10 @@ export class Committer {
     if (same && still.length > 0) void this.folder.findIn(still, null, resyncs)
     // A kept note gone from disk starts over when it comes back, but for one a listing cut short did not reach
     if (same) for (const path of whole ? still : kept) this.baselined.add(path)
+    // Nor is one still to do that is gone, or whose batch landed since the list was let go, kept as done. It stays to do,
+    // as its removal or a change of a file that is no note may wait for this baseline alone
+    const gone = whole ? [...this.todo, ...this.fresh].filter(path => !onDisk.has(path)) : []
+    this.touch(gone)
     for (const path of notes) if (!this.baselined.has(path) && !this.heardOf.has(path)) this.todo.add(path)
     if (!taken || this.lastBaselined === null) this.lastBaselined = JSON.stringify(value ?? [])
     this.baselinedChanged = true
@@ -345,12 +352,14 @@ export class Committer {
   }
 
   // The kept list goes, out of storage before the notes are listed, so a crash meanwhile leaves none unread. A batch of the
-  // baseline on its way may have read a note before it was saved, so its answer counts for nothing
+  // baseline on its way may have read a note before it was saved, so its answer counts for nothing. Of the notes touched
+  // only those heard of stay so, as the others are read again and may be kept as done
   private letGo(kept: unknown): void {
     this.relist = false
     this.lastBaselined ??= JSON.stringify(kept ?? [])
     this.baselined.clear()
     this.fresh.clear()
+    for (const path of this.touched) if (!this.heardOf.has(path)) this.touched.delete(path)
     this.baselinedTooLarge = false
     this.baselinedChanged = true
     for (const commit of [...this.outstanding]) if (commit.cause === 'baseline') this.outstanding.delete(commit)
@@ -480,8 +489,10 @@ export class Committer {
 
   private resync(): void {
     this.blind = false
+    this.relist = this.reopened = true
     this.settleLater()
     this.folder.resync()
+    this.save()
     this.tell()
   }
 
@@ -491,6 +502,7 @@ export class Committer {
     this.blind = this.relist = this.reopened = true
     this.settleLater()
     this.folder.lose()
+    this.save()
     this.tell()
   }
 
@@ -686,7 +698,7 @@ export class Committer {
     await this.folder.write()
     if (this.readPending) await this.writePending()
     if (this.readParked) await this.writeParked()
-    if (this.lastBaselined !== null) await this.writeBaselined()
+    await this.writeBaselined()
   }
 
   private async readAgain(): Promise<void> {
@@ -735,9 +747,12 @@ export class Committer {
     if (set?.ok === true) this.lastParked = parkedText
   }
 
+  // Empty while a new listing is owed, read or not. With no mark the list is all that tells this folder from another, so
+  // it stays until there is one
   private async writeBaselined(): Promise<void> {
-    if (!this.baselinedChanged || this.baselinedTooLarge) return
-    const value = [...this.baselined].sort()
+    const owed = this.relist && this.folder.marked
+    if (!owed && (this.lastBaselined === null || !this.baselinedChanged || this.baselinedTooLarge)) return
+    const value = owed ? [] : [...this.baselined].sort()
     const text = JSON.stringify(value)
     this.baselinedChanged = false
     if (text === this.lastBaselined) return

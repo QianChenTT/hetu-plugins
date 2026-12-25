@@ -1047,8 +1047,8 @@ describe('the notes as they are on disk at start', () => {
       await tick(50)
       release()
       await until(() => made.sent.some(sent => sent.paths.includes('n/069.md')))
-      await keeps(fake, 6)
-      expect(kept(fake)).toEqual(names(70).slice(64))
+      await keeps(fake, 67)
+      expect(kept(fake)).toEqual(names(70).filter(note => !['n/001.md', 'n/002.md', 'n/003.md'].includes(note)))
     })
   })
 
