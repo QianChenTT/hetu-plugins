@@ -1,10 +1,12 @@
-import type { Text } from '@codemirror/state'
-import type { SyntaxNode } from '@lezer/common'
+import type { Line } from '@codemirror/state'
+import type { SyntaxNode, SyntaxNodeRef } from '@lezer/common'
 import type { MarkdownConfig } from '@lezer/markdown'
-import type { Syntax } from '../syntax.ts'
+import type { Range, Syntax } from '../syntax.ts'
 
 // [[target]] and [[target|alias]] on one line, as Obsidian writes them and the links plugin reads them
 const WIKILINK = /^\[\[([^[\]\n]+)\]\]/
+// The same where the search starts
+const WIKILINK_AT = /\[\[([^[\]\n]+)\]\]/y
 
 // Wikilinks as nodes of their own, whose brackets Lezer would read as links
 const WikiLink: MarkdownConfig = {
@@ -44,27 +46,26 @@ export function holds(node: SyntaxNode, named: string): boolean {
   return found
 }
 
-// Whether pos lies inside a wikilink or its embed and outside the text after its bar: in a bracket, the name or the bar.
+// The places inside a wikilink or its embed and outside the text after its bar: in a bracket, the name or the bar.
 // An embed is an image to the parser, which takes a [...] or (...) right after it along, so it ends at its own ]]
-function inName(node: SyntaxNode, doc: Text, pos: number): boolean {
-  if ((node.name !== 'WikiLink' && node.name !== 'Image') || pos <= node.from || pos >= node.to) return false
-  const text = doc.sliceString(node.from, node.to)
-  const link = text.startsWith('!') ? text.slice(1) : text
-  const found = WIKILINK.exec(link)
-  if (found === null) return false
-  const inner = found[1]!
+function namesIn(node: SyntaxNodeRef, line: Line): readonly Range[] {
+  if (node.name !== 'WikiLink' && node.name !== 'Image') return []
+  WIKILINK_AT.lastIndex = node.from - line.from + (node.name === 'Image' ? 1 : 0)
+  const start = line.from + WIKILINK_AT.lastIndex
+  const inner = WIKILINK_AT.exec(line.text)?.[1]
+  if (inner === undefined) return []
   const bar = inner.indexOf('|')
-  const alias = bar >= 0 && inner.slice(bar + 1).trim() !== ''
-  const name = node.from + text.length - link.length + 2
-  if (pos >= name + inner.length + 2) return false
-  return !alias || pos < name + bar + 1 || pos > name + inner.length
+  const from = node.from + 1
+  const end = start + 2 + inner.length
+  if (bar < 0 || inner.slice(bar + 1).trim() === '') return [{ from, to: end + 1 }]
+  return [{ from, to: start + 2 + bar }, { from: end + 1, to: end + 1 }]
 }
 
 export const wikilinks: Syntax = {
   parse: WikiLink,
   styles: { WikiLink: 'link' },
   markers: ['WikiLinkMark'],
-  named: inName,
+  names: namesIn,
   kinds: { WikiLink: 'link' },
   // Brackets around a wikilink, which close a link as a link in it would
   plain: node => node.name === 'Link' && holds(node, 'WikiLink'),

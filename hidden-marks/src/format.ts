@@ -1,10 +1,11 @@
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language'
-import { ChangeSet, type EditorState } from '@codemirror/state'
+import { ChangeSet, type EditorState, type Line } from '@codemirror/state'
 import type { SyntaxNode } from '@lezer/common'
 import { formatKeys as additionKeys, formats as additionFormats } from './additions/highlight.ts'
-import { inName } from './marks.ts'
+import { namesIn } from './marks.ts'
 import { BLOCK, codeNodes, formatKeys as standardKeys, formats as standardFormats } from './standard/formats.ts'
 import { frontmatterEnd } from './standard/frontmatter.ts'
+import type { Range } from './syntax.ts'
 
 // The format keys as changes to the markdown: a key wraps the selection in its format's markers or takes them off and
 // a run the human empties loses its markers. The drawer rebases each change over what the human typed since its
@@ -17,8 +18,19 @@ const runNodes = new Set(Object.values(formats).map(format => format.node))
 
 const PARSE_MS = 50
 
-type Span = { from: number, to: number }
-type Run = { from: number, to: number, open: Span, close: Span }
+type Run = { from: number, to: number, open: Range, close: Range }
+
+// The index of the first of a list in order that is as far as asked, its length when none is
+function firstFrom<T>(list: readonly T[], reached: (one: T) => boolean): number {
+  let low = 0
+  let high = list.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (reached(list[middle]!)) high = middle
+    else low = middle + 1
+  }
+  return low
+}
 
 // A formatted run with its markers, null for any other node
 function runOf(node: SyntaxNode): Run | null {
@@ -33,7 +45,7 @@ function treeOf(state: EditorState, to: number) {
 }
 
 // The runs of the nodes named on the line from..to lies in that overlap it or touch it
-function runsAt(state: EditorState, named: (name: string) => boolean, from: number, to: number): Run[] {
+function runsAt(state: EditorState, inLinkName: (pos: number) => boolean, named: (name: string) => boolean, from: number, to: number): Run[] {
   const line = state.doc.lineAt(from)
   const runs: Run[] = []
   treeOf(state, line.to).iterate({
@@ -42,7 +54,7 @@ function runsAt(state: EditorState, named: (name: string) => boolean, from: numb
     enter: ref => {
       const run = named(ref.name) ? runOf(ref.node) : null
       // A * in a name can parse as a run, which is none
-      if (run !== null && run.from <= to && run.to >= from && !inLinkName(state, run.open.from) && !inLinkName(state, run.close.from)) runs.push(run)
+      if (run !== null && run.from <= to && run.to >= from && !inLinkName(run.open.from) && !inLinkName(run.close.from)) runs.push(run)
     },
   })
   return runs
@@ -58,12 +70,34 @@ function inCode(state: EditorState, pos: number): boolean {
   return false
 }
 
-// Whether pos lies in a link's name, where no marker goes
-function inLinkName(state: EditorState, pos: number): boolean {
-  for (let node: SyntaxNode | null = treeOf(state, state.doc.lineAt(pos).to).resolveInner(pos, 1); node !== null; node = node.parent) {
-    if (inName(node, state.doc, pos)) return true
+// Tells whether a place lies in a link's name, where no marker goes. A key asks it of every run of a selection, so a
+// line's names are found once, in order and apart
+function linkNames(state: EditorState): (pos: number) => boolean {
+  const known = new Map<number, Range[]>()
+  const namesOn = (line: Line): Range[] => {
+    const all: Range[] = []
+    treeOf(state, line.to).iterate({
+      from: line.from,
+      to: line.to,
+      enter: ref => {
+        if (ref.from >= line.from) all.push(...namesIn(ref, line))
+      },
+    })
+    const names: Range[] = []
+    for (const { from, to } of all.sort((a, b) => a.from - b.from)) {
+      const last = names.at(-1)
+      if (last !== undefined && from <= last.to) names[names.length - 1] = { from: last.from, to: Math.max(last.to, to) }
+      else names.push({ from, to })
+    }
+    return names
   }
-  return false
+  return pos => {
+    const line = state.doc.lineAt(pos)
+    let names = known.get(line.from)
+    if (names === undefined) known.set(line.from, names = namesOn(line))
+    const name = names[firstFrom(names, one => one.to >= pos)]
+    return name !== undefined && name.from <= pos
+  }
 }
 
 // The changes a format key makes at a selection on one line: the run around it taken off, or the part of the run it
@@ -85,8 +119,9 @@ export function toggle(state: EditorState, format: Format, range: Cursor): { cha
   while (from < to && /\s/.test(text(from))) from++
   while (to > from && /\s/.test(text(to - 1))) to--
   if (from === to && range.anchor !== range.head) return null
-  if (inLinkName(state, from) || inLinkName(state, to)) return null
-  const runs = runsAt(state, name => name === node, from, to)
+  const inLinkName = linkNames(state)
+  if (inLinkName(from) || inLinkName(to)) return null
+  const runs = runsAt(state, inLinkName, name => name === node, from, to)
   const off = (run: Run, at: number, end: number) => ({
     changes: ChangeSet.of([
       at <= run.open.to ? run.open : { from: at, insert: state.sliceDoc(run.close.from, run.close.to) },
@@ -109,7 +144,7 @@ export function toggle(state: EditorState, format: Format, range: Cursor): { cha
     if (word === null || word.from === from || word.to === from) return null
     ;[from, to] = [word.from, word.to]
   }
-  const others = runsAt(state, name => name !== node, from, to)
+  const others = runsAt(state, inLinkName, name => name !== node, from, to)
   for (let grew = true; grew;) {
     grew = false
     for (const run of others) {
@@ -118,37 +153,69 @@ export function toggle(state: EditorState, format: Format, range: Cursor): { cha
       }
     }
   }
-  const joined = runsAt(state, name => name === node, from, to)
-  const start = Math.min(from, ...joined.map(run => run.from))
-  const end = Math.max(to, ...joined.map(run => run.to))
+  const joined = runsAt(state, inLinkName, name => name === node, from, to)
+  // Folded, as a long line's runs are more than one call takes
+  const start = joined.reduce((least, run) => Math.min(least, run.from), from)
+  const end = joined.reduce((most, run) => Math.max(most, run.to), to)
   return { changes: ChangeSet.of([{ from: start, insert: marker }, ...joined.flatMap(run => [run.open, run.close]), { from: end, insert: marker }], state.doc.length) }
+}
+
+// Where a place ends up after the changes, as ChangeSet.mapPos says it. That walks every change for one place and this
+// finds the ones there, as a change with many ranges is asked about many runs
+function mapper(changes: ChangeSet): (pos: number, side: -1 | 1) => number {
+  const all: { fromA: number, toA: number, fromB: number, toB: number }[] = []
+  changes.iterChanges((fromA, toA, fromB, toB) => void all.push({ fromA, toA, fromB, toB }), true)
+  return (pos, side) => {
+    for (let at = firstFrom(all, change => change.toA >= pos); at < all.length; at++) {
+      const { fromA, toA, fromB, toB } = all[at]!
+      if (pos < fromA) return pos + fromB - fromA
+      if (toA > pos || (side < 0 && fromA === toA)) return pos === fromA || side < 0 ? fromB : toB
+    }
+    const last = all.at(-1)
+    return last === undefined ? pos : pos + last.toB - last.toA
+  }
 }
 
 // The markers of each run a change left with nothing between them, a run inside another taken with it, as changes to
 // the text after it. A run that was empty before the change is the human's own and stays, and so is all of frontmatter
 export function emptied(before: EditorState, changes: ChangeSet): ChangeSet | null {
+  const changed: Range[] = []
+  changes.iterChangedRanges((from, to) => void changed.push({ from, to }))
+  const last = changed.at(-1)
+  if (last === undefined) return null
   const runs: Run[] = []
   const frontmatter = frontmatterEnd(before.doc)
-  changes.iterChangedRanges((fromA, toA) => {
-    treeOf(before, toA).iterate({
-      from: fromA,
-      to: toA,
-      enter: ref => {
-        const run = runOf(ref.node)
-        if (run !== null && run.from > frontmatter && run.open.to < run.close.from) runs.push(run)
-      },
-    })
+  const touched = (node: Range) => {
+    const range = changed[firstFrom(changed, one => one.to >= node.from)]
+    return range !== undefined && range.from <= node.to
+  }
+  // One walk over all that changed, into the nodes a changed range touches alone
+  treeOf(before, last.to).iterate({
+    from: changed[0]!.from,
+    to: last.to,
+    enter: ref => {
+      if (!touched(ref)) return false
+      const run = runOf(ref.node)
+      if (run !== null && run.from > frontmatter && run.open.to < run.close.from) runs.push(run)
+      return undefined
+    },
   })
-  const gone: Span[] = []
-  const mapped = (span: Span) => ({ from: changes.mapPos(span.from, 1), to: changes.mapPos(span.to, -1) })
+  const markers: Range[] = []
+  // Where each run already gone starts, to where it ends
+  const gone = new Map<number, number>()
+  const mapPos = mapper(changes)
+  const mapped = (range: Range) => ({ from: mapPos(range.from, 1), to: mapPos(range.to, -1) })
   for (const run of runs.sort((a, b) => (a.to - a.from) - (b.to - b.from))) {
     const open = mapped(run.open)
     const close = mapped(run.close)
     if (open.to - open.from !== run.open.to - run.open.from || close.to - close.from !== run.close.to - run.close.from) continue
     // Nothing left between them but runs already gone
     let at = open.to
-    for (let inner = gone.find(span => span.from === at); inner !== undefined; inner = gone.find(span => span.from === at)) at = inner.to
-    if (at === close.from) gone.push(open, close)
+    for (let end = gone.get(at); end !== undefined; end = gone.get(at)) at = end
+    if (at !== close.from) continue
+    markers.push(open, close)
+    gone.set(open.from, close.to)
   }
-  return gone.length === 0 ? null : ChangeSet.of(gone, changes.newLength)
+  // In order, as a change set composes a step back as a set of its own
+  return markers.length === 0 ? null : ChangeSet.of(markers.sort((a, b) => a.from - b.from), changes.newLength)
 }

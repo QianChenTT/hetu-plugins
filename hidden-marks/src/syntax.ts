@@ -1,5 +1,5 @@
-import type { Text } from '@codemirror/state'
-import type { SyntaxNode, Tree } from '@lezer/common'
+import type { Line, Text } from '@codemirror/state'
+import type { SyntaxNode, SyntaxNodeRef, Tree } from '@lezer/common'
 import type { MarkdownExtension } from '@lezer/markdown'
 import type { EditorClient } from '@hetu/sdk'
 
@@ -41,8 +41,9 @@ export type Syntax = {
   readonly kinds?: Readonly<Record<string, string>>
   // Whether the node is text though the parser reads an element in it
   plain?(node: SyntaxNode, page: Page): boolean
-  // Whether pos lies inside a node that holds a name and in a part of it where no format's marker goes
-  named?(node: SyntaxNode, doc: Text, pos: number): boolean
+  // The first and last place of each part of a node that holds a name where no format's marker goes, for a node starting
+  // on the line. Asked of every node on it, so what it reads is bounded by the name
+  names?(node: SyntaxNodeRef, line: Line): readonly Range[]
   // Whether the node's markers stay shown and its line styles wait while the human types it
   waits?(node: SyntaxNode): boolean
   // The elements whose opening markers start a line of their text. A line those markers alone would hide whole keeps
