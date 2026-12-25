@@ -113,6 +113,71 @@ describe('a format key beside block markers, code and other runs', () => {
   })
 })
 
+describe("a format key in a wikilink's name or its embed's", () => {
+  const keys = Object.keys(formatKeys) as Format[]
+  const NAMES = ['[[plan]]', '![[plan]]', '[[plan|goal]]', '![[plan|goal]]', '[[plan|]]', '![[plan|]]']
+
+  // Every selection with from and to at the places given, a cursor when they are one
+  function none(text: string, spans: readonly (readonly [number, number])[]) {
+    for (const [anchor, head] of spans) {
+      for (const format of keys) expect(pressed(text, format, anchor, head), `${text} ${format} ${anchor} ${head}`).toBeNull()
+    }
+  }
+
+  it('changes nothing at a cursor or on a selection inside the name, before a | too', () => {
+    for (const link of NAMES) {
+      const text = `see ${link} now`
+      const at = text.indexOf('plan')
+      none(text, [[at, at], [at + 2, at + 2], [at, at + 4], [at + 1, at + 3], [at - 1, at - 1]])
+    }
+  })
+
+  it('changes nothing on a selection reaching partly into the name from either side', () => {
+    for (const link of NAMES) {
+      const text = `see ${link} now`
+      const at = text.indexOf('plan')
+      none(text, [[0, at + 2], [at + 2, text.length], [0, at + 4]])
+    }
+  })
+
+  it('takes no run off a part of the name and no stars out of it', () => {
+    none('**see [[plan]] now**', [[8, 12], [10, 10], [2, 10]])
+    none('![[**plan**]]', [[5, 9], [7, 7]])
+    expect(pressed('a ![[**plan**]] b', 'bold', 0, 17)).toBe('**a ![[**plan**]] b**')
+  })
+
+  it('still puts a run around the whole link on and off', () => {
+    for (const link of NAMES) {
+      const text = `see ${link} now`
+      const [from, to] = [4, 4 + link.length]
+      for (const format of keys) {
+        const made = pressed(text, format, from, to)!
+        const marker = (made.length - text.length) / 2
+        expect(made.slice(from + marker, to + marker), `${link} ${format}`).toBe(link)
+        expect(pressed(made, format, from, to + 2 * marker), `${link} ${format}`).toBe(text)
+      }
+    }
+    expect(pressed('see [[plan]] now', 'bold', 0, 16)).toBe('**see [[plan]] now**')
+  })
+
+  it('toggles the text after the | as before', () => {
+    for (const bang of ['', '!']) {
+      const text = `${bang}[[plan|goal]]`
+      const at = text.indexOf('goal')
+      const bold = `${bang}[[plan|**goal**]]`
+      expect(pressed(text, 'bold', at, at + 4)).toBe(bold)
+      expect(pressed(text, 'bold', at + 2)).toBe(bold)
+      expect(pressed(bold, 'bold', at + 2, at + 6)).toBe(text)
+      expect(pressed(bold, 'bold', at + 4)).toBe(text)
+    }
+    expect(pressed('| [[a\\|word]] |\n| - |', 'bold', 9)).toBe('| [[a\\|**word**]] |\n| - |')
+  })
+
+  it('takes code off a link written as code', () => {
+    for (const link of ['[[plan]]', '![[plan]]']) expect(pressed(`\`${link}\``, 'code', 5)).toBe(link)
+  })
+})
+
 describe('a format key in frontmatter', () => {
   const NOTE = ['---', 'title: a word', 'tags: **b**', '---', 'body word'].join(String.fromCharCode(10))
 
