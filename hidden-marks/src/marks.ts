@@ -2,6 +2,7 @@ import { defineLanguageFacet, ensureSyntaxTree, Language, LanguageSupport, synta
 import type { EditorState, Extension, Text } from '@codemirror/state'
 import { IterMode, type SyntaxNode } from '@lezer/common'
 import { parser } from '@lezer/markdown'
+import { limited } from '../../shared/parse-limits.ts'
 import { additions, runKinds as additionKinds } from './additions/index.ts'
 import { frontmatterEnd, frontmatterLines } from './standard/frontmatter.ts'
 import { otherKinds, runKinds, standard } from './standard/index.ts'
@@ -18,9 +19,10 @@ export type { Element, Mark }
 const syntaxes = [...standard, ...additions]
 
 // The markdown the editor parses notes with, the standard and the additions, as a bare parser: the editor's
-// keys, completions and the HTML it reads inside a note are the page's and never reach a mark
+// keys, completions and the HTML it reads inside a note are the page's and never reach a mark. It is held to the limits on
+// what a note may cost
 export function markdownSupport(): Extension {
-  return new LanguageSupport(new Language(defineLanguageFacet(), parser.configure(syntaxes.flatMap(({ parse }) => parse ?? [])), [], 'markdown'))
+  return new LanguageSupport(new Language(defineLanguageFacet(), limited(parser.configure(syntaxes.flatMap(({ parse }) => parse ?? []))), [], 'markdown'))
 }
 
 const inlineStyles: Readonly<Record<string, MarkStyle>> = Object.assign({}, ...syntaxes.map(syntax => syntax.styles))

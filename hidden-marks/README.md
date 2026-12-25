@@ -25,6 +25,7 @@ The editor page keeps only the markdown language. A switches file from when hidd
 - `src/standard/definitions.ts`: the definitions a link by its text alone needs
 - `src/additions/`: the rest, highlight, wikilinks, footnotes, callouts, heading anchors and the names of scripts and emoji
 - `src/syntax.ts`: what one piece of syntax brings, in either folder. No file holds both
+- `../shared/parse-limits.ts`: what one note's markdown may cost, a copy of the core's own, since no plugin imports the page's code. Past a limit the text is drawn as plain text and the note is never changed
 - `src/marks.ts`: both folders' marks, grouped by element, the elements the human chose to show and the cap
 - `src/format.ts`: the format keys and an emptied run's markers as changes to the markdown
 - `src/worker.ts`: the plugin
