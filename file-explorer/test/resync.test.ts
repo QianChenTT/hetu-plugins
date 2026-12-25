@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { switched } from '../../test/switched.ts'
-import { close, core, type Mounted, quick, row, rows, runOf, same, started, tick, until } from './helpers.ts'
+import { close, core, mount, type Mounted, quick, row, rows, runOf, same, started, tick, until } from './helpers.ts'
 
 afterEach(close)
 
@@ -34,7 +34,7 @@ describe('a delete asked before a resync', () => {
     await tick(60)
     expect(made.fake.luoshu.read('todo.md')).toBe('school')
     expect(made.pane.mode).toEqual({ kind: 'none' })
-    expect(made.pane.status).toBe('The notes were read again, so the question about todo.md closed. Nothing was deleted')
+    expect(made.pane.status).toBe('Your notes were reloaded or the folder changed, so todo.md was not deleted')
     expect(made.pane.selected).toBeNull()
   })
 
@@ -47,7 +47,7 @@ describe('a delete asked before a resync', () => {
       made.pane.confirm()
       await until(() => answers(made).length === 1 && made.fed())
       expect(made.fake.luoshu.read('todo.md')).toBe(there['todo.md'])
-      expect(made.pane.status).toBe('The notes were read again, so todo.md was not deleted')
+      expect(made.pane.status).toBe('Your notes were reloaded or the folder changed, so todo.md was not deleted')
     }
   })
 
@@ -87,7 +87,7 @@ describe('a rename open at a resync', () => {
     await tick(60)
     expect(made.fake.luoshu.read('todo.md')).toBe('school')
     expect(made.pane.mode).toEqual({ kind: 'none' })
-    expect(made.pane.status).toBe('The notes were read again, so the rename of todo.md closed. You typed done/long name')
+    expect(made.pane.status).toBe('Your notes were reloaded or the folder changed, so the rename of todo.md closed. You typed done/long name')
   })
 
   it('moves nothing on an Enter the frame sent before it heard of the resync, and says so beside the name typed', async () => {
@@ -99,7 +99,7 @@ describe('a rename open at a resync', () => {
     made.pane.submit()
     await until(() => answers(made).length === 1 && made.fed())
     expect(made.fake.luoshu.read('todo.md')).toBe('school')
-    expect(made.pane.status).toBe('The notes were read again, so the rename of todo.md closed. You typed done. The notes were read again, so todo.md was not moved to done.md')
+    expect(made.pane.status).toBe('Your notes were reloaded or the folder changed, so the rename of todo.md closed. You typed done. Your notes were reloaded or the folder changed, so todo.md was not moved to done.md')
   })
 
   it('moves nothing on an Enter the worker takes before it hears of the resync', async () => {
@@ -121,7 +121,7 @@ describe('a rename open at a resync', () => {
     await made.fake.luoshu.write('todo.md', 'more')
     made.pane.typed('done')
     made.pane.submit()
-    await until(() => made.pane.boxLine === 'todo.md changed since you were asked. Rename again to move it as it is now')
+    await until(() => made.pane.boxLine === 'todo.md changed since you opened the box. Rename again to move it as it is now')
     expect(made.pane.mode).toMatchObject({ kind: 'rename', value: 'done' })
     made.pane.submit()
     await until(() => made.fake.luoshu.read('done.md') === 'more')
@@ -137,7 +137,7 @@ describe('a new note\'s box open at a resync', () => {
     made.test.resync()
     await until(() => rows(made.pane).includes('b'))
     expect(made.pane.mode).toEqual({ kind: 'create', value: 'plans/new' })
-    expect(made.pane.boxLine).toBe('The notes were read again, look at the path before you create it')
+    expect(made.pane.boxLine).toBe('Your notes were reloaded or the folder changed, look at the path before you create it')
     made.pane.submit()
     await until(() => made.fake.luoshu.read('plans/new.md') === '')
   })
@@ -152,7 +152,7 @@ describe('a new note\'s box open at a resync', () => {
     await until(() => answers(made).length === 1 && made.fed())
     expect(made.fake.luoshu.read('new.md')).toBeUndefined()
     expect(made.pane.mode).toEqual({ kind: 'create', value: 'new' })
-    expect(made.pane.status).toBe('The notes were read again, so new.md was not made')
+    expect(made.pane.status).toBe('Your notes were reloaded or the folder changed, so new.md was not made')
   })
 })
 
@@ -211,5 +211,187 @@ describe('the rows from before a resync', () => {
     expect([made.pane.mode, made.pane.status]).toEqual([{ kind: 'none' }, 'Listing refused: unavailable'])
     await until(() => rows(made.pane).includes('b'))
     expect(made.pane.status).toBeNull()
+  })
+
+  // hetu answers not-granted when the folder was moved during the walk, and no resync follows it
+  it.each(['not-granted', 'switched-off'] as const)('go once a listing refused %s after it is asked for again', async code => {
+    const made = await work()
+    await made.pick()
+    made.fake.luoshu.refuseNext(code)
+    made.test.resync()
+    await until(() => made.pane.status === `Listing refused: ${code}`)
+    await until(() => rows(made.pane).includes('b'))
+    ask(made, 'asking')
+    expect(made.pane.mode).toEqual({ kind: 'confirm', path: 'todo.md' })
+  })
+
+  it('are asked for again by one timer however many listings were refused', async () => {
+    const made = await work()
+    await made.pick()
+    const before = made.test.listings
+    for (let i = 0; i < 20; i++) made.fake.luoshu.refuseNext('unavailable')
+    made.test.resync()
+    // Each change asks for a listing of its own, refused too
+    for (let i = 1; i <= 4; i++) {
+      await until(() => made.test.listings === before + i)
+      await tick(30)
+      if (i < 4) await made.fake.luoshu.write('todo.md', `school ${i}`)
+    }
+    // A second after the first one refused, then two more after that one
+    await tick(2500)
+    expect(made.test.listings - before).toBe(5)
+  }, 10_000)
+
+  it('are drawn for no frame loaded before the tree listed after it comes', async () => {
+    const made = await work()
+    await made.pick()
+    made.test.lateListings = 1
+    made.test.resync()
+    await until(() => made.test.heldListings() === 1)
+    const loaded = await mount(made.drawer)
+    await tick(40)
+    expect(rows(loaded.pane)).toEqual([])
+    made.test.releaseListings()
+    await until(() => rows(loaded.pane).includes('b'))
+  })
+
+  it('go on a Delete once the new tree was refused each time it was sent', async () => {
+    const made = await work()
+    await made.pick()
+    const count = (type: string) => made.frame.received.filter(data => (data as { type: string }).type === type).length
+    const statuses = count('status')
+    made.test.lateListings = 1
+    made.test.resync()
+    await until(() => made.test.heldListings() === 1 && count('resync') === 1)
+    // The tree goes first in each send, so it is the one refused, and its status line comes
+    made.drawer.refuseNext('view.post', 'throttled')
+    made.test.releaseListings()
+    for (let sent = 1; sent <= 4; sent++) {
+      await until(() => count('status') === statuses + sent)
+      if (sent < 4) made.drawer.refuseNext('view.post', 'throttled')
+    }
+    await tick(700)
+    expect(rows(made.pane)).not.toContain('b')
+    ask(made, 'asking')
+    expect([made.pane.mode, made.pane.status]).toEqual([{ kind: 'none' }, 'The notes are being read again, try in a moment'])
+    await until(() => rows(made.pane).includes('b'))
+    ask(made, 'asking')
+    expect(made.pane.mode).toEqual({ kind: 'confirm', path: 'todo.md' })
+  }, 10_000)
+})
+
+describe('a question the frame names', () => {
+  it('is kept for no path the listing lacks, though a note comes there before the yes', async () => {
+    const made = await work()
+    const run = runOf(made.frame)
+    made.frame.post({ type: 'question', question: 1, run, path: 'later.md' })
+    await tick(20)
+    expect(made.test.reads).toEqual([])
+    await made.fake.luoshu.write('later.md', 'x')
+    await until(() => rows(made.pane).includes('later'))
+    made.frame.post({ type: 'delete', ask: 1, question: 1, path: 'later.md' })
+    await until(() => answers(made).length === 1)
+    expect(made.fake.luoshu.read('later.md')).toBe('x')
+  })
+})
+
+describe('a rename refused before its move', () => {
+  it('says a note over the size of a read is too big, and calls no name taken that no move refused', async () => {
+    const made = await work()
+    const refusedAs = async (bent: string) => {
+      made.test.bend = () => bent
+      ask(made, 'renaming')
+      made.pane.typed('x')
+      made.pane.submit()
+      await until(() => made.pane.boxLine !== null)
+      const line = made.pane.boxLine
+      made.pane.cancel()
+      return line
+    }
+    expect(await refusedAs('too-large')).toBe('todo.md is too big for Files to rename')
+    expect(await refusedAs('failed')).toBe('Can’t move todo.md to x.md: failed')
+    expect(await refusedAs('stale')).toBe('Can’t move todo.md to x.md: stale')
+  })
+})
+
+describe('a subscription that ended', () => {
+  const BLIND = 'Files can’t see changes to your notes, so it can’t create, rename or delete them'
+
+  it('lets nothing be asked, made, moved or removed after a pick it did not hear of', async () => {
+    const made = await work()
+    made.test.ends()
+    await until(() => made.pane.status === BLIND)
+    await made.pick()
+    for (const kind of ['asking', 'renaming'] as const) {
+      ask(made, kind)
+      expect(made.pane.mode).toEqual({ kind: 'none' })
+    }
+    made.pane.creating()
+    expect([made.pane.mode, made.pane.status]).toEqual([{ kind: 'none' }, BLIND])
+    // A frame that asks anyway, under the newest run
+    const run = runOf(made.frame)
+    made.frame.post({ type: 'question', question: 9, run, path: 'todo.md' })
+    made.frame.post({ type: 'delete', ask: 91, question: 9, path: 'todo.md' })
+    made.frame.post({ type: 'rename', ask: 92, question: 9, from: 'todo.md', to: 'x' })
+    made.frame.post({ type: 'create', ask: 93, run, path: 'y' })
+    await until(() => answers(made).length === 3)
+    expect([made.fake.luoshu.read('todo.md'), made.fake.luoshu.read('x.md'), made.fake.luoshu.read('y.md')]).toEqual(['school', undefined, undefined])
+    expect(answers(made)).toContainEqual({ type: 'answer', ask: 91, ok: false, text: 'Files can’t see changes to your notes, so todo.md was not deleted' })
+  })
+
+  it('closes a delete question and a rename box, the name typed kept in the line', async () => {
+    const made = await work()
+    ask(made, 'asking')
+    made.test.ends()
+    await until(() => made.pane.mode.kind === 'none')
+    expect(made.pane.status).toBe(`todo.md was not deleted. ${BLIND}`)
+    const other = await work()
+    ask(other, 'renaming')
+    other.pane.typed('long name')
+    other.test.ends()
+    await until(() => other.pane.mode.kind === 'none')
+    expect(other.pane.status).toBe(`The rename of todo.md closed. You typed long name. ${BLIND}`)
+  })
+
+  it('is told to a frame loaded after it', async () => {
+    const made = await work()
+    made.test.ends()
+    await until(() => made.pane.status === BLIND)
+    const loaded = await mount(made.drawer)
+    await until(() => loaded.pane.status === BLIND)
+  })
+
+  // hetu may ask the human at each try, so none is made on its own
+  it('is made again on a press once hetu allows it, with the rows of the folder there now, and never without one', async () => {
+    const made = await work()
+    made.test.ends()
+    await until(() => made.pane.status === BLIND)
+    await made.pick()
+    await tick(100)
+    expect(made.test.subscribes).toBe(1)
+    made.test.refuseOn = null
+    ask(made, 'asking')
+    expect(made.pane.mode).toEqual({ kind: 'none' })
+    await until(() => rows(made.pane).includes('b') && made.pane.status === null)
+    expect(made.test.subscribes).toBe(2)
+    ask(made, 'asking')
+    made.pane.confirm()
+    await until(() => made.fake.luoshu.read('todo.md') === undefined)
+    await made.fake.luoshu.write('c.md', '')
+    await until(() => rows(made.pane).includes('c'))
+  })
+
+  it('stays ended while hetu refuses it again, and a later press tries once more', async () => {
+    const made = await work()
+    made.test.ends()
+    await until(() => made.pane.status === BLIND)
+    ask(made, 'asking')
+    await until(() => made.test.subscribes === 2)
+    await tick(1100)
+    expect(made.pane.status).toBe(BLIND)
+    made.test.refuseOn = null
+    ask(made, 'asking')
+    await until(() => made.pane.status === null)
+    expect(made.test.subscribes).toBe(3)
   })
 })

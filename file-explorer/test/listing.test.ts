@@ -117,28 +117,33 @@ describe('refreshing', () => {
     expect(made.count()).toBe(2)
   })
 
-  it('subscribes to the luoshu\'s changes and lists again on each, told apart when it missed some', async () => {
+  it('subscribes to the luoshu\'s changes and lists again on each, told apart when it missed some or hetu ended it', async () => {
     let topics: unknown
     let handler: (() => void) | undefined
     let resync: ((topics: string[]) => void) | undefined
+    let ended: ((refused: unknown, topics: string[]) => void) | undefined
     const ctx = {
       events: {
-        on: async (named: unknown, heard: () => void, options: { onResync?: (topics: string[]) => void }) => {
+        on: async (named: unknown, heard: () => void, options: { onResync?: (topics: string[]) => void, onEnded?: (refused: unknown, topics: string[]) => void }) => {
           topics = named
           handler = heard
           resync = options.onResync
+          ended = options.onEnded
           return { topics: [], standing: [], off: async () => {} }
         },
       },
     }
     let asked = 0
     let resyncs = 0
-    await subscribe(ctx as never, () => { asked++ }, () => { resyncs++ })
+    let ends = 0
+    await subscribe(ctx as never, () => { asked++ }, () => { resyncs++ }, () => { ends++ })
     expect(topics).toEqual(['luoshu.changed', 'luoshu.outside'])
     handler!()
     expect([asked, resyncs]).toEqual([1, 0])
     resync!(['luoshu.changed'])
     expect([asked, resyncs]).toEqual([1, 1])
+    ended!(null, ['luoshu.changed'])
+    expect([asked, resyncs, ends]).toEqual([1, 1, 1])
   })
 })
 

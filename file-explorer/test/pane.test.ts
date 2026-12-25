@@ -582,6 +582,8 @@ describe('what can go astray between the worker and the frame', () => {
 })
 
 describe('a resync', () => {
+  const RELOADED = 'Your notes were reloaded or the folder changed'
+  const READING = 'The notes are being read again, try in a moment'
   const resync = (made: Pane) => made.receive({ type: 'resync' })
 
   it('drops the drag tokens, the selection and the folds asked, the keyboard kept on its row', () => {
@@ -606,7 +608,7 @@ describe('a resync', () => {
     const { ask } = posted.at(-1) as { ask: number }
     resync(made)
     made.receive({ type: 'answer', ask, ok: true, path: 'n.md' })
-    expect([opened, made.selected, made.status]).toEqual([[], null, 'n.md was saved before the notes were read again'])
+    expect([opened, made.selected, made.status]).toEqual([[], null, 'n.md was made'])
   })
 
   it('keeps the line of a box it closed when a delete asked before it answers', () => {
@@ -621,7 +623,7 @@ describe('a resync', () => {
     made.typed('long name')
     resync(made)
     made.receive({ type: 'answer', ask, ok: true, path: null })
-    expect(made.status).toBe('The notes were read again, so the rename of b.md closed. You typed long name')
+    expect(made.status).toBe(`${RELOADED}, so the rename of b.md closed. You typed long name`)
   })
 
   // A worker started again after a pick made while it was down sends no resync, only trees of a new run
@@ -634,6 +636,113 @@ describe('a resync', () => {
     const before = posted.length
     made.confirm()
     expect([made.mode, posted.length, drops.count]).toEqual([{ kind: 'none' }, before, 1])
+  })
+
+  // A tree over hetu's cap for one message comes in pieces, and the rows of the folder before show until the last
+  const BIG = ['todo.md', ...Array.from({ length: 5000 }, (_, i) => `big/${String(i).padStart(5, '0')}.md`)]
+  const bigTree = (run: string, seq = 1) => piecesOf(treeOf([BIG]), new Set(['big']), run, seq)
+
+  it.each(['after a resync', 'of a new run with no resync heard'])('asks nothing about an old row between the pieces of the tree %s', how => {
+    const { pane: made, posted, feed } = pane()
+    feed(['todo.md'])
+    if (how === 'after a resync') resync(made)
+    const pieces = bigTree('r2')
+    expect(pieces.length).toBeGreaterThan(2)
+    for (const piece of pieces.slice(0, -1)) {
+      made.receive(piece)
+      expect(rows(made)).toEqual(['todo'])
+      made.select(at(made, 'todo'))
+      for (const key of ['Delete', 'F2']) made.key(key)
+      made.creating()
+      expect([made.mode, made.status]).toEqual([{ kind: 'none' }, READING])
+    }
+    expect(posted.filter(({ type }) => type !== 'ready')).toEqual([])
+    made.receive(pieces.at(-1))
+    expect([rows(made).length, made.selected, made.resting, made.status]).toEqual([BIG.length + 1, null, 'note:todo.md', null])
+    made.select(at(made, 'todo'))
+    made.key('Delete')
+    expect(posted.at(-1)).toMatchObject({ type: 'question', run: 'r2', path: 'todo.md' })
+  })
+
+  it('goes on asking nothing when a piece of the new tree is lost, until a whole one comes', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['todo.md'])
+    resync(made)
+    for (const piece of bigTree('r2').filter((_, index) => index !== 1)) made.receive(piece)
+    made.select(at(made, 'todo'))
+    made.key('Delete')
+    expect([made.mode, posted.some(({ type }) => type === 'question')]).toEqual([{ kind: 'none' }, false])
+    for (const piece of bigTree('r2', 2)) made.receive(piece)
+    made.select(at(made, 'todo'))
+    made.key('Delete')
+    expect(made.mode).toEqual({ kind: 'confirm', path: 'todo.md' })
+  })
+
+  it('asks for the tree again on a press while it waits for it, once a second at most', () => {
+    vi.useFakeTimers()
+    try {
+      const { pane: made, posted, feed } = pane()
+      feed(['a.md'])
+      resync(made)
+      made.select(at(made, 'a'))
+      for (let i = 0; i < 5; i++) made.key('Delete')
+      expect(posted).toEqual([{ type: 'ready' }])
+      vi.advanceTimersByTime(1000)
+      made.key('Delete')
+      expect(posted).toEqual([{ type: 'ready' }, { type: 'ready' }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the name typed in a rename it closed until a box or a question opens', () => {
+    const { pane: made, feed } = pane()
+    feed(['a.md'])
+    made.select(at(made, 'a'))
+    made.renaming()
+    made.typed('long name')
+    resync(made)
+    const closed = `${RELOADED}, so the rename of a.md closed. You typed long name`
+    expect(made.status).toBe(closed)
+    made.creating()
+    expect(made.status).toBe(`${closed}. ${READING}`)
+    made.receive({ type: 'status', text: 'Listing refused: unavailable' })
+    made.creating()
+    expect(made.status).toBe(`${closed}. Listing refused: unavailable`)
+    made.receive({ type: 'status', text: null })
+    for (const piece of piecesOf(treeOf([['a.md']]), new Set(), 'r2', 1)) made.receive(piece)
+    expect(made.status).toBe(closed)
+    made.creating()
+    expect(made.status).toBeNull()
+  })
+
+  it('says of a question it closed only that its own note was not deleted, though a Yes before it did delete', () => {
+    const { pane: made, posted, feed } = pane()
+    feed(['a.md', 'b.md'])
+    made.select(at(made, 'a'))
+    made.asking()
+    made.confirm()
+    const { ask } = posted.at(-1) as { ask: number }
+    made.select(at(made, 'b'))
+    made.asking()
+    resync(made)
+    made.receive({ type: 'answer', ask, ok: true, path: null })
+    expect(made.status).toBe(`${RELOADED}, so b.md was not deleted`)
+  })
+
+  it('says of a rename asked before it that the note was moved, and nothing when the name was the same', () => {
+    for (const [typed, path, line] of [['done', 'done.md', '. You typed done. todo.md was moved to done.md'], ['todo', 'todo.md', '']] as const) {
+      const { pane: made, posted, feed } = pane()
+      feed(['todo.md'])
+      made.select(at(made, 'todo'))
+      made.renaming()
+      made.typed(typed)
+      made.submit()
+      const { ask } = posted.at(-1) as { ask: number }
+      resync(made)
+      made.receive({ type: 'answer', ask, ok: true, path })
+      expect(made.status).toBe(`${RELOADED}, so the rename of todo.md closed${line}`)
+    }
   })
 })
 

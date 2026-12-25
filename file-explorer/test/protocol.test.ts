@@ -73,6 +73,7 @@ describe('reading a message', () => {
   it('takes what the frame sends the worker and nothing else', () => {
     for (const good of [
       { type: 'ready' },
+      { type: 'listen' },
       { type: 'fold', path: 'a/b', open: true },
       { type: 'question', question: 1, run: 'r1', path: 'a.md' },
       { type: 'create', ask: 1, run: 'r1', path: 'x' },
@@ -90,9 +91,9 @@ describe('reading a message', () => {
   it('takes what the worker sends the frame and nothing else', () => {
     for (const good of [
       { type: 'tree', run: 'a1', seq: 1, part: 0, last: true, folders: [{ path: '', folders: ['a'], notes: ['b.md'] }] },
-      { type: 'status', text: null },
+      { type: 'status', text: null, blind: false },
       { type: 'resync' },
-      { type: 'status', text: 'Listing refused: throttled' },
+      { type: 'status', text: 'Listing refused: throttled', blind: true },
       { type: 'answer', ask: 1, ok: true, path: 'a.md' },
       { type: 'answer', ask: 1, ok: true, path: null },
       { type: 'answer', ask: 2, ok: false, text: 'That name is taken' },
