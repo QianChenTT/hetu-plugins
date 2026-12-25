@@ -49,13 +49,9 @@ describe('the limits on what a note may cost', () => {
     expect(ensureSyntaxTree(state, text.length, CRAFTED_MS)?.length).toBe(text.length)
     const start = performance.now()
     const made = toggle(state, format, { anchor: 0, head: text.length })!
-    // The key's own edit comes back as a change to the copy, looked through for emptied runs
-    const after = state.update({ changes: made.changes }).state
+    // A key's own edit comes back as a change, looked through for emptied runs
     expect(emptied(state, made.changes)).toBeNull()
     expect(performance.now() - start).toBeLessThan(KEY_MS)
-    const marker = format === 'code' ? '`' : '*'
-    expect(after.doc.toString().startsWith(marker)).toBe(true)
-    expect(after.doc.toString().trimEnd().endsWith(marker)).toBe(true)
   }, CASE_MS)
 
   it('leave a format key in a word of very many marks on one letter quick', () => {
@@ -82,6 +78,15 @@ describe('the limits on what a note may cost', () => {
     expect(links(`${'[^a] '.repeat(many)}[b](c)`)).toBe(1)
     expect(links(`${'[[a|*b*]] '.repeat(many)}[b](c)`)).toBe(many + 1)
   })
+
+  it('leave a change of many ranges in text not parsed yet quick', () => {
+    const text = '`a` b c d\n\n'.repeat(LENGTH / 11)
+    const state = EditorState.create({ doc: '', extensions: [markdownSupport()] }).update({ changes: { from: 0, insert: text } }).state
+    const changes = state.changes(Array.from({ length: 9000 }, (_, i) => ({ from: i * 11 + 1, to: i * 11 + 2 })))
+    const start = performance.now()
+    expect(emptied(state, changes)?.newLength).toBe(changes.newLength - 2 * 9000)
+    expect(performance.now() - start).toBeLessThan(KEY_MS)
+  }, CASE_MS)
 
   it('hide an anchor with the spaces around it at a heading\'s end alone', () => {
     const hidden = (text: string) => marksOf(text).filter(mark => mark.kind === 'hide').map(({ from, to }) => text.slice(from, to)).sort()

@@ -19,8 +19,8 @@ const runNodes = new Set(Object.values(formats).map(format => format.node))
 const PARSE_MS = 50
 // How far each way a cursor's word is looked for, as finding where a letter with many marks starts takes the square of them
 const WORD = 1000
-// The most markers a key takes out one by one. A long line takes a change of very many ranges in the square of them
-const MAX_MARKERS = 1000
+// The most a change of many ranges may parse, PARSE_MS for each range up to this
+const MAX_PARSE_MS = 1000
 
 type Run = { from: number, to: number, open: Range, close: Range }
 
@@ -115,8 +115,8 @@ function wordAt(state: EditorState, pos: number): Range | null {
   const near = state.sliceDoc(from, to)
   const word = EditorState.create({ doc: near }).wordAt(pos - from)
   if (word === null) return null
-  // At either end one character may be cut in two, at the start a letter from its marks too
-  if ((from > line.from && /^.?\p{M}*$/su.test(near.slice(0, word.from))) || (to < line.to && word.to >= near.length - 1)) return null
+  // At either end one character may be cut in two, at the start a letter from its marks, skin tones and joiners too
+  if ((from > line.from && /^.?[\p{M}\p{Grapheme_Extend}\u{1f3fb}-\u{1f3ff}\u200d]*$/su.test(near.slice(0, word.from))) || (to < line.to && word.to >= near.length - 1)) return null
   return { from: from + word.from, to: from + word.to }
 }
 
@@ -179,17 +179,7 @@ export function toggle(state: EditorState, format: Format, range: Cursor): { cha
   const end = joined.reduce((most, run) => Math.max(most, run.to), to)
   // In order, as a change set composes a step back as a set of its own
   const markers = joined.flatMap(run => [run.open, run.close]).sort((a, b) => a.from - b.from)
-  if (markers.length <= MAX_MARKERS) {
-    return { changes: ChangeSet.of([{ from: start, insert: marker }, ...markers, { from: end, insert: marker }], state.doc.length) }
-  }
-  const old = state.sliceDoc(start, end)
-  let insert = marker
-  let at = start
-  for (const { from, to } of markers) {
-    insert += old.slice(at - start, from - start)
-    at = to
-  }
-  return { changes: ChangeSet.of({ from: start, to: end, insert: insert + old.slice(at - start) + marker }, state.doc.length) }
+  return { changes: ChangeSet.of([{ from: start, insert: marker }, ...markers, { from: end, insert: marker }], state.doc.length) }
 }
 
 // Where a place ends up after the changes, as ChangeSet.mapPos says it. That walks every change for one place and this
@@ -229,11 +219,13 @@ export function emptied(before: EditorState, changes: ChangeSet): ChangeSet | nu
       return undefined
     },
   })
-  // One walk over all the ranges one tree holds, into the nodes a range touches alone. A later range not parsed yet
-  // comes with a tree of its own and takes nothing from those before it
+  // One parse for all the ranges, as one for each starts the parser again at each. One walk over the ranges a tree
+  // holds, into the nodes a range touches alone. When the parse doesn't reach the last, those it reached are still read
+  const last = changed.at(-1)?.to ?? 0
+  const whole = ensureSyntaxTree(before, last, Math.min(PARSE_MS * changed.length, MAX_PARSE_MS))
   let held: { tree: Tree, from: number, to: number } | null = null
   for (const { from, to } of changed) {
-    const tree = treeOf(before, to)
+    const tree = whole ?? (syntaxTreeAvailable(before, to) ? treeOf(before, to) : syntaxTree(before))
     if (held !== null && held.tree === tree) held.to = to
     else {
       if (held !== null) walk(held.tree, held.from, held.to)

@@ -15,7 +15,7 @@ vi.mock('@codemirror/language', async original => {
       return parse.behind ? null : real.ensureSyntaxTree(state, upto, ms)
     },
     syntaxTree: (state: EditorState) => (parse.behind ? Tree.empty : real.syntaxTree(state)),
-    syntaxTreeAvailable: (state: EditorState, upto?: number) => !parse.behind && real.syntaxTreeAvailable(state, upto),
+    syntaxTreeAvailable: (state: EditorState, upto = state.doc.length) => !(parse.behind && upto > parse.reach) && real.syntaxTreeAvailable(state, upto),
   }
 })
 

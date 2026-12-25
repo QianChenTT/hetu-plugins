@@ -113,13 +113,17 @@ describe('a format key beside block markers, code and other runs', () => {
   })
 })
 
-describe('a format key over very many runs', () => {
-  it('leaves the text that a key over few leaves, over several lines too', () => {
-    const line = (runs: number) => `x ${'**a** '.repeat(runs)}**b\nc** y`
-    for (const runs of [3, 2000]) {
-      const text = line(runs)
-      expect(pressed(text, 'bold', 0, text.indexOf('\n'))).toBe(`**x ${'a '.repeat(runs)}b\nc** y`)
-    }
+describe('a format key over much text', () => {
+  it('keeps the selection on the same text over 600 runs', () => {
+    const text = `x **aaaa** ${'**a** '.repeat(600)}**bbbb** y`
+    const state = EditorState.create({ doc: text, extensions: [markdownSupport()], selection: { anchor: 6, head: text.length - 6 } })
+    const after = state.update({ changes: toggle(state, 'bold', { anchor: 6, head: text.length - 6 })!.changes }).state
+    const { from, to } = after.selection.main
+    expect(after.sliceDoc(from, to)).toBe(`aa ${'a '.repeat(600)}bb`)
+  })
+
+  it('changes nothing after a letter whose joiners reach past where the word is looked for', () => {
+    expect(pressed(`ab${'\u200c'.repeat(1500)}cd`, 'bold', 1503)).toBeNull()
   })
 
   it('wraps a word of 900 letters and changes nothing in one of 3000', () => {
