@@ -219,15 +219,17 @@ describe('hidden marks as notes open, close and the drawer refuses or lags', () 
     expect(heldNotes()).toBe(1)
   })
 
-  it('forgets a note closed before its first marks landed, which the drawer never tells closed', async () => {
+  it('forgets a note closed before its first marks landed and sends none for it', async () => {
     const drawer = await started()
     const release = drawer.delay('editor.read')
     const instance = drawer.openNote('notes/a.md', '**a**')
     await until(() => reads(drawer) === 1)
     drawer.closeNote(instance)
-    release()
-    await until(() => drawer.calls.includes('editor.decorate'))
     await until(() => heldNotes() === 0)
+    release()
+    await tick(50)
+    expect(drawer.calls).not.toContain('editor.decorate')
+    expect(heldNotes()).toBe(0)
   })
 
   it('keeps marks apart on two notes open, a change in one leaving the other', async () => {
