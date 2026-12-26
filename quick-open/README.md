@@ -12,11 +12,23 @@ An Enter pressed before the rows for the text are drawn opens the marked one onc
 
 When the view is hidden the box is emptied, the mark reset and the list put back at its top. A view still on screen at the next Ctrl+P, as after Enter or a click, keeps its text, which hetu selects, so typing replaces it
 
-A row shows the note's name, without `.md`, and its folder after it, in grey but on the row Enter opens. Matching ignores case and whether an accented letter is stored as one character or two, the name drawn as it is stored. The whole text typed found in the name ranks first, then its letters in order in the name, then the same two through the whole path, `.md` counting only when the text typed has a dot, a tie going to the shorter name and then to path order. A row's tip is its whole path, cut to 200 characters
+A row shows the note's name, without `.md`, and its folder after it, in grey but on the row Enter opens. Matching ignores case and whether an accented letter is stored as one character or two, the name drawn as it is stored. The whole text typed found in the name ranks first, then its letters in order in the name, then the same two through the whole path. A tie goes to the shorter name and then to path order. `.md` is matched only by a text with a dot that is found whole, so `plan.md` finds `plan` and `pln.md` finds nothing. A row's tip is its whole path, cut to 200 characters
 
-A row carries its note as a payload, so a click anywhere on it, or Enter or Space on its name with focus, is the human opening that note, which the drawer does. A row's nodes keep their ids while it is drawn, so a focused row keeps naming its note when the list is drawn again. The notes are listed when a view opens, a page of `luoshu.list` at a time until the last one. They are listed again when a view is shown after it was hidden, as at the next Ctrl+P or when its tab is picked again, and the first time a view the layout opened comes on screen. A view that stays on screen gets neither, so what is typed there asks too: the first input after an Enter in the box or a click on a row, with no listing running or owed the first text after the box was emptied and a text that reads as a new one, starting with another letter or more than one character shorter, and any input once the last listing ended more than 30 seconds ago with none running or owed. A view opened or shown while they are being listed is drawn at once and at most one more listing follows, never two at a time and none once every view is closed. A second passes after each listing before the next starts. The status line says `Listing notes` from the moment one is asked for until it is done. The rows of the listing before stay until the new one is whole. A page that comes back throttled is asked for again a second later, for a minute in all. Any other refusal ends the listing, the rows before stay and the status line says so
+A row carries its note as a payload, so a click anywhere on it, or Enter or Space on its name with focus, is the human opening that note, which the drawer does. A row's nodes keep their ids while it is drawn, so a focused row keeps naming its note when the list is drawn again
+
+The notes are listed, a page of `luoshu.list` at a time until the last one:
+- when a view opens, and the first time a view the layout opened comes on screen
+- when a view is shown after it was hidden, as at the next Ctrl+P or when its tab is picked again
+- in a view that stays on screen, at the first input after an Enter in the box or a click on a row
+- there too, with no listing running or owed: at the first text after the box was emptied, at a text that starts with another letter or is more than one character shorter than the one before, and at any input more than 30 seconds after the last listing ended
+
+One listing runs at a time and at most one more is owed. A second passes between two, and none starts once every view is closed. The status line says `Listing notes` from the moment one is asked for until it is done, and the rows of the one before stay until the new one is whole. A page that comes back throttled is asked for again a second later, for a minute in all. Any other refusal ends the listing: the rows before stay and the status line says so
 
 It hears no change to the notes, as it holds no `events.subscribe`: a note made, renamed or deleted shows from the next listing. Until then a view on screen keeps the old names
+
+Known limits, which need hetu to change:
+- Enter pressed right behind an arrow key opens the row that was marked before the arrow
+- after the plugin is switched off and on with its view on screen, the text stays in the box while every note is listed, and Enter opens nothing until something is typed
 
 - `hetu-plugin.json`: the manifest, api 6
 - `src/notes.ts`: listing the notes, ranking and filtering them
