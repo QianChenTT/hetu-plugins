@@ -135,17 +135,25 @@ export function insertFootnote(text: string, pos: number, notes: readonly Footno
   return { changes: changes.filter(part => part !== 0), cursor: pos + reference.length, id: String(n) }
 }
 
-// The block of definitions that ends the note, from the end of the last line holding anything else to the end of the
-// text, so the caret rests after that line. Null when the note ends in no definition or holds nothing but definitions
+// The block of definitions that ends the note, with the one blank line before it when there is one, from the end of the
+// line above to the end of the text, so the caret rests after that line. Blank lines further up stay seen, as a last line
+// just emptied is one. Null when the note ends in no definition or holds nothing but blank lines and definitions
 export function definitionsBlock(text: string): { from: number, to: number } | null {
   const lines = text.split('\n')
   // Where the line looked at ends, walking up from the last
   let end = text.length
-  let defined = false
+  // The first definition of the block met so far: its line and where the line above it ends
+  let first: { at: number, from: number } | null = null
   for (let at = lines.length - 1; at >= 0; at--) {
     const line = lines[at]!
-    if (line.trim() !== '' && !DEFINITION.test(line)) return defined ? { from: end, to: text.length } : null
-    if (line.trim() !== '') defined = true
+    if (line.trim() !== '') {
+      if (!DEFINITION.test(line)) {
+        if (first === null) return null
+        const above = lines[first.at - 1]!
+        return { from: above.trim() === '' ? first.from - above.length - 1 : first.from, to: text.length }
+      }
+      first = { at, from: end - line.length - 1 }
+    }
     end -= line.length + 1
   }
   return null
