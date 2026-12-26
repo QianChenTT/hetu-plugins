@@ -70,9 +70,10 @@ describe('the pack', () => {
     expect(await pluginFolders(folder)).toEqual(['one', 'two'])
   })
 
-  // Each folder at the root holding a hetu-plugin.json, hetu's own left out, whichever plugins the repository holds
+  // Each folder at the root holding a hetu-plugin.json, hetu's own left out, whichever plugins the repository holds. A dot
+  // folder is another test's, there for a moment
   it('finds this repository\'s plugins', async () => {
-    const folders = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name)
+    const folders = (await readdir(root, { withFileTypes: true })).filter(entry => entry.isDirectory() && !entry.name.startsWith('.')).map(entry => entry.name)
     const held = await Promise.all(folders.map(async name => (await readdir(path.join(root, name))).includes('hetu-plugin.json')))
     const plugins = folders.filter((name, i) => held[i] && name !== 'hetu').sort()
     expect(plugins.length).toBeGreaterThan(0)
