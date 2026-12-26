@@ -282,7 +282,7 @@ describe('a link typed by hand', () => {
     ['in a list', '- ', ''],
     ['in a numbered list', '1. ', ''],
     ['in a task', '- [ ] ', ''],
-    ['in a quote', '> ', ''],
+    ['in a quote', '> x ', ''],
     ['in a quoted list', '> - ', ' y'],
     ['in a heading', '## ', ''],
     ['in a heading after text', '# x ', ' y'],
@@ -304,6 +304,19 @@ describe('a link typed by hand', () => {
 
   it.each(PLACES)('is exactly what was typed at every key, the caret after it and so is the text after: %s', async (_place, before, after) => {
     await typedIn(before, after, ['[one](to.md)', '[two]'], true)
+  }, 20_000)
+
+  // A saved line of only `> ` is hidden whole, so hetu rests no caret on it. One just typed stays shown until the caret leaves
+  it('is so behind a quote marker typed just before it', async () => {
+    for (const link of ['[one](to.md)', '[two]']) {
+      const note = await opened(REFERENCE, true)
+      await note.click(0)
+      const typed = `> ${link} z`
+      for (const [at, char] of [...typed].entries()) {
+        await note.keys(char)
+        expect([note.text, note.head]).toEqual([typed.slice(0, at + 1) + REFERENCE, at + 1])
+      }
+    }
   }, 20_000)
 
   it.each(LINKS)('is so however it is written and without its link mark: %s', async link => {
