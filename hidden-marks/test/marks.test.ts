@@ -710,22 +710,31 @@ describe('text in brackets alone', () => {
     expect(syntaxTree(state).length).toBe(length)
   })
 
+  // Held to half of what the same machine takes at that moment to read 40,000 definitions it never saw, so a slow one
+  // passes. That is about 10 ms on a Mac of 2026, where a key takes 0.1 to 2 ms, and 9 to 16 in the last
+  // two once the places found are not kept
+  const definitions = Array.from({ length: 40_000 }, (_, n) => `[label ${n}]: u`).join('\n')
   it.each([
     ['a fence of them', '```\n' + '[a]: x\n'.repeat(150_000) + '```\n'],
     ['as many fences', '```\n[a]: x\n```\n\n'.repeat(60_000)],
-    ['as many other definitions', Array.from({ length: 40_000 }, (_, n) => `[label ${n}]: u`).join('\n')],
+    ['as many other definitions', definitions],
   ])('costs little on each key with %s below', (_, below) => {
-    let state = stateOf(`x [a] y\n\n${below}`)
-    const took: number[] = []
-    for (let n = 0; n < 15; n++) {
-      state = state.update({ changes: { from: 1, insert: 'x' } }).state
+    const took: { key: number[], unseen: number[] } = { key: [], unseen: [] }
+    const timed = (name: keyof typeof took, state: EditorState) => {
       ensureSyntaxTree(state, 100, 1000)
       const from = performance.now()
-      const links = hiddenMarks(state, [{ from: 0, to: 100 }], byStart).filter(({ marks }) => marks.some(mark => mark.kind === 'mark' && mark.style === 'link' && mark.from < 30))
-      took.push(performance.now() - from)
-      expect(links).toEqual([])
+      const elements = hiddenMarks(state, [{ from: 0, to: 100 }], byStart)
+      took[name].push(performance.now() - from)
+      expect(elements.filter(({ marks }) => marks.some(mark => mark.kind === 'mark' && mark.style === 'link' && mark.from < 30))).toEqual([])
     }
-    expect(took.sort((a, b) => a - b)[7]).toBeLessThan(5)
+    let state = stateOf(`x [a] y\n\n${below}`)
+    for (let n = 0; n < 15; n++) {
+      state = state.update({ changes: { from: 1, insert: 'x' } }).state
+      timed('key', state)
+      timed('unseen', stateOf(`x [a] y\n\n${definitions}`))
+    }
+    const median = (of: number[]) => of.sort((a, b) => a - b)[7]!
+    expect(median(took.key)).toBeLessThan(median(took.unseen) / 2)
   }, 20_000)
 
   it.each([
