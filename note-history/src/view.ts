@@ -36,6 +36,10 @@ const ROW = { width: '100%', 'text-align': 'left', border: '0', 'background-colo
 // The drawer places each row at ROW_HEIGHT, so a row's words stay on one line and are cut where the pane ends
 const ONE_LINE = { 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' }
 const CHOSEN = { 'background-color': 'var(--hetu-color-selection)' }
+// In a pane too low for all of it the two texts give way first, each scrolling in its own box, and the list keeps its
+// rows up to this many, so Restore stays under them
+const LIST_ROWS = 4
+const TEXTS = { flex: '0 1 auto', 'min-height': '0' }
 
 // The names history puts on a commit: this plugin's id on its own, and the door's as the committer of a commit made on an
 // agent's call, whose author is the agent's client id, # and the session's number
@@ -100,12 +104,12 @@ export function viewOf(look: Look): UiNode {
   const rows = look.commits.map((entry): UiNode => ({
     id: `c${entry.commit}`, kind: 'button', text: rowText(entry), style: { ...ROW, ...ONE_LINE, ...(entry.commit === look.picked?.commit ? CHOSEN : {}) },
   }))
-  children.push({ id: 'log', kind: 'list', rowHeight: ROW_HEIGHT, rows, style: { flex: '1 1 0', 'min-height': '0' } })
+  children.push({ id: 'log', kind: 'list', rowHeight: ROW_HEIGHT, rows, style: { flex: '1 1 0', 'min-height': `${Math.min(rows.length, LIST_ROWS) * ROW_HEIGHT}px` } })
   if (rows.length >= LOG_LIMIT) children.push({ id: 'more', kind: 'text', text: `Only the newest ${LOG_LIMIT} commits are shown`, style: { ...MUTED } })
   const root = (more: UiNode[]): UiNode => ({ id: 'root', kind: 'box', style: { ...ROOT }, children: [...children, ...more] })
   if (look.picked === null) return root([])
   const texts = (old: string, now: string, room: number): UiNode[] => [
-    { id: 'texts', kind: 'split', direction: 'row', children: [plain('old', 'At this commit', old, room), plain('now', 'Now', now, room)] },
+    { id: 'texts', kind: 'split', direction: 'row', style: { ...TEXTS }, children: [plain('old', 'At this commit', old, room), plain('now', 'Now', now, room)] },
     { id: 'restore', kind: 'button', text: 'Restore in the editor' },
   ]
   const room = Math.floor((DRAW_BYTES - weight(root(texts('', '', 0)))) / 2)
