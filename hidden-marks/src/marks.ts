@@ -111,7 +111,13 @@ export function hiddenMarks(
     },
   }
   const plain = (node: SyntaxNode) => syntaxes.some(syntax => syntax.plain?.(node, page))
-  const waiting = (node: SyntaxNode) => syntaxes.some(syntax => syntax.waits?.(node)) && waits({ name: node.name, from: node.from, to: node.to }, markersEnd(node), false)
+  const asked = (node: SyntaxNode) => syntaxes.some(syntax => syntax.waits?.(node)) && waits({ name: node.name, from: node.from, to: node.to }, markersEnd(node), false)
+  // What is in an image waits with it, an embed's inner brackets among them
+  const waiting = (node: SyntaxNode) => {
+    if (asked(node)) return true
+    for (let over = node.parent; over !== null; over = over.parent) if (over.name === 'Image' && asked(over)) return true
+    return false
+  }
   const end = ranges.reduce((most, range) => Math.max(most, range.to), 0)
   const tree = ensureSyntaxTree(state, end, PARSE_MS) ?? syntaxTree(state)
   const frontmatter = frontmatterEnd(state.doc)
