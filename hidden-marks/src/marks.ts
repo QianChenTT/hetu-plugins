@@ -125,9 +125,10 @@ export function hiddenMarks(
   }
   const plain = (node: SyntaxNode) => syntaxes.some(syntax => syntax.plain?.(node, page))
   const asked = (node: SyntaxNode) => syntaxes.some(syntax => syntax.waits?.(node)) && waits({ name: node.name, from: node.from, to: node.to }, markersEnd(node, ends), false)
-  // What is in an image waits with it, an embed's inner brackets among them. The walk keeps the outermost image it is in
-  // that waits, so no node looks up past itself, as images nest thousands deep
-  let under: Range | null = null
+  // The walk keeps the outermost element it is in that waits with what it holds, so no node looks up past itself, as
+  // elements nest thousands deep
+  const holds = (node: SyntaxNode) => syntaxes.some(syntax => syntax.holds?.(node))
+  let under: Named | null = null
   const waiting = (node: SyntaxNode) => (under !== null && node.from >= under.from && node.to <= under.to) || asked(node)
   const end = ranges.reduce((most, range) => Math.max(most, range.to), 0)
   const tree = ensureSyntaxTree(state, end, PARSE_MS) ?? syntaxTree(state)
@@ -148,7 +149,7 @@ export function hiddenMarks(
         // What the parser reads in frontmatter is none of it markdown
         if (node.parent !== null && node.from <= frontmatter) return false
         if (syntaxes.some(syntax => syntax.takes?.(node, page))) return false
-        if (name === 'Image' && under === null && asked(node)) under = { from: node.from, to: node.to }
+        if (under === null && holds(node) && asked(node)) under = { name, from: node.from, to: node.to }
         const style = inlineStyles[name]
         if (style !== undefined && node.to > node.from && !plain(node)) page.add(node, { kind: 'mark', from: node.from, to: node.to, style })
         // A marker at its element's start opens it and any other closes it
@@ -156,7 +157,7 @@ export function hiddenMarks(
         for (const syntax of syntaxes) syntax.draws?.(node, page, range)
       },
       leave(ref) {
-        if (ref.name === 'Image' && ref.from === under?.from) under = null
+        if (ref.name === under?.name && ref.from === under.from && ref.to === under.to) under = null
       },
     })
   }

@@ -22,6 +22,7 @@ export const text: Syntax = {
   plain: (node, page) => bareReference(node) && !defines(page, page.text(node.from + 1, node.to - 1)),
   // hetu rests the caret before hidden text, so text typed after a closing marker would land before it
   waits: node => RUNS.has(node.name) || node.name === 'Image' || (link(node) && node.lastChild?.name === 'LinkMark'),
+  holds: node => node.name === 'Image',
   draws(node, page) {
     const parent = node.parent ?? node
     if (node.name === 'URL' && (parent.name === 'Link' || parent.name === 'Image')) page.hide(parent, node.from, node.to, 'close')
