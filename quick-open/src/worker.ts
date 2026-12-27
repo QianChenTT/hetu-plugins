@@ -83,12 +83,21 @@ export class QuickOpen {
       void this.draw().catch(threw)
     })
     this.ctx.ui.on('view.event', event => {
-      if (!this.instances.has(event.instance)) return
+      const text = event.node === 'filter' && event.type === 'input' && typeof event.value === 'string' ? event.value.slice(0, MAX_TEXT) : null
+      if (!this.takes(event.instance)) {
+        // The box holds a late text all the same, and hetu empties it only when the value drawn changes. So the text is
+        // taken as what the box holds and emptied
+        if (text !== null && this.hidden.has(event.instance)) {
+          this.typed = text
+          this.empty()
+        }
+        return
+      }
       // A click is a row's. Enter in the box sends submit with the text too, which is no typing
       if (event.type === 'click' || event.type === 'submit') this.relistOnInput = true
-      if (event.node !== 'filter' || event.type !== 'input' || typeof event.value !== 'string') return
+      if (text === null) return
       const before = this.typed
-      this.typed = event.value.slice(0, MAX_TEXT)
+      this.typed = text
       this.marked = null
       const anew = this.cleared || typedAnew(before, this.typed)
       if (this.typed === '') this.cleared = true
@@ -100,9 +109,16 @@ export class QuickOpen {
     })
     this.ctx.ui.on('view.command', event => {
       const move = MOVES[event.command]
-      if (move !== undefined && this.instances.has(event.instance)) this.move(move.by)
+      if (move !== undefined && this.takes(event.instance)) this.move(move.by)
     })
     void this.ctx.try(this.ctx.ui.views.bind(Object.entries(MOVES).map(([command, { key }]) => ({ key, command }))))
+  }
+
+  // Whether what the human did in a view counts: one of the plugin's and not hidden. hetu holds what they did until it
+  // knows the plugin's reach and sends view.hidden at once, so it can come after. Nothing is done in a hidden view, and
+  // hetu tells view.shown before anything can be again
+  private takes(instance: string): boolean {
+    return this.instances.has(instance) && !this.hidden.has(instance)
   }
 
   private request(): void {
