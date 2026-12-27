@@ -519,6 +519,19 @@ describe('a link typed by hand', () => {
     expect(other.text).toBe('x [one](to.md) z')
   })
 
+  // A missed change moves the run, so after the read again it is known by how it reads and not by where it was
+  it('stays hidden with the caret in it through a read again after a change above it was lost', async () => {
+    const note = await opened('x\n\n**bold** y')
+    await note.click(7)
+    expect(note.visible).toBe('x\n\nbold y')
+    const reads = note.port.posted.filter(verb => verb === 'editor.read').length
+    note.port.lose = true
+    await note.plugin({ from: 0, insert: 'up\n' })
+    await note.plugin({ from: note.state.doc.length, insert: '!' })
+    expect(note.port.posted.filter(verb => verb === 'editor.read').length).toBeGreaterThan(reads)
+    expect([note.text, note.visible]).toEqual(['up\nx\n\n**bold** y!', 'up\nx\n\nbold y!'])
+  })
+
   it('waits on through a read again after its marks were refused stale', async () => {
     const note = await opened('x \n\nrest')
     await note.click(2)
