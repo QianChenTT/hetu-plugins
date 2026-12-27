@@ -622,6 +622,51 @@ describe('Esc', () => {
     expect(submitted).toEqual([''])
   })
 
+  // hetu holds an input until it knows the plugin's reach and sends view.hidden at once, so a letter typed right before
+  // Esc can come after it
+  it('takes no letter that comes after its view was hidden', async () => {
+    const { drawer, rows, type, marked, enterOf } = await started({ 'a.md': '', 'b.md': '' })
+    await until(() => rows().length === 2)
+    drawer.shortcut('Mod-p')
+    expect(drawer.escape()).toBe(true)
+    type('b')
+    drawer.shortcut('Mod-p')
+    await tick(50)
+    expect([rows().map(row => row.name), marked(), enterOf()!.typed]).toEqual([['a', 'b'], 'a', ''])
+    // The first letter of the view shown again is taken
+    type('b')
+    await until(() => rows().length === 1)
+    expect(enterOf()!.typed).toBe('b')
+  })
+
+  // With no letter taken before Esc, the drawn value doesn't change at view.hidden, so the box still holds what was typed
+  it('empties a box whose letters all come after its view was hidden', async () => {
+    const { drawer, rows, into, enter, enterOf, submitted } = await started({ 'a.md': '', 'b.md': '' })
+    await until(() => rows().length === 2)
+    drawer.shortcut('Mod-p')
+    expect(drawer.escape()).toBe(true)
+    into('b')
+    drawer.shortcut('Mod-p')
+    await tick(50)
+    enter()
+    await until(() => submitted.length === 1)
+    expect([submitted, rows().map(row => row.name), enterOf()!.typed]).toEqual([[''], ['a', 'b'], ''])
+  })
+
+  it('moves no mark for an arrow that comes after its view was hidden', async () => {
+    const { drawer, rows, marked, arrow } = await started({ 'a.md': '', 'b.md': '' })
+    await until(() => rows().length === 2)
+    drawer.shortcut('Mod-p')
+    expect(drawer.escape()).toBe(true)
+    arrow('down')
+    drawer.shortcut('Mod-p')
+    await tick(50)
+    expect(marked()).toBe('a')
+    // An arrow in the view shown again is taken
+    arrow('down')
+    await until(() => marked() === 'b')
+  })
+
   it('leaves nothing typed for a view hetu opens afterwards', async () => {
     const { drawer, ctx, instance, rows, type } = await started({ 'a.md': '', 'b.md': '' })
     await until(() => rows().length === 2)
