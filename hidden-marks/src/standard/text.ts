@@ -10,6 +10,9 @@ const link = (node: SyntaxNode) => node.name === 'Link' && node.parent?.name !==
 // Text in brackets with no target or label after it, which is a link only by a definition
 const bareReference = (node: SyntaxNode) => link(node) && node.getChild('LinkLabel') === null && node.getChildren('LinkMark').length === 2
 
+// The runs a marker closes
+const RUNS: ReadonlySet<string> = new Set(['Emphasis', 'StrongEmphasis', 'Strikethrough', 'InlineCode'])
+
 export const text: Syntax = {
   // All of GFM, its blocks included
   parse: GFM,
@@ -17,8 +20,8 @@ export const text: Syntax = {
   markers: ['EmphasisMark', 'StrikethroughMark', 'LinkMark', 'LinkTitle', 'CodeMark'],
   kinds: { StrongEmphasis: 'bold', Emphasis: 'italic', Strikethrough: 'strike', InlineCode: 'code', Link: 'link', Image: 'link' },
   plain: (node, page) => bareReference(node) && !defines(page, page.text(node.from + 1, node.to - 1)),
-  // hetu rests the caret before hidden text, so text typed after a link would land in it
-  waits: node => link(node) && node.lastChild?.name === 'LinkMark',
+  // hetu rests the caret before hidden text, so text typed after a closing marker would land before it
+  waits: node => RUNS.has(node.name) || (link(node) && node.lastChild?.name === 'LinkMark'),
   draws(node, page) {
     const parent = node.parent ?? node
     if (node.name === 'URL' && (parent.name === 'Link' || parent.name === 'Image')) page.hide(parent, node.from, node.to, 'close')

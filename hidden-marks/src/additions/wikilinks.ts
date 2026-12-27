@@ -66,6 +66,7 @@ export const wikilinks: Syntax = {
   styles: { WikiLink: 'link' },
   markers: ['WikiLinkMark'],
   names: namesIn,
+  waits: node => node.name === 'WikiLink' && node.parent?.name !== 'Image',
   kinds: { WikiLink: 'link' },
   // Brackets around a wikilink, which close a link as a link in it would
   plain: node => node.name === 'Link' && holds(node, 'WikiLink'),
