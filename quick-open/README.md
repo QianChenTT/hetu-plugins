@@ -20,7 +20,7 @@ The notes are listed, a page of `luoshu.list` at a time until the last one:
 - when a view opens, and the first time a view the layout opened comes on screen
 - when a view is shown after it was hidden, as at the next Ctrl+P or when its tab is picked again
 - in a view that stays on screen, at the first input after an Enter in the box or a click on a row
-- there too, with no listing running or owed: at the first text after the box was emptied, at a text that starts with another letter or is more than one character shorter than the one before, and at any input more than 30 seconds after the last listing ended
+- there too, with no listing running or owed: at the first text after the box was emptied, at a text that starts with another letter or is more than one character shorter than the one before, and at any text more than 30 seconds after the last listing ended
 
 One listing runs at a time and at most one more is owed. A second passes between two, and none starts once every view is closed. The status line says `Listing notes` from the moment one is asked for until it is done, and the rows of the one before stay until the new one is whole. A page that comes back throttled is asked for again a second later, for a minute in all. Any other refusal ends the listing: the rows before stay and the status line says so
 
@@ -28,7 +28,7 @@ It hears no change to the notes, as it holds no `events.subscribe`: a note made,
 
 Known limits, which need hetu to change:
 - Enter pressed right behind an arrow key opens the row that was marked before the arrow
-- after the plugin is switched off and on with its view on screen, the text stays in the box while every note is listed, and Enter opens nothing until something is typed
+- after the plugin is switched off and on with its view on screen, the text stays in the box while the rows show every note, up to 50, and Enter opens nothing until something is typed
 
 - `hetu-plugin.json`: the manifest, api 6
 - `src/notes.ts`: listing the notes, ranking and filtering them
