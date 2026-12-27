@@ -905,7 +905,8 @@ describe('an image typed by hand', () => {
       for (const [at, char] of [...text].entries()) {
         await note.keys(char)
         if (note.text === text.slice(0, at + 1) && note.head === at + 1) continue
-        wrong.push(JSON.stringify([text.slice(0, at + 1), note.text]))
+        // What was typed, what the note holds and where the caret is, which belongs at the end of what was typed
+        wrong.push(JSON.stringify({ typed: text.slice(0, at + 1), text: note.text, caret: note.head, at: at + 1 }))
         break
       }
     }
