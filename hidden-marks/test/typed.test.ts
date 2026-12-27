@@ -340,15 +340,15 @@ describe('a link typed by hand', () => {
     }
   })
 
-  it('keeps the caret after it when bold around it is closed, whose run is then continued', async () => {
+  it('keeps the caret after it and after the bold around it once that is closed', async () => {
     for (const marker of ['**', '*', '~~', '==']) {
       const note = await opened('x ')
       await note.click(2)
       await note.keys(`${marker}[one](to.md)${marker}`)
       expect(note.text).toBe(`x ${marker}[one](to.md)${marker}`)
-      await note.keys('z')
-      expect(note.text).toBe(`x ${marker}[one](to.md)z${marker}`)
-      expect(note.visible).toBe('x onez')
+      await note.keys(' z')
+      expect(note.text).toBe(`x ${marker}[one](to.md)${marker} z`)
+      expect(note.visible).toBe('x one z')
     }
   })
 
@@ -643,29 +643,101 @@ describe('a link typed by hand', () => {
     const reads = () => note.port.posted.filter(verb => verb === 'editor.read').length
     const before = reads()
     await note.click(9)
-    await note.keys('some **text** here')
+    await note.keys('some text here')
     await note.viewport(0, 5)
     expect(reads()).toBe(before)
     await note.keys('[one](to.md) and more')
     expect(reads() - before).toBeLessThan(4)
+    const linked = reads()
+    await note.keys(' **bold** and more')
+    // The italic on the way to the closing ** waits too
+    expect(reads() - linked).toBeLessThan(6)
   })
 })
 
-// Every mark but a link keeps answer 4 and every other bracket its place
-describe('the marks beside links, typed by hand', () => {
+// A closing marker typed by hand ends its run, so the text after it lands past it as after a link
+describe('the other marks typed by hand', () => {
+  const RUNS: [string, string, string][] = [
+    ['bold', '**b**', 'b'],
+    ['bold in underscores', '__b__', 'b'],
+    ['italic', '*i*', 'i'],
+    ['bold and italic in one', '***b***', 'b'],
+    ['strikethrough', '~~s~~', 's'],
+    ['inline code', '`c`', 'c'],
+    ['highlight', '==h==', 'h'],
+    ['a wikilink', '[[to]]', 'to'],
+    ['an aliased wikilink', '[[to|a]]', 'a'],
+    ['italic in bold', '**b *i***', 'b i'],
+    ['a wikilink in bold', '**[[to]]**', 'to'],
+  ]
+
+  it.each(RUNS)('is what was typed at every key and hidden by the next one: %s', async (_kind, run, seen) => {
+    const note = await opened('x  y')
+    await note.click(2)
+    for (const [at, char] of [...run].entries()) {
+      await note.keys(char)
+      expect([note.text, note.head]).toEqual([`x ${run.slice(0, at + 1)} y`, at + 3])
+    }
+    expect(note.visible).toBe(`x ${run} y`)
+    await note.keys(' z')
+    expect([note.text, note.visible, note.head]).toEqual([`x ${run} z y`, `x ${seen} z y`, run.length + 4])
+    expect(note.port.posted).not.toContain('editor.edit')
+  })
+
+  it.each([null, 1, 2, 3])('is the same typed fast, the marks %s keys late', async late => {
+    for (const [, run] of RUNS) {
+      const note = await opened('x  y')
+      await note.click(2)
+      await note.typeFast(`${run} z`, late)
+      expect([note.text, note.head]).toEqual([`x ${run} z y`, run.length + 4])
+    }
+  }, 20_000)
+
+  it('keeps two runs in one sentence apart', async () => {
+    const note = await opened('')
+    await note.keys('**ab** *c* `d`, e')
+    expect([note.text, note.visible]).toEqual(['**ab** *c* `d`, e', 'ab c d, e'])
+  })
+
+  it('goes on in a run already hidden, by a click at its end or in it', async () => {
+    const note = await opened('x **b** y')
+    await note.click(5)
+    await note.keys('c')
+    expect([note.text, note.visible]).toEqual(['x **bc** y', 'x bc y'])
+  })
+
+  it('goes one key at a time under Backspace as it was typed', async () => {
+    const note = await opened('x ')
+    await note.click(2)
+    await note.keys('**b**')
+    for (const text of ['x **b*', 'x **b', 'x **', 'x *', 'x ']) {
+      await note.press(backspace)
+      expect(note.text).toBe(text)
+    }
+  })
+
+  it("hides a run a format key makes at once and steps back into one just typed", async () => {
+    const note = await opened('x foo y')
+    await note.click(4)
+    note.drawer.key('n1', 'Mod-b')
+    await note.answered()
+    expect([note.text, note.visible]).toEqual(['x **foo** y', 'x foo y'])
+    const typed = await opened('x ')
+    await typed.click(2)
+    await typed.keys('**b**')
+    typed.drawer.key('n1', 'Mod-b')
+    await typed.answered()
+    await typed.keys('c')
+    expect(typed.text).toBe('x **bc**')
+  })
+
+  // Not runs whose closing marker waits: each lands where it did
   it.each([
-    ['bold', '**b** z', '**b z**'],
-    ['italic', '*i* z', '*i z*'],
-    ['strikethrough', '~~s~~ z', '~~s z~~'],
-    ['inline code', '`c` z', '`c z`'],
-    ['highlight', '==h== z', '==h z=='],
-    ['a wikilink', '[[to]] z', '[[to z]]'],
-    ['an aliased wikilink', '[[to|a]] z', '[[to|a z]]'],
     ['an image', '![a](u) z', '![a(u) z]'],
     ['an embed', '![[to]] z', '![[to z]]'],
     ['a footnote', 'x[^1] z', 'x[^1] z'],
     ['a reference with no definition', '[a][b] z', '[a][b] z'],
-  ])('%s', async (_kind, typed, text) => {
+  ])('leaves %s as it was', async (_kind, typed, text) => {
     const note = await opened('x ')
     await note.click(2)
     await note.keys(typed)
