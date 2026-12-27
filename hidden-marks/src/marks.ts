@@ -166,7 +166,8 @@ export function hiddenMarks(
 }
 
 // The opening markers of a line they alone would hide whole, as ## or > with nothing after: hetu's caret on a line with
-// nothing shown takes the next key onto the line above. A heading's is always shown, a quote's only while the line waits.
+// nothing shown takes the next key onto the line above. A heading's is always shown, with the closing ## or the anchor of
+// one that has no text, a quote's only while the line waits.
 // Either hides once text follows it. Only the markers of that line are shown, never the rest of a quote it is in
 function showLoneOpeners(
   doc: Text, elements: Iterable<Element>, opening: ReadonlySet<Element>, headings: ReadonlySet<Element>, waits: (line: Range) => boolean,
@@ -194,12 +195,12 @@ function showLoneOpeners(
   }
   const lone = new Set<Mark>()
   for (const line of lines.values()) {
-    if (line.shown || line.to === line.from || !line.hides.every(one => one.opens)) continue
+    if (line.shown || line.to === line.from || !line.hides.every(one => one.opens || one.heading)) continue
     let at = line.from
     for (const { mark } of [...line.hides].sort((a, b) => a.mark.from - b.mark.from)) if (mark.from <= at) at = Math.max(at, mark.to)
     if (at < line.to) continue
     const always = line.hides.filter(one => one.heading)
-    // A line of headings' openers alone is not asked about, as nothing on it waits
+    // A line of headings' markers alone is not asked about, as nothing on it waits
     const whole = always.length < line.hides.length && waits({ from: line.from, to: line.to })
     for (const { mark } of whole ? line.hides : always) lone.add(mark)
   }
