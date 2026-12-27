@@ -186,6 +186,12 @@ describe('the view', () => {
     expect(row.focus).toMatchObject({ outline: '2px solid var(--hetu-color-accent)' })
   })
 
+  // The first row is filled, and right under the box the two read as one
+  it('leaves a small gap between the box and the first row', async () => {
+    const { drawer, instance } = await started({ 'a.md': '' })
+    expect(nodes(drawer.tree(instance())).find(node => node.id === 'filter')).toMatchObject({ style: { margin: '0 4px 6px' } })
+  })
+
   it('draws the marks that reorder a name or a folder as U+FFFD, the payload keeping the path', async () => {
     const path = 'a\u202eb/c\u2066d.md'
     const { rows } = await started({ [path]: '' })
