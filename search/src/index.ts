@@ -1,5 +1,3 @@
-import { isDotName } from '@hetu/sdk'
-
 // Words are lowercase runs of letters and digits in any script
 const word = /[\p{L}\p{N}]+/gu
 
@@ -7,15 +5,23 @@ export function wordsOf(text: string): string[] {
   return [...new Set(text.toLowerCase().match(word) ?? [])]
 }
 
-export type SavedIndex = { v: 1, notes: Record<string, string[]> }
-
 // The words of each note search has read. byWord holds the notes each word is in
 export class Index {
   private readonly notes = new Map<string, string[]>()
   private readonly byWord = new Map<string, Set<string>>()
 
   add(path: string, text: string): void {
-    this.put(path, wordsOf(text))
+    const words = wordsOf(text)
+    this.remove(path)
+    this.notes.set(path, words)
+    for (const item of words) {
+      let paths = this.byWord.get(item)
+      if (paths === undefined) {
+        paths = new Set()
+        this.byWord.set(item, paths)
+      }
+      paths.add(path)
+    }
   }
 
   remove(path: string): void {
@@ -27,6 +33,11 @@ export class Index {
       paths?.delete(path)
       if (paths?.size === 0) this.byWord.delete(item)
     }
+  }
+
+  clear(): void {
+    this.notes.clear()
+    this.byWord.clear()
   }
 
   paths(): string[] {
@@ -43,38 +54,5 @@ export class Index {
       hits = hits.filter(path => paths?.has(path) === true)
     }
     return hits.sort()
-  }
-
-  toJSON(): SavedIndex {
-    return { v: 1, notes: Object.fromEntries(this.notes) }
-  }
-
-  // A saved index in this shape, or an empty one for anything else: an older version, a wiped cache or bad data. A path
-  // with a dot segment is left out: a build from before dot names were refused could have indexed one. No event or
-  // resync reads it again, so its words would answer a query for good
-  static from(saved: unknown): Index {
-    const index = new Index()
-    if (typeof saved !== 'object' || saved === null) return index
-    const { v, notes } = saved as { v?: unknown, notes?: unknown }
-    if (v !== 1 || typeof notes !== 'object' || notes === null) return index
-    const entries = Object.entries(notes)
-    if (!entries.every(([, words]) => Array.isArray(words) && words.every(item => typeof item === 'string'))) return index
-    for (const [path, words] of entries) {
-      if (!path.split('/').some(isDotName)) index.put(path, words as string[])
-    }
-    return index
-  }
-
-  private put(path: string, words: string[]): void {
-    this.remove(path)
-    this.notes.set(path, words)
-    for (const item of words) {
-      let paths = this.byWord.get(item)
-      if (paths === undefined) {
-        paths = new Set()
-        this.byWord.set(item, paths)
-      }
-      paths.add(path)
-    }
   }
 }

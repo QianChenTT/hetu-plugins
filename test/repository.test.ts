@@ -52,4 +52,13 @@ describe('the repository', () => {
     const config = JSON.parse(await read('tsconfig.json')) as { include: string[] }
     for (const folder of await plugins()) expect(config.include, folder).toContain(folder)
   })
+
+  it('holds one listing of every page for links and search, in shared/', async () => {
+    for (const plugin of ['links', 'search']) {
+      for (const file of await readdir(path.join(root, plugin, 'src'))) {
+        if (file.endsWith('.ts')) expect(await read(`${plugin}/src/${file}`), `${plugin}/src/${file}`).not.toContain('function listAll')
+      }
+      expect(await read(`${plugin}/src/worker.ts`), plugin).toContain("from '../../shared/listing.ts'")
+    }
+  })
 })
