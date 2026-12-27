@@ -148,9 +148,12 @@ export default definePlugin({
       note.reread = false
       // An element waits from a change that ends in it or right after it. One hidden before a change in it or a deletion
       // right after it stays hidden. A line of its own waits from any change that ends on it, a Backspace included
-      const same = (named: Named) => (one: Named) => one.name === named.name && one.from === named.from && one.to === named.to
-      const hidden = (named: Named) => note.groups.some(kept => (reread ? kept.name === named.name && kept.sign === signOf(named) : same(named)(kept)))
-      const waits = (named: Named, end: number, ownLine: boolean) => note.waiting.some(same(named))
+      // Looked up in sets, as every one of thousands nested around the caret is asked
+      const spanOf = (one: Named) => `${one.name} ${one.from} ${one.to}`
+      const before = new Set(note.groups.map(kept => (reread ? `${kept.name} ${kept.sign}` : spanOf(kept))))
+      const hidden = (named: Named) => before.has(reread ? `${named.name} ${signOf(named)}` : spanOf(named))
+      const waited = new Set(note.waiting.map(spanOf))
+      const waits = (named: Named, end: number, ownLine: boolean) => waited.has(spanOf(named))
         || note.changed.some(({ at, put }) => at > named.from && at <= end && (ownLine || (put && at >= named.to) || !hidden(named)))
       const waiting = new Map<number, Waiting>()
       const groups: Kept[] = []
