@@ -136,7 +136,7 @@ describe("an element's markers", () => {
   })
 
   it("share their group with the element's line styles, so an Alt+click on a heading's or a block's text shows them", () => {
-    const groups = (text: string) => new Set(marksOf(text).map(mark => mark.kind !== 'task' && mark.kind !== 'table' && mark.group))
+    const groups = (text: string) => new Set(marksOf(text).map(mark => mark.kind !== 'task' && mark.kind !== 'table' && mark.kind !== 'image' && mark.group))
     expect(groups('## T ##')).toEqual(new Set(['g0ATXHeading2']))
     expect(groups('T\n=')).toEqual(new Set(['g0SetextHeading1']))
     expect(groups('```\ncode\n```')).toEqual(new Set(['g0FencedCode']))
@@ -611,7 +611,7 @@ describe('a wikilink', () => {
     ['of spaces', '[[ ]]', '[[ ]]'],
     ['across lines', '[[a\nb]]', '[[a\nb]]'],
   ])('is none %s', (_, text, visible) => {
-    expect(marksOf(text).some(mark => mark.kind !== 'task' && mark.kind !== 'table' && mark.group?.endsWith('WikiLink'))).toBe(false)
+    expect(marksOf(text).some(mark => mark.kind !== 'task' && mark.kind !== 'table' && mark.kind !== 'image' && mark.group?.endsWith('WikiLink'))).toBe(false)
     expect(drawn(text).visible).toBe(visible)
   })
 

@@ -17,6 +17,7 @@
 !/pack.ts
 !/package-lock.json
 !/package.json
+!/quick-open/
 !/search/
 !/shared/
 !/test/

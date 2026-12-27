@@ -72,7 +72,7 @@ describe('the SDK is never taken by package name where Node runs it', () => {
     for (const file of ['build.ts', 'pack.ts', 'notices.ts', 'vitest.config.ts', 'shared/bundle.ts', 'shared/sdk-build.ts', 'search/build.ts']) {
       expect([...files.keys()], file).toContain(file)
     }
-    expect([...files.keys()].filter(file => file.endsWith('/build.ts'))).toHaveLength(8)
+    expect([...files.keys()].filter(file => file.endsWith('/build.ts'))).toHaveLength(9)
     const named = [...files].filter(([, text]) => [...text.matchAll(IMPORT)].some(match => /^@hetu[. ]*[\\/]/i.test(match[2] as string))).map(([file]) => file)
     expect(named).toEqual([])
   })
