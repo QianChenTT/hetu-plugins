@@ -24,6 +24,7 @@ export const highlight: Syntax = {
   parse: Highlight,
   styles: { Highlight: 'highlight' },
   markers: ['HighlightMark'],
+  waits: node => node.name === 'Highlight',
   kinds: { Highlight: 'highlight' },
 }
 
