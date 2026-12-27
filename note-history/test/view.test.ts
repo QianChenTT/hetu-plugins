@@ -387,6 +387,15 @@ describe('the commit list', () => {
     expect(textOf(row)).toBe('2026-11-23 10:00:00 · Kept by history')
   })
 
+  // Beside a long note the list would shrink to nothing, and with one version four rows of room would be wasted
+  it.each([[0, '0px'], [1, '28px'], [4, '112px'], [30, '112px']])('keeps room for its rows, four at most: %i versions, %s', (versions, room) => {
+    const commits = Array.from({ length: versions }, (_, n) => ({ ...entry, commit: `c${n}` }))
+    const tree = viewOf({ notes: new Map([['e1', 'n/a.md']]), note: 'e1', commits, picked: null, parked: null, status: null })
+    const list = (tree as { children: UiNode[] }).children.find(node => node.id === 'log')!
+    expect(list.style).toMatchObject({ 'min-height': room })
+    expect(styleProblem(list.style!)).toBeNull()
+  })
+
   const words = (over: Partial<HistoryCommit>) => rowText({ ...entry, ...over }).replace('2026-11-23 10:00:00 · ', '')
 
   it('says by the message of its own commits whether the note was edited in hetu or changed outside it', () => {
