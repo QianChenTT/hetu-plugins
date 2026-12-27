@@ -1,6 +1,7 @@
 import { ensureSyntaxTree } from '@codemirror/language'
 import { EditorState } from '@codemirror/state'
-import { describe, expect, it } from 'vitest'
+import type { SyntaxNode } from '@lezer/common'
+import { describe, expect, it, vi } from 'vitest'
 import { emptied, toggle } from '../src/format.ts'
 import { hiddenMarks, markdownSupport, type Mark } from '../src/marks.ts'
 
@@ -86,6 +87,47 @@ describe('the limits on what a note may cost', () => {
     const start = performance.now()
     expect(emptied(state, changes)?.newLength).toBe(changes.newLength - 2 * 9000)
     expect(performance.now() - start).toBeLessThan(KEY_MS)
+  }, CASE_MS)
+
+  // Images nest thousands deep, and with the caret inside them each is asked whether it waits. Counted in steps up and along
+  // the tree and in questions, not timed: a walk from each node up past its images takes the square of the depth
+  it.each([
+    ['their targets', '](b)', 5],
+    ['no target', ']', 2],
+  ])('take steps in proportion to the depth of images nested around the caret, with %s', (_name, close, each) => {
+    const depth = 2000
+    const text = `${'!['.repeat(depth)}a${close.repeat(depth)}`
+    const state = EditorState.create({ doc: text, extensions: [markdownSupport()] })
+    const tree = ensureSyntaxTree(state, text.length, CRAFTED_MS)!
+    expect(tree.length).toBe(text.length)
+    let steps = 0
+    const step = () => {
+      if (++steps > 100 * depth) throw new Error(`more than ${100 * depth} steps`)
+    }
+    // Lezer's two kinds of node, one with its own tree and one kept in a buffer
+    const small = EditorState.create({ doc: '![![a]]', extensions: [markdownSupport()] })
+    const kinds = new Set<object>()
+    ensureSyntaxTree(small, small.doc.length, CRAFTED_MS)!.iterate({ enter: ref => void kinds.add(Object.getPrototypeOf(ref.node) as object) })
+    expect(kinds.size).toBe(2)
+    const spies = [...kinds].flatMap(kind => (['parent', 'nextSibling'] as const).map(name => {
+      const get = Object.getOwnPropertyDescriptor(kind, name)!.get!
+      return vi.spyOn(kind as SyntaxNode, name, 'get').mockImplementation(function (this: SyntaxNode) {
+        step()
+        return get.call(this) as SyntaxNode | null
+      })
+    }))
+    try {
+      // None waits, as for images already hidden that are typed in
+      const marks = hiddenMarks(state, [{ from: 0, to: text.length }], ({ name, from }) => `${name}${from}`, new Set(), () => {
+        step()
+        return false
+      }).flatMap(element => element.marks)
+      // The parse read every image
+      expect(marks.filter(mark => mark.kind === 'hide')).toHaveLength(each * depth)
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+    expect(steps).toBeGreaterThan(depth)
   }, CASE_MS)
 
   it('hide an anchor with the spaces around it at a heading\'s end alone', () => {

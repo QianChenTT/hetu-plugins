@@ -46,6 +46,8 @@ export type Syntax = {
   names?(node: SyntaxNodeRef, line: Line): readonly Range[]
   // Whether the node's markers stay shown and its line styles wait while the human types it
   waits?(node: SyntaxNode): boolean
+  // Whether what is in the node waits with it, as the brackets in an embed do
+  holds?(node: SyntaxNode): boolean
   // The elements whose opening markers start a line of their text. A line those markers alone would hide whole keeps
   // them shown until text follows them, a heading's always and a quote's while it waits
   readonly lineOpeners?: readonly string[]

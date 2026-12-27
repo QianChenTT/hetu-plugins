@@ -48,15 +48,27 @@ export const kindLabels = Object.freeze({ ...runKinds, ...additionKinds, ...othe
 export type ElementKind = keyof typeof kindLabels
 export const elementKinds = Object.freeze(Object.keys(kindLabels)) as readonly ElementKind[]
 
-// Where the markers right after a node end, those that close what it is the last of included
-function markersEnd(node: SyntaxNode): number {
+// Where the markers right after a node end, those that close what it is the last of included. ends keeps the answer of each
+// node passed, so nodes nested thousands deep that end together are climbed once
+function markersEnd(node: SyntaxNode, ends: Map<string, number>): number {
+  const keyOf = ({ name, from, to }: SyntaxNode) => `${name} ${from} ${to}`
+  const passed = [keyOf(node)]
   let { to } = node
   for (let at: SyntaxNode = node; ;) {
     const next = at.nextSibling
     if (next !== null && next.from === to && next.name.endsWith('Mark')) [at, to] = [next, next.to]
-    else if (next === null && at.parent?.to === to) at = at.parent
-    else return to
+    else if (next === null && at.parent?.to === to) {
+      at = at.parent
+      const known = ends.get(keyOf(at))
+      if (known !== undefined) {
+        to = known
+        break
+      }
+      passed.push(keyOf(at))
+    } else break
   }
+  for (const key of passed) ends.set(key, to)
+  return to
 }
 
 // The elements in the ranges given, each element's hidden markers in the group groupOf names. An element of a kind in
@@ -72,6 +84,7 @@ export function hiddenMarks(
   const opening = new Set<Element>()
   const headings = new Set<Element>()
   const groups = new Map<string, string>()
+  const ends = new Map<string, number>()
   const elementOf = (node: SyntaxNode) => {
     const key = `${node.name} ${node.from}`
     let element = elements.get(key)
@@ -111,7 +124,12 @@ export function hiddenMarks(
     },
   }
   const plain = (node: SyntaxNode) => syntaxes.some(syntax => syntax.plain?.(node, page))
-  const waiting = (node: SyntaxNode) => syntaxes.some(syntax => syntax.waits?.(node)) && waits({ name: node.name, from: node.from, to: node.to }, markersEnd(node), false)
+  const asked = (node: SyntaxNode) => syntaxes.some(syntax => syntax.waits?.(node)) && waits({ name: node.name, from: node.from, to: node.to }, markersEnd(node, ends), false)
+  // The walk keeps the outermost element it is in that waits with what it holds, so no node looks up past itself, as
+  // elements nest thousands deep
+  const holds = (node: SyntaxNode) => syntaxes.some(syntax => syntax.holds?.(node))
+  let under: Named | null = null
+  const waiting = (node: SyntaxNode) => (under !== null && node.from >= under.from && node.to <= under.to) || asked(node)
   const end = ranges.reduce((most, range) => Math.max(most, range.to), 0)
   const tree = ensureSyntaxTree(state, end, PARSE_MS) ?? syntaxTree(state)
   const frontmatter = frontmatterEnd(state.doc)
@@ -131,11 +149,15 @@ export function hiddenMarks(
         // What the parser reads in frontmatter is none of it markdown
         if (node.parent !== null && node.from <= frontmatter) return false
         if (syntaxes.some(syntax => syntax.takes?.(node, page))) return false
+        if (under === null && holds(node) && asked(node)) under = { name, from: node.from, to: node.to }
         const style = inlineStyles[name]
         if (style !== undefined && node.to > node.from && !plain(node)) page.add(node, { kind: 'mark', from: node.from, to: node.to, style })
         // A marker at its element's start opens it and any other closes it
         if (hiddenNodes.has(name)) page.hide(parent, node.from, node.to, node.from === parent.from ? 'open' : 'close')
         for (const syntax of syntaxes) syntax.draws?.(node, page, range)
+      },
+      leave(ref) {
+        if (ref.name === under?.name && ref.from === under.from && ref.to === under.to) under = null
       },
     })
   }

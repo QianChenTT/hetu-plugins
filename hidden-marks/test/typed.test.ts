@@ -105,6 +105,8 @@ class Note {
   readonly instance: Instance
   // Whether the links plugin marks the note's links too
   readonly linked: boolean
+  // Whether an input method is composing
+  composing = false
 
   constructor(text: string, linked: boolean) {
     this.linked = linked
@@ -116,7 +118,7 @@ class Note {
       path: 'notes/a.md',
       versions,
       text: () => this.text,
-      composing: () => false,
+      composing: () => this.composing,
       selection: () => this.state.selection.ranges.map(({ anchor, head }) => ({ anchor, head })),
       apply: (changes, _plugin, selection) => this.apply(this.state.update({
         changes, ...selection === undefined ? {} : { selection, effects: placeCaret.of(selection.head) },
@@ -172,7 +174,7 @@ class Note {
         this.state = this.state.update({ effects: setMarks.of({ owner: 'links', set: 'links', marks: links }) }).state
       }
     }
-    const selection = settle(this.state, sets(this.state))
+    const selection = this.composing ? null : settle(this.state, sets(this.state))
     if (selection !== null) this.state = this.state.update({ selection }).state
   }
 
@@ -214,6 +216,30 @@ class Note {
     }
     this.port.release()
     this.port.kept = null
+    await this.answered()
+  }
+
+  // Typed with the text from..to selected, which it replaces
+  async over(from: number, to: number, char: string): Promise<void> {
+    this.apply(this.state.update({ selection: { anchor: from, head: to } }))
+    await this.answered()
+    this.apply(this.state.update({ changes: { from, to, insert: char }, selection: { anchor: from + char.length }, userEvent: 'input.type' }))
+    await this.answered()
+  }
+
+  // An input method composing at the caret, each step over the one before. hetu's rules move nothing until it ends
+  async compose(steps: readonly string[]): Promise<void> {
+    const from = typedAt(this.state, sets(this.state), this.head, this.head) ?? this.head
+    let to = from
+    this.composing = true
+    for (const step of steps) {
+      this.apply(this.state.update({ changes: { from, to, insert: step }, selection: { anchor: from + step.length }, userEvent: 'input.type.compose' }))
+      await this.answered()
+      to = from + step.length
+    }
+    this.composing = false
+    const selection = settle(this.state, sets(this.state))
+    if (selection !== null) this.state = this.state.update({ selection }).state
     await this.answered()
   }
 
@@ -493,6 +519,19 @@ describe('a link typed by hand', () => {
     expect(other.text).toBe('x [one](to.md) z')
   })
 
+  // A missed change moves the run, so after the read again it is known by how it reads and not by where it was
+  it('stays hidden with the caret in it through a read again after a change above it was lost', async () => {
+    const note = await opened('x\n\n**bold** y')
+    await note.click(7)
+    expect(note.visible).toBe('x\n\nbold y')
+    const reads = note.port.posted.filter(verb => verb === 'editor.read').length
+    note.port.lose = true
+    await note.plugin({ from: 0, insert: 'up\n' })
+    await note.plugin({ from: note.state.doc.length, insert: '!' })
+    expect(note.port.posted.filter(verb => verb === 'editor.read').length).toBeGreaterThan(reads)
+    expect([note.text, note.visible]).toEqual(['up\nx\n\n**bold** y!', 'up\nx\n\nbold y!'])
+  })
+
   it('waits on through a read again after its marks were refused stale', async () => {
     const note = await opened('x \n\nrest')
     await note.click(2)
@@ -747,8 +786,6 @@ describe('the other marks typed by hand', () => {
 
   // Not runs whose closing marker waits: each lands where it did
   it.each([
-    ['an image', '![a](u) z', '![a(u) z]'],
-    ['an embed', '![[to]] z', '![[to z]]'],
     ['a footnote', 'x[^1] z', 'x[^1] z'],
     ['a reference with no definition', '[a][b] z', '[a][b] z'],
   ])('leaves %s as it was', async (_kind, typed, text) => {
@@ -765,6 +802,129 @@ describe('the other marks typed by hand', () => {
       expect(note.text).toBe(typed)
     }
   })
+})
+
+// An image's Markdown, an embed's included, waits as a run does, so no later key lands in its brackets
+describe('an image typed by hand', () => {
+  // Every key lands where it was typed
+  async function typed(note: Note, before: string, text: string, after: string): Promise<void> {
+    for (const [at, char] of [...text].entries()) {
+      await note.keys(char)
+      expect([note.text, note.head]).toEqual([before + text.slice(0, at + 1) + after, before.length + at + 1])
+    }
+    expect(note.port.posted).not.toContain('editor.edit')
+  }
+
+  const IMAGES = ['![a](u)', '![a](u "t")', '![](u)', '![[to]]', '![[x.png|200]]', '![a|200](x.png)', '[![a](u)](v)', '![**b** [[c]] d](u)']
+  const PLACES: [string, string, string][] = [
+    ['alone on a line', '', ''],
+    ["at a line's end", 'x ', ''],
+    ['in the middle of a line', 'x ', ' y'],
+    ['in a list', '- ', ''],
+    ['in a quote', '> ', ''],
+    ['in a heading', '## ', ''],
+  ]
+
+  it.each(PLACES)('is what was typed at every key and so is the text after: %s', async (_place, before, after) => {
+    for (const image of IMAGES) {
+      const note = await opened(before + after)
+      await note.click(before.length)
+      await typed(note, before, `${image} z`, after)
+    }
+  }, 30_000)
+
+  it.each([null, 1, 2, 3])('is the same typed fast, the marks %s keys late', async late => {
+    for (const image of IMAGES) {
+      const note = await opened('x  y')
+      await note.click(2)
+      await note.typeFast(`${image} z`, late)
+      expect([note.text, note.head]).toEqual([`x ${image} z y`, image.length + 4])
+    }
+  }, 30_000)
+
+  it.each([
+    ['![a](u)', 'a'],
+    ['![[to]]', 'to'],
+    ['![**b** [[c]] d](u)', 'b c d'],
+  ])('shows all of %s until the next key, which hides it', async (image, seen) => {
+    const note = await opened('x ')
+    await note.click(2)
+    await note.keys(image)
+    expect(note.visible).toBe(`x ${image}`)
+    await note.keys(' z')
+    expect([note.text, note.visible]).toEqual([`x ${image} z`, `x ${seen} z`])
+  })
+
+  it('is hidden in a note opened with one', async () => {
+    const note = await opened('x ![a](u) ![[to]] y')
+    expect(note.visible).toBe('x a to y')
+  })
+
+  it('is what was typed over a selection', async () => {
+    for (const [image, last] of [['![a](u', ')'], ['![[to]', ']']] as const) {
+      const note = await opened('x old y')
+      await note.click(2)
+      await note.over(2, 5, image[0]!)
+      await note.keys(image.slice(1) + last)
+      await typed(note, `x ${image}${last}`, ' z', ' y')
+    }
+    // The closing marker itself over a selection
+    const note = await opened('x ![a](uold y')
+    await note.over(8, 11, ')')
+    await typed(note, 'x ![a](u)', ' z', ' y')
+  })
+
+  it('goes one key at a time under Backspace right after it, and waits again once closed again', async () => {
+    for (const image of ['![a](u)', '![[to]]']) {
+      const note = await opened('x ')
+      await note.click(2)
+      await note.keys(image)
+      await note.press(backspace)
+      expect([note.text, note.head]).toEqual([`x ${image.slice(0, -1)}`, image.length + 1])
+      await typed(note, `x ${image.slice(0, -1)}`, `${image.at(-1)} z`, '')
+    }
+  })
+
+  it('takes what an input method composes right after it', async () => {
+    for (const image of ['![a](u)', '![[to]]']) {
+      const note = await opened('x ')
+      await note.click(2)
+      await note.keys(image)
+      await note.compose(['n', 'に', 'にほ', '日本'])
+      expect([note.text, note.head]).toEqual([`x ${image}日本`, image.length + 4])
+    }
+  })
+
+  it('pasted stays as pasted and the text typed after it lands after it', async () => {
+    for (const image of IMAGES) {
+      const note = await opened('x ')
+      await note.click(2)
+      await note.paste(image)
+      expect([note.text, note.head]).toEqual([`x ${image}`, image.length + 2])
+      await typed(note, `x ${image}`, ' z', '')
+    }
+  }, 30_000)
+
+  // Keys drawn at random, images' own letters among them, from a seed so a failure runs again
+  it('keeps every key of random typing where it was typed', async () => {
+    const PIECES = ['a', 'b', ' ', ' ', 'z', '!', '[', ']', '(', ')', '![a](u)', '![[to]]', '**b**', '[[c]]', '\n']
+    let seed = 1
+    const pick = () => PIECES[(seed = seed * 48271 % 2147483647) % PIECES.length]!
+    const wrong: string[] = []
+    for (let run = 0; run < 40; run++) {
+      let text = ''
+      while (text.length < 30) text += pick()
+      const note = await opened('')
+      for (const [at, char] of [...text].entries()) {
+        await note.keys(char)
+        if (note.text === text.slice(0, at + 1) && note.head === at + 1) continue
+        // What was typed, what the note holds and where the caret is, which belongs at the end of what was typed
+        wrong.push(JSON.stringify({ typed: text.slice(0, at + 1), text: note.text, caret: note.head, at: at + 1 }))
+        break
+      }
+    }
+    expect(wrong).toEqual([])
+  }, 30_000)
 })
 
 // D-301 leaves which line shows while typing open. A line hidden whole takes the next key onto the line above, so a line
