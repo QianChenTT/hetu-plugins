@@ -184,7 +184,11 @@ describe('a line its opening markers alone would hide whole', () => {
     ['an empty heading with no space', '##'],
     ['a level 1 heading', '# '],
     ['a level 6 heading', '###### '],
-  ])('shows a line holding only the opener of %s whether or not it waits, asking nothing, its line style kept', (_case, text) => {
+    ['an empty heading with a closer', '## ##'],
+    ['an empty heading with a longer closer', '# ###'],
+    ['an empty heading with an anchor', '## {#id}'],
+    ['an empty heading with an anchor and more spaces', '##   {#id}'],
+  ])('shows a line holding only the markers of %s whether or not it waits, asking nothing, its line style kept', (_case, text) => {
     for (const waiting of [true, false]) {
       const { marks, asked } = waitingOf(`abc\n\n${text}\n\ndef`, () => waiting)
       expect([hides(marks), asked]).toEqual([[], []])
@@ -195,9 +199,11 @@ describe('a line its opening markers alone would hide whole', () => {
   it("shows an empty heading in a quote: the quote's marker too while it waits, the heading's alone once it no longer does", () => {
     expect(spans(waitingOf('> ## ', () => true).marks)).toEqual([])
     expect(spans(waitingOf('> ## ', () => false).marks)).toEqual([[0, 2]])
+    expect(spans(waitingOf('> ## ##', () => false).marks)).toEqual([[0, 2]])
   })
 
   it('hides them once text follows them, asking nothing', () => {
+    expect(spans(marksOf('## x ##')).flat()).toEqual([0, 3, 4, 7])
     for (const text of ['## x', '> > x', '> ## x']) expect(waitingOf(text, () => true).asked).toEqual([])
     expect(hides(marksOf('## x'))).toEqual([{ kind: 'hide', from: 0, to: 3, group: 'g0ATXHeading2', edge: 'open' }])
     expect(spans(marksOf('> > x'))).toEqual([[0, 2], [2, 4]])
